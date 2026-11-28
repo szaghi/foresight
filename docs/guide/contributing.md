@@ -97,9 +97,12 @@ bash scripts/fidelity/corpus.sh bin/foresight mine --check   # which demos fores
   same page, 1 for opposite ones. It measures where the ink is (a moved axis, a missing key, another range), not the
   shapes of glyphs or the anti-aliasing. A page drawn by one program only scores 1 and is flagged `gp only` or
   `fs only`. A page around 0.02 matches gnuplot's closely; above 0.1 something is missing or misplaced.
-- `compare.py BASE NEW` prints the totals over the pages both runs drew, the pages drawn or lost, and the pages worse
-  by more than 0.005 (`--worse`); it exits 1 on a lost or a worse page. A layout change lists the reason of every
-  worse page in its commit. `--tol 1e-4 --volatile scripts/fidelity/volatile.txt` checks a reproduction (the
+- A page gnuplot leaves blank, an output opened at a `pause` with nothing plotted after it (an empty file, or a page
+  of one color), is no page when foresight writes nothing there either: it is listed as `gp blank`, not scored, and
+  counted apart (most demos end with one).
+- `compare.py BASE NEW` prints the totals over the pages both runs drew, the blank pages, the pages drawn or lost, and
+  the pages worse by more than 0.005 (`--worse`); it exits 1 on a lost or a worse page. A layout change lists the
+  reason of every worse page in its commit. `--tol 1e-4 --volatile scripts/fidelity/volatile.txt` checks a reproduction (the
   volatile pages print the day they are rendered).
 - `corpus.sh FORESIGHT TAG` runs every demo of the directory as gnuplot would, its own terminal and outputs, and counts
   the demos foresight draws (exit 0 and at least one page); `--check` fails when a demo drawn in

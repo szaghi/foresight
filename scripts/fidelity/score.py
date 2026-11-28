@@ -7,7 +7,10 @@ score is a coarse layout measure (where the ink is), not a pixel comparison: lin
 weigh little, a moved axis, a missing key or a wrong range weighs a lot.
 
 Only the demos listed in $W/fs_TAG/demos.txt (written by run.sh) are scored. A page drawn by one program only scores
-1.0 and is flagged `gp only` or `fs only`. Writes $W/scores_TAG.txt, worst first: `score page [flag]`.
+1.0 and is flagged `gp only` or `fs only`. A page gnuplot leaves blank (an output opened at a `pause` with nothing
+plotted after it: an empty file, or a page of one color) that foresight does not write is no page: it is listed as
+`0.0000 page gp blank`, not scored, and counted apart.
+Writes $W/scores_TAG.txt, worst first: `score page [flag]`.
 
 $W is $FORESIGHT_FIDELITY (default ~/.cache/foresight-fidelity). Chrome is $FORESIGHT_CHROME, else Playwright's headless
 shell under ~/.cache/ms-playwright.
@@ -63,11 +66,26 @@ def small(path: str) -> Image.Image:
     return Image.open(path).convert("L").filter(ImageFilter.GaussianBlur(2)).resize((120, 80))
 
 
+def blank(path: str) -> bool:
+    """True when the rasterized page has one color (nothing drawn on its background)."""
+    lo_hi = Image.open(path).convert("RGB").getextrema()
+    return all(lo == hi for lo, hi in lo_hi)
+
+
 def score(exe: str, gp: str, fs: str, page: str) -> tuple[float, str, str]:
     """Score one page pair."""
     a, b = f"{gp}/{page}", f"{fs}/{page}"
     has_a = os.path.exists(a) and os.path.getsize(a) > 0
     has_b = os.path.exists(b) and os.path.getsize(b) > 0
+    if not has_b:
+        empty = not has_a
+        if has_a:
+            try:
+                empty = blank(png(exe, a))
+            except Exception:  # noqa: BLE001 - a page that does not rasterize is scored below
+                empty = False
+        if empty:
+            return (0.0, page, "gp blank")
     if not (has_a and has_b):
         return (1.0, page, "gp only" if has_a else "fs only")
     try:
@@ -99,8 +117,10 @@ def main() -> None:
         for d, p, n in rows:
             f.write(f"{d:.4f} {p} {n}\n")
     both = [r for r in rows if not r[2]]
+    skipped = [r for r in rows if r[2] == "gp blank"]
     print(
-        f"score.py: {len(rows)} pages, {len(both)} drawn by both; total {sum(r[0] for r in rows):.4f}, "
+        f"score.py: {len(rows)} pages, {len(both)} drawn by both, {len(skipped)} blank in gnuplot (not scored); "
+        f"total {sum(r[0] for r in rows):.4f}, "
         f"mean of the drawn {sum(r[0] for r in both) / max(1, len(both)):.4f} -> {W}/scores_{tag}.txt"
     )
 

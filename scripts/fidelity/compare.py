@@ -5,7 +5,8 @@ Prints the totals over the pages drawn by both programs in both runs, the pages 
 drawn), and the pages worse by more than W (default 0.005), worst first. With --tol T, also checks that every page
 present in both files has the same score to T (a reproduction check) and exits 1 when one does not. Exits 1 when a page
 is worse by more than W or stopped being drawn. --volatile FILE lists pages left out of the --tol check (volatile.txt:
-pages whose gnuplot drawing shows the day they are rendered).
+pages whose gnuplot drawing shows the day they are rendered). The pages gnuplot leaves blank (flag `gp blank`) are not
+scored: their count is printed and those that changed state are listed.
 """
 
 from __future__ import annotations
@@ -40,6 +41,13 @@ def main() -> None:
     tb, tn = sum(base[p][0] for p in drawn), sum(new[p][0] for p in drawn)
     print(f"pages: base {len(base)}, new {len(new)}, common {len(common)}, drawn by both in both runs {len(drawn)}")
     print(f"total over those: base {tb:.4f}, new {tn:.4f}, change {tn - tb:+.4f}")
+    blank_b = {p for p in base if base[p][1] == "gp blank"}
+    blank_n = {p for p in new if new[p][1] == "gp blank"}
+    print(f"blank in gnuplot (not scored): base {len(blank_b)}, new {len(blank_n)}")
+    for p in sorted(blank_n - blank_b):
+        print(f"blank now: {p} (was {base[p][1] if p in base else 'absent'})")
+    for p in sorted(blank_b - blank_n):
+        print(f"blank no longer: {p} (now {new[p][1] if p in new else 'absent'})")
     fail = False
     gained = [p for p in common if base[p][1] and not new[p][1]]
     lost = [p for p in common if not base[p][1] and new[p][1]]
@@ -62,7 +70,10 @@ def main() -> None:
             with open(a.volatile) as f:
                 skip = {line.split()[0] for line in f if line.strip() and not line.startswith("#")}
         checked = [p for p in common if p not in skip]
-        off = [(1.0, p) for p in checked if base[p][1] != new[p][1]]
+        # a page drawn by neither program, flagged before blank pages were told apart (`gp only`, `fs only`), is listed
+        # above, not a reproduction failure
+        moved = {p for p in checked if "gp blank" in (base[p][1], new[p][1]) and base[p][1] and new[p][1]}
+        off = [(1.0, p) for p in checked if base[p][1] != new[p][1] and p not in moved]
         off += [
             (abs(new[p][0] - base[p][0]), p)
             for p in checked
