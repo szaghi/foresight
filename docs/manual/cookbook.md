@@ -84,6 +84,15 @@ A solver writes its residuals as binary records (an int32 iteration and two floa
 'stream'`): `binary format='...'` reads them as gnuplot 6.0 does, `using` taking the fields as columns, `%*float64`
 dropping one. See [Binary files](/guide/data-files#binary-files).
 
+### Binary records with headers
+
+<<< @/examples/snippets/cb_binary_records.gp{gnuplot}
+
+<Plot name="cb_binary_records" svg :width="560" :height="320" />
+
+`record=N1:N2` reads records of their lengths one after the other, `skip=S1:S2` the header bytes before each,
+`origin=(..):(..)` moves each record's coordinates. See [Binary files](/guide/data-files#binary-files).
+
 ### Text columns: names and labels
 
 <<< @/examples/snippets/cb_strcol.gp{gnuplot}

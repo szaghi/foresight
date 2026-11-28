@@ -92,7 +92,13 @@ plot 'raw.bin' binary skip=64 record=1000 endian=big format='%float' using 1
 | `binary` alone, `binary matrix` | gnuplot's matrix binary: float32 values, the first the number N of columns, then the N x of the columns, then rows of their y and N values, to the end of the file; read as a `nonuniform matrix` ([3D plots](/guide/gnuplot/3d#_3d-plots)) (a splot lists its rows last first, as gnuplot's) |
 | `format='%type...'` | records of the format's fields, to the end of the file: `%char`, `%uchar`, `%short`, `%ushort`, `%int`, `%uint`, `%long`, `%ulong`, `%float`, `%double` and the sized `%int8` ... `%uint64`, `%float32`, `%float64` (and gnuplot's short names: `%f`, `%lf`, `%d`, `%i`, `%u`, `%c`, `%byte`, `%word`, ...); `%*type` reads a field and drops it; a single specifier is every field's, as many as the `using` reads (floats without a format) |
 | `record=N` | N records; `record=N1:N2:...` the records one after the other, one curve (gnuplot's) |
-| `skip=N` | N header bytes skipped |
+| `skip=N` | N header bytes skipped; `skip=S1:S2:...` the bytes skipped before each record |
+| `origin=(X,Y[,Z])`, `origin=(X1,Y1[,Z1]):(X2,Y2[,Z2]):...` | records: each record's coordinates (the first two of the `using`, three in a splot) moved by its origin, gnuplot's translation (`using (0):2:3` places each record at its own x) |
+| `every P:L:P0:L0:P1:L1` | an array: the pixels kept by their column (P) and scan line (L) in the file; a matrix (text or binary): its columns and rows |
+| `dt=D` | the step of the generated coordinate of a polar plot (theta), as `dx` |
+| `filetype=edf`, `filetype=auto` | an EDF file (ESRF data format, `auto`: a name ending in `.edf`): its header gives the array (`Dim_1`, `Dim_2`), the type, the byte order, the pixel sizes, the origin or centre, the rows downward, as gnuplot's reader |
+| `transpose`, `scan=yx` | the file's fastest index along y (array= and the steps stay x, y) |
+| `'-' binary ...` | inline binary data: the bytes right after the statement in the script, as many as the array or the records hold (gnuplot's) |
 | `endian=little\|big\|default\|swap` | the byte order (`default` the machine's, little; `swap` the other one) |
 | `array=(W,H)` | a W x H data array, its pixel coordinates generated (`array=W`: x alone, `using 1` the y): [Images and palettes](/guide/gnuplot/3d#images-and-palettes) |
 | `perpendicular=(PX,PY,PZ)` | splot: the image turned out of the xy plane, its normal along the vector (gnuplot's): [Images and palettes](/guide/gnuplot/3d#images-and-palettes) |

@@ -765,6 +765,7 @@ contains
    character(len=:), allocatable                       :: data_line     !< An inline data line, blanks skipped.
    integer(I4P)                                        :: inline_k      !< Inline data item being read.
    integer(I4P)                                        :: pending_line  !< First line of the pending line.
+   type(token_object), allocatable                     :: binary_files(:) !< Scratch files of binary inline data.
 
    active => self
    ! after quit (or exit status N), nothing more runs
@@ -914,6 +915,27 @@ contains
          endif
       endif
       if (len(block) == 0) then
+         ! binary inline data (`'-' binary ...`): the bytes right after the statement, each item's into a scratch file
+         if (index(line, "'-' binary") > 0 .or. index(line, '"-" binary') > 0) then
+            call inline_binary(line, text, start, binary_files, iostat, iomsg)
+            if (iostat /= 0_I4P) then
+               iomsg = name//':'//int_str(int(first_line, I8P))//': '//iomsg
+               return
+            endif
+            call take(line)
+            block
+               integer(I4P) :: f2, u2 !< File, unit.
+
+               do f2 = 1_I4P, size(binary_files, kind=I4P)
+                  open(newunit=u2, file=binary_files(f2)%text)
+                  close(u2, status='delete')
+               enddo
+            endblock
+            if (iostat /= 0_I4P) return
+            line = ''
+            if (self%loop_signal /= 0_I4P) exit
+            cycle
+         endif
          ! a plot of inline data ('-'): run once the data lines after it are read
          call inline_items(line, pending, inline_quotes)
          if (len(inline_quotes) > 0) then
@@ -3254,6 +3276,13 @@ contains
    logical                                        :: record_set !< record= given.
    logical                                        :: matrix    !< gnuplot's matrix binary (`binary` alone, `matrix`).
    integer(I4P), allocatable                      :: records(:) !< Record lengths (`record=N1:N2:...`).
+   integer(I4P), allocatable                      :: skips(:)  !< Bytes skipped before each record (`skip=S1:S2:...`).
+   real(R8P), allocatable                         :: origins(:,:) !< Each record's origin (3, record): `origin=(..):(..)`.
+   integer(I4P)                                   :: ev(6)     !< An array's every: point and line increments, starts,
+                                                               !< ends (-1 the last).
+   integer(I4P)                                   :: every_at  !< Token of its `every`, 0 for none.
+   logical                                        :: swapped   !< The scan's first dimension along y (`scan=yx`,
+                                                               !< `transpose`).
    type(token_object)                             :: t         !< New token.
    character(len=:), allocatable                  :: filetype  !< `filetype=`: png, or empty for raw data.
    character(len=:), allocatable                  :: png_bytes !< A PNG's pixels, RGBA bytes from its bottom row.
@@ -3290,7 +3319,12 @@ contains
       matrix = .false.
       if (allocated(records)) deallocate(records)
       allocate(records(0))
+      if (allocated(skips)) deallocate(skips)
+      allocate(skips(0))
+      if (allocated(origins)) deallocate(origins)
+      allocate(origins(3, 0))
       filetype = ''
+      swapped = .false.
       k = k + 1_I4P
       do while (k <= size(tokens, kind=I4P))
          if (tokens(k)%kind /= TOKEN_WORD) exit
@@ -3298,8 +3332,8 @@ contains
          value = ''
          ! an option written with blanks about its `=` (`center = (63.5,63.5,50)`): its tokens joined
          if (index(word, '=') == 0 .and. k + 1_I4P < size(tokens, kind=I4P)) then
-            if (is_word(word, 'center centre array record origin dx dy dz format skip endian rotation rotate rot '// &
-                        'flip filetype') .and. tokens(k + 1_I4P)%text == '=') then
+            if (is_word(word, 'center centre array record origin dx dy dz dt format skip endian rotation rotate rot '// &
+                        'flip filetype scan perp perpendicular') .and. tokens(k + 1_I4P)%text == '=') then
                k = k + 2_I4P
                word = word//'='//tokens(k)%text
             endif
@@ -3399,10 +3433,22 @@ contains
             endif
          case ('flipx', 'flipy')
             flip(merge(1, 2, word == 'flipx')) = .true.
+         case ('transpose')
+            ! the scan's dimensions exchanged (gnuplot's: scan=yx)
+            swapped = .not. swapped
+         case ('scan')
+            ! scan=xy (the default) or yx: the first (fastest) dimension of the array along x or y
+            if (value /= 'xy' .and. value /= 'yx') then
+               call fail('plot: binary scan=xy or scan=yx expected (2D arrays)', iostat, iomsg)
+               return
+            endif
+            swapped = value == 'yx'
          case ('flip')
             if (index(value, 'x') > 0) flip(1) = .true.
             if (index(value, 'y') > 0) flip(2) = .true.
-         case ('dx', 'dy')
+         case ('dx', 'dy', 'dt')
+            ! dt, gnuplot's step of the generated coordinate in polar mode (theta): dx
+            if (word == 'dt') word = 'dx'
             if (.not. to_number(value, v)) then
                call fail('plot: binary '//word//'=D expected', iostat, iomsg)
                return
@@ -3412,6 +3458,16 @@ contains
             if (word == 'dx' .and. .not. dy_set) step(2) = v
             if (word == 'dy') dy_set = .true.
          case ('origin')
+            ! a list, one origin per record: origin=(X1,Y1[,Z1]):(X2,Y2[,Z2]):...
+            if (index(value, '):(') > 0) then
+               call origin_list(value)
+               if (iostat /= 0_I4P) return
+               origin = origins(1:2, 1)
+               lift = origins(3, 1)
+               origin_set = .true.
+               k = k + 1_I4P
+               cycle
+            endif
             value = strip_parentheses(value)
             if (count([(value(q:q) == ',', q = 1_I4P, len(value, kind=I4P))]) >= 2) then
                read(value, *, iostat=iostat) origin, lift
@@ -3424,10 +3480,32 @@ contains
             endif
             origin_set = .true.
          case ('skip')
-            read(value, *, iostat=iostat) skip
-            if (iostat /= 0_I4P) then
-               call fail('plot: binary skip=N expected', iostat, iomsg)
-               return
+            ! a list, the bytes skipped before each record: skip=S1:S2:...
+            if (index(value, ':') > 0) then
+               block
+                  character(len=:), allocatable :: list !< The list with a final colon.
+                  integer(I4P)                  :: a, b, n !< Field start, end, value.
+
+                  list = value//':'
+                  a = 1_I4P
+                  do while (a <= len(list, kind=I4P))
+                     b = a + index(list(a:), ':', kind=I4P) - 1_I4P
+                     read(list(a:b - 1), *, iostat=iostat) n
+                     if (iostat /= 0_I4P .or. n < 0_I4P) then
+                        call fail('plot: binary skip=S1:S2:... expected', iostat, iomsg)
+                        return
+                     endif
+                     skips = [skips, n]
+                     a = b + 1_I4P
+                  enddo
+                  skip = skips(1)
+               endblock
+            else
+               read(value, *, iostat=iostat) skip
+               if (iostat /= 0_I4P) then
+                  call fail('plot: binary skip=N expected', iostat, iomsg)
+                  return
+               endif
             endif
          case ('endian')
             ! little, big, default (the machine's, little) or swap (the other one)
@@ -3441,8 +3519,12 @@ contains
                   items(size(items))%text(index(items(size(items))%text, '.', back=.true.) + 1:)
                if (filetype == 'PNG') filetype = 'png'
             endif
-            if (filetype /= 'png') then
-               call fail('plot: binary filetype='//value//' is not supported (png and raw arrays)', iostat, iomsg)
+            if (filetype == 'EDF' .or. filetype == 'ehf') filetype = 'edf'
+            if (filetype == 'edf') then
+               call edf_header(items(size(items))%text)
+               if (iostat /= 0_I4P) return
+            elseif (filetype /= 'png') then
+               call fail('plot: binary filetype='//value//' is not supported (png, edf and raw arrays)', iostat, iomsg)
                return
             endif
          case ('perp', 'perpendicular')
@@ -3537,12 +3619,40 @@ contains
       last = k - 1_I4P
       has_using = .false.
       style = ''
+      ev = [1_I4P, 1_I4P, 0_I4P, 0_I4P, -1_I4P, -1_I4P]
+      every_at = 0_I4P
       do q = k, size(tokens, kind=I4P)
          if (tokens(q)%kind == TOKEN_COMMA) exit
          last = q
          if (tokens(q)%kind == TOKEN_WORD .and. keyword(tokens(q)%text, 'using', 1_I4P)) has_using = .true.
          if (tokens(q)%kind == TOKEN_WORD .and. keyword(tokens(q)%text, 'with', 1_I4P) .and. &
              q < size(tokens, kind=I4P)) style = style_name(tokens(q + 1_I4P)%text)
+         if (tokens(q)%kind == TOKEN_WORD .and. keyword(tokens(q)%text, 'every', 2_I4P) .and. &
+             q < size(tokens, kind=I4P)) then
+            every_at = q
+            block
+               character(len=:), allocatable :: list !< The clause with a final colon.
+               integer(I4P)                  :: a, b, n, e !< Field start, end, value, field.
+
+               list = tokens(q + 1_I4P)%text//':'
+               a = 1_I4P
+               e = 0_I4P
+               do while (a <= len(list, kind=I4P) .and. e < 6_I4P)
+                  b = a + index(list(a:), ':', kind=I4P) - 1_I4P
+                  e = e + 1_I4P
+                  if (b > a) then
+                     read(list(a:b - 1), *, iostat=iostat) n
+                     if (iostat /= 0_I4P) then
+                        call fail('plot: binary every: integers expected, found "'//tokens(q + 1_I4P)%text//'"', &
+                                  iostat, iomsg)
+                        return
+                     endif
+                     ev(e) = n
+                  endif
+                  a = b + 1_I4P
+               enddo
+            endblock
+         endif
       enddo
       ! pixels as polygons for the image styles only: other styles take the turned points
       if (.not. is_word(style, 'image rgbimage rgbalpha')) polygons = .false.
@@ -3644,8 +3754,8 @@ contains
                                 merge(5_I8P, 1_I8P, polygons) + 1_I8P) :: buffer)
          at = 0_I4P
          cnat = 0.5_R8P * step * real(shape - 1_I4P, R8P)
-         do row = 0_I4P, shape(2) - 1_I4P
-            do col = 0_I4P, shape(1) - 1_I4P
+         do row = 0_I4P, merge(shape(1), shape(2), swapped) - 1_I4P
+            do col = 0_I4P, merge(shape(2), shape(1), swapped) - 1_I4P
                if (nkinds == 1_I4P) then
                   do f = 1_I4P, nfields
                      call read_field(trim(kinds(1)), v)
@@ -3666,10 +3776,21 @@ contains
                      if (iostat /= 0_I4P) return
                   enddo
                endif
+               ! every: the pixel read, kept by its column and scan line in the file
+               if (every_at > 0_I4P) then
+                  if (.not. (keep(col, ev(1), ev(3), ev(5)) .and. keep(row, ev(2), ev(4), ev(6)))) cycle
+               endif
                ! the pixel centre: about the natural centre moved to center=, about the origin with origin=, else
                ! about the natural centre (gnuplot's)
-               p = step * real([merge(shape(1) - 1_I4P - col, col, flip(1)), &
-                                merge(shape(2) - 1_I4P - row, row, flip(2))], R8P)
+               ! scan=yx: the file's fastest index along y (array= and the steps stay x, y), each scan
+               ! dimension's direction kept (EDF's rows downward: the slow one)
+               if (swapped) then
+                  p = step * real([merge(shape(1) - 1_I4P - row, row, flip(2)), &
+                                   merge(shape(2) - 1_I4P - col, col, flip(1))], R8P)
+               else
+                  p = step * real([merge(shape(1) - 1_I4P - col, col, flip(1)), &
+                                   merge(shape(2) - 1_I4P - row, row, flip(2))], R8P)
+               endif
                if (centre_set) then
                   p = matmul(rot, p - cnat) + centre
                elseif (origin_set) then
@@ -3926,6 +4047,7 @@ contains
          call push(items, t)
       endif
       do q = k, last
+         if (every_at > 0_I4P .and. (q == every_at .or. q == every_at + 1_I4P)) cycle
          call push(items, tokens(q))
          if (q > k) then
             if (tokens(q - 1_I4P)%kind == TOKEN_WORD .and. keyword(tokens(q - 1_I4P)%text, 'using', 1_I4P)) &
@@ -4153,11 +4275,15 @@ contains
       elseif (record_set) then
          lengths(1) = shape(1) * max(1_I4P, shape(2))
       endif
+      ! an origin alone (`origin=(X,Y[,Z])`) the origin of every record
+      if (origin_set .and. size(origins, 2) == 0) origins = reshape([origin, lift], [3, 1])
       allocate(character(len=int(len(bytes), I8P) / max(1_I8P, int(size1, I8P)) * &
-                             (int(nfields, I8P) * 26_I8P + 2_I8P) + 64_I8P) :: buffer)
+                             (int(nfields + 3_I4P, I8P) * 26_I8P + 2_I8P) + 64_I8P) :: buffer)
       at = 0_I4P
       do g = 1_I4P, size(lengths, kind=I4P)
          r = 0_I4P
+         ! the bytes skipped before this record (the first record's by load_bytes)
+         if (g > 1_I4P .and. g <= size(skips, kind=I4P)) pos = pos + skips(g)
          do
             if (to_end) then
                if (pos + size1 - 1_I4P > len(bytes, kind=I4P)) exit
@@ -4185,13 +4311,218 @@ contains
                call put_cell(buffer, at, trim(adjustl(cell)))
                f = f + 1_I4P
             enddo
+            ! the record's origin, three columns after the fields (added to the coordinates by the using)
+            if (size(origins, 2) > 0) then
+               do c2 = 1_I4P, 3_I4P
+                  write(cell, '(ES24.16E3)') origins(c2, min(g, size(origins, 2, kind=I4P)))
+                  call put_cell(buffer, at, ' '//trim(adjustl(cell)))
+               enddo
+            endif
             call put_cell(buffer, at, new_line('a'))
             r = r + 1_I4P
          enddo
       enddo
-      call datablock_item(toks, from, buffer(1:at), .false.)
+      if (size(origins, 2) > 0) then
+         ! the coordinates of the using moved by the origin columns (gnuplot's translation of each record)
+         block
+            type(token_object), allocatable :: moved(:) !< The tokens, the using rewritten.
+            character(len=512), allocatable :: parts(:) !< Its fields.
+            character(len=:), allocatable   :: spec     !< The new spec.
+            integer(I4P)                    :: q3, c3, ncoord !< Counters, coordinates.
+            logical                         :: found    !< A using found.
+
+            ncoord = merge(3_I4P, 2_I4P, three_d)
+            moved = toks
+            found = .false.
+            do q3 = from + 1_I4P, last_of_item(toks, from)
+               if (toks(q3 - 1_I4P)%kind == TOKEN_WORD .and. keyword(toks(q3 - 1_I4P)%text, 'using', 1_I4P)) then
+                  parts = using_parts(toks(q3)%text)
+                  spec = ''
+                  do c3 = 1_I4P, size(parts, kind=I4P)
+                     if (c3 > 1_I4P) spec = spec//':'
+                     if (c3 <= ncoord) then
+                        spec = spec//'(('//trim(parts(c3))//')+$'//int_str(int(nfields + c3, I8P))//')'
+                     else
+                        spec = spec//trim(parts(c3))
+                     endif
+                  enddo
+                  moved(q3)%text = spec
+                  found = .true.
+               endif
+            enddo
+            if (.not. found) then
+               call fail('plot: binary records with origin= need a using', iostat, iomsg)
+               return
+            endif
+            call datablock_item(moved, from, buffer(1:at), .false.)
+         endblock
+      else
+         call datablock_item(toks, from, buffer(1:at), .false.)
+      endif
       deallocate(bytes)
       endsubroutine records_block
+
+      subroutine edf_header(file)
+      !< gnuplot's EDF reader (breaders.c): the header, blocks of 512 bytes up to one ending in "}\n", gives the array
+      !< (Dim_1, Dim_2), the type (DataType), the byte order (ByteOrder), the pixel sizes (PSize_1, PSize_2), the
+      !< origin or centre (Origin_1/2, Center_1/2, the centre preferred), the raster axes (RasterAxes: XrightYdown by
+      !< default, rows downward); the data after the header.
+      character(len=*), intent(in)  :: file   !< EDF file.
+      character(len=:), allocatable :: header !< Header.
+      character(len=512)            :: block  !< One header block.
+      character(len=:), allocatable :: v2     !< A value.
+      integer(I4P)                  :: u2, n2 !< Unit, blocks read.
+
+      open(newunit=u2, file=file, access='stream', form='unformatted', action='read', status='old', iostat=iostat)
+      if (iostat /= 0_I4P) then
+         call fail('plot: cannot open "'//file//'"', iostat, iomsg)
+         return
+      endif
+      header = ''
+      n2 = 0_I4P
+      do
+         read(u2, iostat=iostat) block
+         if (iostat /= 0_I4P) then
+            close(u2)
+            call fail('plot: damaged EDF header of "'//file//'": not a multiple of 512 bytes', iostat, iomsg)
+            return
+         endif
+         n2 = n2 + 1_I4P
+         header = header//block
+         if (block(511:512) == '}'//new_line('a')) exit
+         if (n2 > 64_I4P) then
+            close(u2)
+            call fail('plot: damaged EDF header of "'//file//'": no end', iostat, iomsg)
+            return
+         endif
+      enddo
+      close(u2)
+      skip = len(header, kind=I4P)
+      array_set = .true.
+      one_dim = .false.
+      shape = 1_I4P
+      if (edf_value(header, 'Dim_1', v2)) read(v2, *, iostat=iostat) shape(1)
+      if (edf_value(header, 'Dim_2', v2)) read(v2, *, iostat=iostat) shape(2)
+      format = '%float'
+      if (edf_value(header, 'DataType', v2)) then
+         select case (v2)
+         case ('SignedByte')
+            format = '%int8'
+         case ('UnsignedByte')
+            format = '%uint8'
+         case ('SignedShort')
+            format = '%int16'
+         case ('UnsignedShort')
+            format = '%uint16'
+         case ('SignedInteger', 'SignedLong')
+            format = '%int32'
+         case ('UnsignedInteger', 'UnsignedLong')
+            format = '%uint32'
+         case ('Signed64')
+            format = '%int64'
+         case ('Unsigned64')
+            format = '%uint64'
+         case ('DoubleValue')
+            format = '%float64'
+         case default
+            format = '%float32'
+         endselect
+      endif
+      big = .false.
+      if (edf_value(header, 'ByteOrder', v2)) big = v2 == 'HighByteFirst'
+      if (edf_value(header, 'PSize_1', v2)) read(v2, *, iostat=iostat) step(1)
+      if (edf_value(header, 'PSize_2', v2)) then
+         read(v2, *, iostat=iostat) step(2)
+         dy_set = .true.
+      endif
+      if (edf_value(header, 'Origin_1', v2)) then
+         read(v2, *, iostat=iostat) origin(1)
+         origin_set = .true.
+      endif
+      if (edf_value(header, 'Origin_2', v2)) then
+         read(v2, *, iostat=iostat) origin(2)
+         origin_set = .true.
+      endif
+      if (edf_value(header, 'Center_1', v2)) then
+         read(v2, *, iostat=iostat) centre(1)
+         centre_set = .true.
+      endif
+      if (edf_value(header, 'Center_2', v2)) then
+         read(v2, *, iostat=iostat) centre(2)
+         centre_set = .true.
+      endif
+      ! rows downward unless XrightYup
+      flip(2) = .true.
+      if (edf_value(header, 'RasterAxes', v2)) flip(2) = v2 /= 'XrightYup'
+      iostat = 0_I4P
+      endsubroutine edf_header
+
+      function edf_value(header, key, val) result(found)
+      !< The value of `key = value ;` in the EDF `header`.
+      character(len=*),              intent(in)  :: header !< Header.
+      character(len=*),              intent(in)  :: key    !< Key.
+      character(len=:), allocatable, intent(out) :: val    !< Value.
+      logical                                    :: found  !< Found.
+      integer(I4P)                               :: a2, b2 !< Positions.
+
+      val = ''
+      found = .false.
+      a2 = index(header, new_line('a')//key//' ')
+      if (a2 == 0_I4P) a2 = index(header, new_line('a')//key//'=')
+      if (a2 == 0_I4P) return
+      a2 = a2 + 1_I4P + len(key, kind=I4P)
+      b2 = index(header(a2:), '=')
+      if (b2 == 0_I4P) return
+      a2 = a2 + b2
+      b2 = index(header(a2:), ';')
+      if (b2 == 0_I4P) return
+      val = trim(adjustl(header(a2:a2 + b2 - 2_I4P)))
+      found = len(val) > 0
+      endfunction edf_value
+
+      pure function keep(n, increment, first, last_index) result(kept)
+      !< Whether index `n` (from 0) is kept by an every clause: from `first` to `last_index` (-1 the end) by `increment`.
+      integer(I4P), intent(in) :: n          !< Index.
+      integer(I4P), intent(in) :: increment  !< Increment.
+      integer(I4P), intent(in) :: first      !< First index.
+      integer(I4P), intent(in) :: last_index !< Last index, -1 for the end.
+      logical                  :: kept       !< Kept.
+
+      kept = n >= first
+      if (kept .and. last_index >= 0_I4P) kept = n <= last_index
+      if (kept .and. increment > 1_I4P) kept = mod(n - first, increment) == 0_I4P
+      endfunction keep
+
+      subroutine origin_list(text)
+      !< The origins of `origin=(X1,Y1[,Z1]):(X2,Y2[,Z2]):...` into `origins` (z 0 when not given).
+      character(len=*), intent(in)  :: text  !< Value.
+      integer(I4P)                  :: a, b  !< An origin's parentheses.
+      real(R8P)                     :: o(3)  !< One origin.
+      character(len=:), allocatable :: inner !< Inside them.
+
+      a = index(text, '(')
+      do while (a > 0)
+         b = a + index(text(a:), ')') - 1_I4P
+         if (b <= a) then
+            call fail('plot: binary origin=(X,Y):(X,Y):... expected', iostat, iomsg)
+            return
+         endif
+         inner = text(a + 1_I4P:b - 1_I4P)
+         o = 0.0_R8P
+         if (count([(inner(q:q) == ',', q = 1_I4P, len(inner, kind=I4P))]) >= 2) then
+            read(inner, *, iostat=iostat) o
+         else
+            read(inner, *, iostat=iostat) o(1:2)
+         endif
+         if (iostat /= 0_I4P) then
+            call fail('plot: binary origin=(X,Y):(X,Y):... expected', iostat, iomsg)
+            return
+         endif
+         origins = reshape([reshape(origins, [size(origins)]), o], [3, size(origins, 2) + 1])
+         if (index(text(b:), '(') == 0) exit
+         a = b + index(text(b:), '(') - 1_I4P
+      enddo
+      endsubroutine origin_list
 
       pure function kind_bytes(kind) result(n)
       !< The bytes of a field of type `kind` (gnuplot's names), 0 if unknown.
@@ -7923,16 +8254,15 @@ contains
          call fail('splot: no values in "'//file//'"', iostat, iomsg)
          return
       endif
-      if (any(every /= [1_I4P, 1_I4P, 0_I4P, 0_I4P, -1_I4P, -1_I4P])) then
-         call fail('splot: every on a matrix is not supported', iostat, iomsg)
-         return
-      endif
       c0 = merge(2_I4P, 1_I4P, nonuniform)
       used = 0_I4P
       do r = c0, size(zm, 2, kind=I4P)
+         ! gnuplot's every on a matrix: its points the columns, its lines the rows (indices from 0)
+         if (.not. kept_index(r - c0, every(2), every(4), every(6))) cycle
          yv = real(r - 1_I4P, R8P)
          if (nonuniform) yv = zm(1, r)
          do c = c0, size(zm, 1, kind=I4P)
+            if (.not. kept_index(c - c0, every(1), every(3), every(5))) cycle
             xv = real(c - 1_I4P, R8P)
             if (nonuniform) xv = zm(c, 1)
             call append_text(buffer, used, gnuplot_real(xv)//' '//gnuplot_real(yv)//' '//gnuplot_real(zm(c, r))// &
@@ -7945,7 +8275,23 @@ contains
       is_matrix = .false.
       pseudo = 4_I4P
       loaded = ''
+      ! the every and index clauses applied: the rows read as they are
+      every = [1_I4P, 1_I4P, 0_I4P, 0_I4P, -1_I4P, -1_I4P]
+      set_index = -1_I4P
       endsubroutine matrix_rows
+
+      pure function kept_index(n, increment, first, last) result(kept)
+      !< Whether index `n` (from 0) is kept by an every clause: from `first` to `last` (-1 the end) by `increment`.
+      integer(I4P), intent(in) :: n         !< Index.
+      integer(I4P), intent(in) :: increment !< Increment.
+      integer(I4P), intent(in) :: first     !< First index.
+      integer(I4P), intent(in) :: last      !< Last index, -1 for the end.
+      logical                  :: kept      !< Kept.
+
+      kept = n >= first
+      if (kept .and. last >= 0_I4P) kept = n <= last
+      if (kept .and. increment > 1_I4P) kept = mod(n - first, increment) == 0_I4P
+      endfunction kept_index
 
       subroutine function_rows(rows)
       !< The rows of a splot function, as gnuplot 6.0 samples it (plot3d.c, calculate_set_of_isolines): `set isosamples
@@ -20115,6 +20461,296 @@ contains
    if (quote == "'") name = '$FS_INLINE_S'
    name = name//int_str(int(n, I8P))
    endfunction inline_name
+
+   subroutine inline_binary(line, text, start, files, iostat, iomsg)
+   !< gnuplot's binary inline data: each item `'-' binary OPTIONS` of the plot statement `line` reads its bytes from the
+   !< script right after the statement (from `start`, moved past them), as many as its array or records hold (array=
+   !< W,H or record=N1:N2... times the bytes of an element: the format's fields, a single field as many times as the
+   !< using reads, floats without a format); each item's bytes go to a scratch file (`files`, deleted by the caller)
+   !< whose name replaces the `'-'`.
+   character(len=:), allocatable,   intent(inout) :: line     !< Statement, rewritten.
+   character(len=*),                intent(in)    :: text     !< Script text.
+   integer(I4P),                    intent(inout) :: start    !< Position after the statement.
+   type(token_object), allocatable, intent(out)   :: files(:) !< Scratch files.
+   integer(I4P),                    intent(out)   :: iostat   !< 0 on success.
+   character(len=:), allocatable,   intent(out)   :: iomsg    !< Error message.
+   type(token_object)                             :: file     !< One file.
+   character(len=:), allocatable                  :: item     !< The item's text.
+   integer(I4P)                                   :: a, b, n, u, depth, k !< Positions, bytes, unit, depth, counter.
+   character(len=1)                               :: quote    !< Open quote.
+
+   iostat = 0_I4P
+   iomsg = ''
+   allocate(files(0))
+   k = 0_I4P
+   do
+      a = index(line, "'-' binary")
+      if (a == 0_I4P) a = index(line, '"-" binary')
+      if (a == 0_I4P) exit
+      ! the item: up to a comma or a semicolon outside quotes and brackets
+      b = a + 10_I4P
+      depth = 0_I4P
+      quote = ' '
+      do while (b <= len(line, kind=I4P))
+         if (quote /= ' ') then
+            if (line(b:b) == quote) quote = ' '
+         elseif (line(b:b) == "'" .or. line(b:b) == '"') then
+            quote = line(b:b)
+         elseif (scan(line(b:b), '([{') > 0) then
+            depth = depth + 1_I4P
+         elseif (scan(line(b:b), ')]}') > 0) then
+            depth = depth - 1_I4P
+         elseif ((line(b:b) == ',' .or. line(b:b) == ';') .and. depth == 0_I4P) then
+            exit
+         endif
+         b = b + 1_I4P
+      enddo
+      item = line(a + 10_I4P:b - 1_I4P)
+      n = binary_item_bytes(item)
+      if (n < 1_I4P) then
+         call fail("plot: binary inline data ('-'): array= or record= expected", iostat, iomsg)
+         return
+      endif
+      if (start + n - 1_I4P > len(text, kind=I4P)) then
+         call fail("plot: binary inline data ('-'): the script ends before its bytes", iostat, iomsg)
+         return
+      endif
+      k = k + 1_I4P
+      file%text = '.foresight_inline_'//trim(int_str(int(k, I8P)))//'.bin'
+      open(newunit=u, file=file%text, access='stream', form='unformatted', status='replace', iostat=iostat)
+      if (iostat /= 0_I4P) then
+         call fail('plot: cannot write the scratch file "'//file%text//'"', iostat, iomsg)
+         return
+      endif
+      write(u) text(start:start + n - 1_I4P)
+      close(u)
+      start = start + n
+      files = [files, file]
+      line = line(1:a - 1_I4P)//"'"//file%text//"' binary"//line(a + 10_I4P:)
+   enddo
+   ! the bytes end where a line ends: the rest of that line read as nothing
+   if (start <= len(text, kind=I4P)) then
+      if (text(start:start) == new_line('a')) start = start + 1_I4P
+   endif
+   endsubroutine inline_binary
+
+   pure function binary_item_bytes(item) result(n)
+   !< The bytes a binary item's options `item` read: the elements of array=(W[,H]) or record=N1[:N2...] times the bytes
+   !< of an element (the format's fields; a single field as many times as the using reads, rgbimage 3, rgbalpha 4).
+   character(len=*), intent(in)  :: item  !< Options and the rest of the item.
+   integer(I4P)                  :: n     !< Bytes, 0 when unknown.
+   character(len=:), allocatable :: v     !< An option's value.
+   character(len=:), allocatable :: fmt   !< The format.
+   integer(I4P)                  :: count !< Elements.
+   integer(I4P)                  :: size1 !< Bytes of an element.
+   integer(I4P)                  :: nk    !< Format fields.
+   integer(I4P)                  :: nf    !< Fields an element.
+   integer(I4P)                  :: q, j !< Counters.
+
+   n = 0_I4P
+   count = 0_I4P
+   v = option_value('array')
+   if (len(v) > 0) then
+      count = product_of(v)
+   else
+      v = option_value('record')
+      if (len(v) > 0) count = sum_of(v)
+   endif
+   if (count < 1_I4P) return
+   fmt = option_value('format')
+   if (len(fmt) > 1) then
+      if (scan(fmt(1:1), '"'//"'") > 0) fmt = fmt(2:len(fmt) - 1)
+   endif
+   size1 = 0_I4P
+   nk = 0_I4P
+   q = 1_I4P
+   do while (q <= len(fmt, kind=I4P))
+      if (fmt(q:q) /= '%') then
+         q = q + 1_I4P
+         cycle
+      endif
+      j = q + 1_I4P
+      do while (j <= len(fmt, kind=I4P))
+         if (fmt(j:j) == '%') exit
+         j = j + 1_I4P
+      enddo
+      nk = nk + 1_I4P
+      size1 = size1 + type_bytes(binary_type_name(fmt(q + 1:j - 1)))
+      q = j
+   enddo
+   if (nk == 0_I4P) then
+      nk = 1_I4P
+      size1 = 4_I4P
+   endif
+   if (nk == 1_I4P) then
+      nf = 1_I4P
+      if (index(item, 'rgbimage') > 0) nf = 3_I4P
+      if (index(item, 'rgbalpha') > 0) nf = 4_I4P
+      v = using_value()
+      if (len(v) > 0) nf = max(nf, highest_in(v))
+      size1 = size1 * nf
+   endif
+   n = count * size1
+   contains
+      pure function option_value(key) result(val)
+      !< The value of `key=VALUE` (blanks about `=` allowed), empty if absent.
+      character(len=*), intent(in)  :: key !< Option.
+      character(len=:), allocatable :: val !< Value.
+      integer(I4P)                  :: a, b !< Positions.
+      character(len=1)              :: qt  !< Quote.
+
+      val = ''
+      a = index(' '//item, ' '//key)
+      if (a == 0_I4P) return
+      a = a + len(key, kind=I4P)
+      do while (a <= len(item, kind=I4P))
+         if (item(a:a) /= ' ') exit
+         a = a + 1_I4P
+      enddo
+      if (a > len(item, kind=I4P)) return
+      if (item(a:a) /= '=') return
+      a = a + 1_I4P
+      do while (a <= len(item, kind=I4P))
+         if (item(a:a) /= ' ') exit
+         a = a + 1_I4P
+      enddo
+      if (a > len(item, kind=I4P)) return
+      b = a
+      if (item(a:a) == '"' .or. item(a:a) == "'") then
+         qt = item(a:a)
+         b = a + index(item(a + 1:), qt)
+      elseif (item(a:a) == '(') then
+         b = a + index(item(a:), ')') - 1_I4P
+      else
+         do while (b < len(item, kind=I4P))
+            if (item(b + 1:b + 1) == ' ') exit
+            b = b + 1_I4P
+         enddo
+      endif
+      if (b < a) b = len(item, kind=I4P)
+      val = item(a:b)
+      endfunction option_value
+
+      pure function using_value() result(val)
+      !< The using spec, empty if none.
+      character(len=:), allocatable :: val !< Spec.
+      integer(I4P)                  :: a, b !< Positions.
+
+      val = ''
+      a = index(' '//item, ' using ')
+      if (a == 0_I4P) a = index(' '//item, ' u ')
+      if (a == 0_I4P) return
+      a = a + index(item(a:), ' ')
+      do while (a <= len(item, kind=I4P))
+         if (item(a:a) /= ' ') exit
+         a = a + 1_I4P
+      enddo
+      b = a
+      do while (b < len(item, kind=I4P))
+         if (item(b + 1:b + 1) == ' ') exit
+         b = b + 1_I4P
+      enddo
+      if (a <= len(item, kind=I4P)) val = item(a:b)
+      endfunction using_value
+
+      pure function highest_in(spec) result(h)
+      !< The highest plain column or $N of a using spec.
+      character(len=*), intent(in) :: spec !< Spec.
+      integer(I4P)                 :: h    !< Highest column.
+      integer(I4P)                 :: a, b, x !< Positions, value.
+
+      h = 0_I4P
+      a = 1_I4P
+      do while (a <= len(spec, kind=I4P))
+         if (verify(spec(a:a), '0123456789') == 0) then
+            b = a
+            do while (b < len(spec, kind=I4P))
+               if (verify(spec(b + 1:b + 1), '0123456789') /= 0) exit
+               b = b + 1_I4P
+            enddo
+            if (b - a < 6) then
+               read(spec(a:b), *) x
+               if (a == 1_I4P) then
+                  h = max(h, x)
+               elseif (scan(spec(a - 1:a - 1), ':$') > 0) then
+                  h = max(h, x)
+               endif
+            endif
+            a = b + 1_I4P
+         else
+            a = a + 1_I4P
+         endif
+      enddo
+      endfunction highest_in
+
+      pure function product_of(text) result(p)
+      !< The product of the numbers of `(W,H)`, `WxH` or `W`.
+      character(len=*), intent(in) :: text !< Value.
+      integer(I4P)                 :: p    !< Product.
+      character(len=len(text))     :: t    !< Numbers blank separated.
+      integer(I4P)                 :: d(3), ios, m !< Dimensions, status, counter.
+
+      t = text
+      do m = 1_I4P, len(t, kind=I4P)
+         if (scan(t(m:m), '(),x:') > 0) t(m:m) = ' '
+      enddo
+      d = 1_I4P
+      read(t, *, iostat=ios) d
+      if (ios /= 0_I4P) then
+         d = 1_I4P
+         read(t, *, iostat=ios) d(1:2)
+         if (ios /= 0_I4P) then
+            d = 1_I4P
+            read(t, *, iostat=ios) d(1)
+         endif
+      endif
+      p = product(d)
+      if (ios /= 0_I4P) p = 0_I4P
+      endfunction product_of
+
+      pure function sum_of(text) result(t2)
+      !< The sum of the numbers of `N1:N2:...`.
+      character(len=*), intent(in) :: text !< Value.
+      integer(I4P)                 :: t2   !< Sum.
+      integer(I4P)                 :: a, b, x, ios !< Positions, value, status.
+
+      t2 = 0_I4P
+      a = 1_I4P
+      do while (a <= len(text, kind=I4P))
+         b = index(text(a:), ':')
+         if (b == 0_I4P) then
+            b = len(text, kind=I4P) + 1_I4P
+         else
+            b = a + b - 1_I4P
+         endif
+         read(text(a:b - 1), *, iostat=ios) x
+         if (ios == 0_I4P) t2 = t2 + x
+         a = b + 1_I4P
+      enddo
+      endfunction sum_of
+
+      pure function type_bytes(kind) result(nb)
+      !< Bytes of a field type (gnuplot's names), a skipped one (`*type`) included.
+      character(len=*), intent(in) :: kind !< Type.
+      integer(I4P)                 :: nb   !< Bytes.
+      character(len=:), allocatable :: core !< Without the star.
+
+      core = kind
+      if (len(core) > 0) then
+         if (core(1:1) == '*') core = core(2:)
+      endif
+      select case (core)
+      case ('char', 'uchar', 'int8', 'uint8')
+         nb = 1_I4P
+      case ('short', 'ushort', 'int16', 'uint16')
+         nb = 2_I4P
+      case ('long', 'ulong', 'int64', 'uint64', 'double', 'float64')
+         nb = 8_I4P
+      case default
+         nb = 4_I4P
+      endselect
+      endfunction type_bytes
+   endfunction binary_item_bytes
 
    pure subroutine inline_items(line, rewritten, quotes)
    !< The inline data items `'-'` of the plot, replot, fit and stats statements of a line: `rewritten` with each one as

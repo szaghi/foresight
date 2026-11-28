@@ -936,7 +936,8 @@ contains
 
    pure subroutine matrix(self, index, z, message)
    !< Values of dataset `index` (all if negative) as gnuplot `matrix` data: `z(column, row)`, the column the x index
-   !< and the row the y index, both from 0 in the file order; every row must have the same number of values.
+   !< and the row the y index, both from 0 in the file order; every row must have the same number of values. A file
+   !< of one dataset whose matrices are apart by a blank line: `index` the matrix, as gnuplot (a blank line ends one).
    class(datafile_object),  intent(in)  :: self    !< Data.
    integer(I4P),            intent(in)  :: index   !< Dataset, 0-based; negative for all.
    real(R8P), allocatable,  intent(out) :: z(:,:)  !< Values.
@@ -945,11 +946,25 @@ contains
    integer(I4P)                         :: n       !< Rows selected.
    integer(I4P)                         :: m       !< Values per row.
 
+   integer(I4P), allocatable            :: set(:)  !< The matrix of each row: its dataset, or its block when the
+                                                       !< file is one dataset.
+
    message = ''
+   allocate(set(self%nrows))
+   set = 0_I4P
+   if (self%nrows > 0_I4P) set = self%dataset(1:self%nrows)
+   if (index >= 0_I4P .and. self%nrows > 0_I4P) then
+      if (all(set == 0_I4P)) then
+         do r = 2_I4P, self%nrows
+            set(r) = set(r - 1_I4P)
+            if (self%block(r) /= self%block(r - 1_I4P)) set(r) = set(r) + 1_I4P
+         enddo
+      endif
+   endif
    n = 0_I4P
    m = -1_I4P
    do r = 1_I4P, self%nrows
-      if (index >= 0_I4P .and. self%dataset(r) /= index) cycle
+      if (index >= 0_I4P .and. set(r) /= index) cycle
       if (m < 0_I4P) m = self%first(r + 1_I4P) - self%first(r)
       if (self%first(r + 1_I4P) - self%first(r) /= m) then
          message = 'matrix: every row needs the same number of values'
@@ -961,7 +976,7 @@ contains
    allocate(z(max(0_I4P, m), n))
    n = 0_I4P
    do r = 1_I4P, self%nrows
-      if (index >= 0_I4P .and. self%dataset(r) /= index) cycle
+      if (index >= 0_I4P .and. set(r) /= index) cycle
       n = n + 1_I4P
       z(:, n) = self%values(self%first(r):self%first(r + 1_I4P) - 1_I4P)
    enddo

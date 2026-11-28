@@ -42,7 +42,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(308)                           !< Per-check outcome.
+logical                       :: test_passed(309)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8319,6 +8319,7 @@ call check_call_loop
 call check_libcerf
 call check_test_pages
 call check_watchpoints
+call check_binary_records
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -8953,6 +8954,73 @@ contains
    open(newunit=unit, file=out)
    close(unit, status='delete')
    endsubroutine check_watchpoints
+
+   subroutine check_binary_records
+   !< Check 309: binary records of different lengths, each after its own header (`skip=S1:S2`), moved by their own
+   !< origins (`origin=(..):(..)`), as gnuplot 6.0 tables them (probed); every on a matrix (columns and rows).
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: bin = 'foresight_script_test_rec.bin' !< Records.
+   character(len=*), parameter   :: mat = 'foresight_script_test_rec.dat' !< A matrix.
+   character(len=*), parameter   :: txt = 'foresight_script_test_rec.txt' !< Tables.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   open(newunit=unit, file=bin, access='stream', form='unformatted', status='replace')
+   write(unit) 'JUNK', [1.0, 10.0, 2.0, 20.0], 'JUNKJUNK', [3.0, 30.0, 4.0, 40.0, 5.0, 50.0]
+   close(unit)
+   open(newunit=unit, file=mat, status='replace')
+   write(unit, '(A)') '1 2 3 4 5', '6 7 8 9 10', '11 12 13 14 15', '16 17 18 19 20'
+   close(unit)
+   call interpreter%init(scratch)
+   call interpreter%run_text("set table '"//txt//"'"//nl// &
+                             "plot '"//bin//"' binary record=2:3 skip=4:8 format='%float' using 1:2 with lines"//nl// &
+                             "splot '"//bin//"' binary record=2:3 skip=4:8 origin=(100,0,0):(200,0,0) format='%float%float'"// &
+                             " using (0):1:2 with lines"//nl// &
+                             "splot '"//mat//"' matrix every 2:2 using 1:2:3"//nl//"unset table", iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
+   test_passed(309) = iostat == 0_I4P
+   if (test_passed(309)) test_passed(309) = table_rows(txt) == &
+      ' 1  10  i| 2  20  i| 3  30  i| 4  40  i| 5  50  i| 100  1  10 i| 100  2  20 i| 200  3  30 i| 200  4  40 i|'// &
+      ' 200  5  50 i| 0  2  11 i| 2  2  13 i| 4  2  15 i| 0  0  1 i| 2  0  3 i| 4  0  5 i|'
+   if (.not. test_passed(309)) write(error_unit, '(A)') 'check 309: '//table_rows(txt)
+   ! binary inline data: the bytes after the statement (a newline byte among them); matrices a blank line apart
+   open(newunit=unit, file=mat, status='replace')
+   write(unit, '(A)') '1 2', '3 4', '', '5 6', '7 8'
+   close(unit)
+   call interpreter%run_text("set table '"//txt//"'"//nl//"plot '-' binary record=2 format='%uchar' using 1:2 with lines"// &
+                             nl//achar(1)//achar(10)//achar(2)//achar(20)//nl// &
+                             "splot '"//mat//"' matrix index 1 using 1:2:3"//nl//"unset table", iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
+   test_passed(309) = test_passed(309) .and. iostat == 0_I4P
+   if (test_passed(309)) test_passed(309) = table_rows(txt) == ' 1  10  i| 2  20  i| 0  1  7 i| 1  1  8 i| 0  0  5 i| 1  0  6 i|'
+   if (.not. test_passed(309)) write(error_unit, '(A)') 'check 309 (inline, index): '//table_rows(txt)
+   open(newunit=unit, file=txt)
+   close(unit, status='delete')
+   open(newunit=unit, file=bin)
+   close(unit, status='delete')
+   open(newunit=unit, file=mat)
+   close(unit, status='delete')
+   endsubroutine check_binary_records
+
+   function table_rows(file) result(rows)
+   !< The data rows of a table file, `|` after each (comments and blank lines dropped, trailing blanks too).
+   character(len=*), intent(in)  :: file !< Table.
+   character(len=:), allocatable :: rows !< Rows.
+   character(len=200)            :: line !< A line.
+   integer(I4P)                  :: u, ios !< Unit, status.
+
+   rows = ''
+   open(newunit=u, file=file, action='read', iostat=ios)
+   if (ios /= 0_I4P) return
+   do
+      read(u, '(A)', iostat=ios) line
+      if (ios /= 0_I4P) exit
+      if (len_trim(line) == 0 .or. line(1:1) == '#') cycle
+      rows = rows//trim(line)//'|'
+   enddo
+   close(u)
+   endfunction table_rows
 
    function read_text(file) result(text)
    !< Whole content of `file`.
