@@ -593,6 +593,15 @@ gnuplot's Bessel, gamma, error, normal, Lambert W and Airy functions, by its own
 Γ is undefined at the poles, a gap. See [Special functions](/guide/gnuplot/scripting#special-functions).
 
 
+### Threshold crossings: watchpoints
+
+<<< @/examples/snippets/cb_watchpoints.gp{gnuplot}
+
+<Plot name="cb_watchpoints" svg :width="560" :height="320" />
+
+`watch y=V` finds where a curve drawn with lines crosses a level; the hits, labelled with `set style watchpoint labels`,
+are also the complex array `WATCH_N` (x + iy). See [Watchpoints](/guide/gnuplot/plot-items#watchpoints).
+
 ### A Voigt profile
 
 <<< @/examples/snippets/cb_voigt.gp{gnuplot}

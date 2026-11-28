@@ -160,7 +160,7 @@ use foresight_style, only : custom_dashtype, default_color, fill_style, &
                             WITH_XERRORBARS, WITH_MASK, &
                             WITH_XERRORLINES, &
                             WITH_XYERRORBARS, WITH_XYERRORLINES, WITH_YERRORBARS, WITH_YERRORLINES, &
-                            WITH_POINTS, WITH_LINESPOINTS
+                            WITH_POINTS, WITH_LINESPOINTS, WITH_LINES
 use foresight_hulls, only : concave_hull, convex_hull, delaunay_triangles, expand_hull
 use foresight_ticks, only : MINOR_AUTO, MINOR_DEFAULT, MINOR_NONE, push, tic_item, tics_object, TICS_NONE
 use foresight_tokens, only : brace_balance, push, split_statements, strip_comment, token_object, tokenize, TOKEN_COMMA, &
@@ -238,6 +238,18 @@ type :: local_state
    type(saved_variable) :: v !< The variable of the name.
    type(saved_array)    :: a !< The array of the name.
 endtype local_state
+
+integer(I4P), parameter :: WATCH_TAG = 1000000000_I4P !< Tags of the watchpoint hit labels: WATCH_TAG + k.
+
+type :: watch_object
+   !< A watchpoint of a plot item (gnuplot 6.0's watch.c): the target of the curve it watches, its hits.
+   integer(I4P)           :: panel  = 1_I4P   !< Panel of the curve.
+   integer(I4P)           :: series = 0_I4P   !< The curve, its series in the panel.
+   integer(I4P)           :: axis   = 0_I4P   !< Target: 1 x, 2 y, 3 z.
+   real(R8P)              :: target = 0.0_R8P !< Target value.
+   integer(I4P)           :: number = 0_I4P   !< N of its array WATCH_N, counted over the plot's items.
+   real(R8P), allocatable :: hits(:,:)        !< Hits (2, hit): x and y.
+endtype watch_object
 
 type :: script_object
    !< Script interpreter state.
@@ -334,6 +346,9 @@ type :: script_object
    character(len=:), allocatable   :: dummies                  !< `set dummy` names, blank separated (the variables of
                                                                !< a fit of several), empty for gnuplot's x y.
    type(colormap_object), allocatable :: colormaps(:)          !< Their palettes and ranges.
+   type(watch_object), allocatable :: watches(:)               !< Watchpoints of the last plot's items (`watch y=V`).
+   logical                         :: watch_labels = .false.   !< `set style watchpoint labels`: the hits labelled.
+   character(len=:), allocatable   :: watch_label_options      !< The label options of `set style watchpoint labels`.
    contains
       procedure, pass(self) :: execute                !< Execute one statement.
       procedure, pass(self) :: init                   !< Reset the interpreter.
@@ -501,7 +516,7 @@ contains
    call self%symbols%set_value('GPVAL_VERSION', 6.0_R8P, is_int=.false.)
    call self%symbols%set_string('GPVAL_PATCHLEVEL', '0')
    call self%symbols%set_string('GPVAL_COMPILE_OPTIONS', '+OBJECTS +STATS +POLARGRID +FUNCTIONBLOCKS '// &
-                                '+CHI_SHAPES +LIBCERF -COMPLEX_FUNCS -WATCHPOINTS -EXTERNAL_FUNCTIONS')
+                                '+CHI_SHAPES +LIBCERF -COMPLEX_FUNCS +WATCHPOINTS -EXTERNAL_FUNCTIONS')
    call self%symbols%set_string('GPVAL_ENCODING', self%encoding)
    call self%symbols%set_string('GPVAL_TERM', self%term_name)
    call self%symbols%set_string('GPVAL_TERMINALS', 'block cairolatex dumb html pdf pdfcairo svg unknown')
@@ -1328,8 +1343,11 @@ contains
       endif
       call test_terminal(self, tokens, iostat, iomsg)
    elseif (keyword(command, 'show', 2_I4P)) then
-      ! gnuplot `show ...` prints settings: nothing here, as a script runs on
-      continue
+      ! gnuplot `show ...` prints settings: nothing here, as a script runs on, but the watchpoints' hits (gnuplot's
+      ! show_watchpoints, on the standard error)
+      if (size(tokens) > 1) then
+         if (keyword(tokens(2)%text, 'watchpoints', 5_I4P)) call show_watchpoints(self, iostat, iomsg)
+      endif
    else
       call fail('unsupported command "'//command//'"', iostat, iomsg)
    endif
@@ -5072,6 +5090,8 @@ contains
    loaded_skip = 0_I4P
    range_names = ''
    allocate(functions(0), slots(0), yfunctions(0), own_range(2, 0), own_set(2, 0), own_base(0), sharpens(0))
+   if (allocated(self%watches)) deallocate(self%watches)
+   allocate(self%watches(0))
    spider_group = 0_I4P
    call self%figure%clear
    self%figure%panels(self%figure%current)%three_d = splot_mode
@@ -5626,6 +5646,9 @@ contains
                                 keyword(word, 'every', 2_I4P))) then
             call fail('plot: "'//word//'" applies to data files, not to the function "'//written//'"', iostat, iomsg)
             return
+         elseif (word == 'watch') then
+            ! gnuplot 6.0's watchpoints: `watch x=V`, `y=V`, `z=V` on lines; `watch mouse` (interactive) ignored
+            if (.not. watch_option()) return
          elseif (keyword(word, 'using', 1_I4P)) then
             using = word
             ! a header name alone, quoted (`using "Denmark"`), as gnuplot
@@ -7601,8 +7624,68 @@ contains
    ! a multiplot on the standard output is printed once, complete, at unset multiplot (as gnuplot); files are rewritten
    ! at each plot, so that a watched page shows the panels done so far
    if (self%multiplot .and. self%output == '-') return
+   if (size(self%watches) > 0 .and. .not. splot_mode) then
+      ! the hits on the curves as drawn (their ranges first), labelled for this plot when asked (a module procedure:
+      ! nvfortran 26.9's fort1 crashed on this code inside plot_items)
+      call watch_output(self, iostat, iomsg)
+      return
+   endif
    call self%save_output(iostat, iomsg)
    contains
+      function watch_option() result(ok)
+      !< `watch TARGET` at token `i` (left on its last token): x=V, y=V, z=V (V an expression), or mouse (ignored).
+      logical                       :: ok     !< Well formed.
+      character(len=:), allocatable :: target !< Target text.
+      character(len=:), allocatable :: value  !< Its value's expression.
+      type(value_object)            :: typed  !< Its value.
+      type(watch_object)            :: w      !< The watchpoint.
+
+      ok = .false.
+      if (i >= size(tokens, kind=I4P)) then
+         call fail('plot: watch x=V, y=V, z=V or mouse expected', iostat, iomsg)
+         return
+      endif
+      i = i + 1_I4P
+      target = tokens(i)%text
+      if (target == 'mouse') then
+         ok = .true.
+         return
+      endif
+      value = ''
+      if (index(target, '=') == 2) then
+         value = target(3:)
+         target = target(1:1)
+      elseif (i < size(tokens, kind=I4P)) then
+         if (tokens(i + 1_I4P)%text == '=') i = i + 1_I4P
+      endif
+      if (len(value) == 0 .and. i < size(tokens, kind=I4P)) then
+         i = i + 1_I4P
+         value = tokens(i)%text
+      endif
+      if (.not. is_word(target, 'x y z') .or. len(value) == 0) then
+         call fail('plot: watch x=V, y=V, z=V or mouse expected (a function target is not supported)', iostat, iomsg)
+         return
+      endif
+      call self%symbols%evaluate_constant(value, typed, iostat, iomsg, &
+                                          degrees=self%figure%panels(self%figure%current)%degrees)
+      if (iostat /= 0_I4P) then
+         iomsg = 'plot: watch: '//iomsg
+         return
+      endif
+      w%panel = self%figure%current
+      ! the item's curve: the series it adds next
+      w%series = 1_I4P
+      if (allocated(self%figure%panels(self%figure%current)%series)) &
+         w%series = size(self%figure%panels(self%figure%current)%series, kind=I4P) + 1_I4P
+      w%axis = index('xyz', target)
+      w%target = typed%r
+      if (typed%is_int) w%target = real(typed%i, R8P)
+      w%number = size(self%watches, kind=I4P) + 1_I4P
+      allocate(w%hits(2, 0))
+      self%watches = [self%watches, w]
+      ok = .true.
+      endfunction watch_option
+
       pure function smooth3d_on() result(yes)
       !< Whether the splot item is smoothed in 3D.
       logical :: yes !< Smoothed.
@@ -10607,6 +10690,267 @@ contains
    to%rectangle_style = from%rectangle_style
    endsubroutine keep_settings
 
+   recursive subroutine watch_output(self, iostat, iomsg)
+   !< The output of a plot with watchpoints: the hits found (watch_hits), the figure saved with their labels, which
+   !< belong to this plot only (unset after).
+   class(script_object),          intent(inout) :: self    !< Interpreter.
+   integer(I4P),                  intent(out)   :: iostat  !< 0 on success.
+   character(len=:), allocatable, intent(out)   :: iomsg   !< Error message.
+   character(len=:), allocatable                :: message !< Error message of an unset.
+   integer(I4P)                                 :: nlabels !< Hit labels added.
+   integer(I4P)                                 :: status  !< Status of an unset.
+   integer(I4P)                                 :: k       !< Label.
+
+   call watch_hits(self, nlabels, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   call self%save_output(iostat, iomsg)
+   do k = 1_I4P, nlabels
+      call self%run_text('unset label '//trim(int_str(int(WATCH_TAG + k, I8P))), status, message)
+   enddo
+   endsubroutine watch_output
+
+   recursive subroutine watch_hits(self, nlabels, iostat, iomsg)
+   !< The hits of the last plot's watchpoints, as gnuplot 6.0's watch_line: the figure laid out for its ranges, each
+   !< segment of a watched curve drawn with lines or linespoints (consecutive defined points) that spans the target
+   !< hits it where linear interpolation reaches it (functions too: gnuplot refines a function's hit by evaluating it,
+   !< foresight interpolates), kept when inside the x range and the curve's y range, a hit on the end of the previous
+   !< segment (within 3e-8) dropped; WATCH_N holds hit k as the complex x + iy; with `set style watchpoint labels`,
+   !< each hit gets a label "x : y" (the axes' tick formats, %.3h for gnuplot's default) with a point, tagged
+   !< WATCH_TAG + k (`nlabels` of them, unset by the caller after the output).
+   class(script_object),          intent(inout) :: self    !< Interpreter.
+   integer(I4P),                  intent(out)   :: nlabels !< Labels added.
+   integer(I4P),                  intent(out)   :: iostat  !< 0 on success.
+   character(len=:), allocatable, intent(out)   :: iomsg   !< Error message.
+   real(R8P), parameter                         :: EPS = 3.0e-8_R8P !< gnuplot's duplicate distance.
+   integer(I4P)                                 :: k, j    !< Counters.
+   real(R8P)                                    :: x1, y1, z1, x2, y2, z2, hx, hy, ylo, yhi
+   real(R8P)                                    :: f1, f2  !< The watched coordinate at the segment's ends.
+   type(value_list)                             :: hits    !< WATCH_N.
+   logical                                      :: lines   !< The curve is drawn with lines (else not watched, no
+                                                           !< WATCH_N, as gnuplot's init_watch of plot_lines).
+
+   iostat = 0_I4P
+   iomsg = ''
+   nlabels = 0_I4P
+   call self%figure%measure
+   do k = 1_I4P, size(self%watches, kind=I4P)
+      associate(w => self%watches(k))
+         if (allocated(w%hits)) deallocate(w%hits)
+         allocate(w%hits(2, 0))
+         lines = .false.
+         if (w%panel >= 1_I4P .and. w%panel <= size(self%figure%panels, kind=I4P)) then
+            associate(panel => self%figure%panels(w%panel))
+               if (allocated(panel%series) .and. .not. panel%polar) then
+                  if (w%series >= 1_I4P .and. w%series <= size(panel%series, kind=I4P)) then
+                     associate(c => panel%series(w%series))
+                        ylo = panel%yaxis%lo
+                        yhi = panel%yaxis%hi
+                        if (c%y2) then
+                           ylo = panel%y2axis%lo
+                           yhi = panel%y2axis%hi
+                        endif
+                        lines = c%style%with == WITH_LINES .or. c%style%with == WITH_LINESPOINTS
+                        if (lines .and. allocated(c%x) .and. allocated(c%y)) then
+                           do j = 2_I4P, size(c%x, kind=I4P)
+                              x1 = c%x(j - 1_I4P)
+                              y1 = c%y(j - 1_I4P)
+                              x2 = c%x(j)
+                              y2 = c%y(j)
+                              if (.not. (ieee_is_finite(x1) .and. ieee_is_finite(y1) .and. ieee_is_finite(x2) .and. &
+                                         ieee_is_finite(y2))) cycle
+                              select case (w%axis)
+                              case (1_I4P)
+                                 f1 = x1
+                                 f2 = x2
+                              case (2_I4P)
+                                 f1 = y1
+                                 f2 = y2
+                              case default
+                                 if (.not. allocated(c%zvalues)) exit
+                                 if (size(c%zvalues) /= size(c%x)) exit
+                                 z1 = c%zvalues(j - 1_I4P)
+                                 z2 = c%zvalues(j)
+                                 if (.not. (ieee_is_finite(z1) .and. ieee_is_finite(z2))) cycle
+                                 f1 = z1
+                                 f2 = z2
+                              endselect
+                              if (.not. inrange(w%target, f1, f2)) cycle
+                              if (f2 == f1) cycle
+                              select case (w%axis)
+                              case (1_I4P)
+                                 hx = w%target
+                                 hy = y1 + (y2 - y1) * (w%target - x1) / (x2 - x1)
+                              case (2_I4P)
+                                 hy = w%target
+                                 hx = x1 + (x2 - x1) * (w%target - y1) / (y2 - y1)
+                              case default
+                                 hx = x1 + (x2 - x1) * (w%target - f1) / (f2 - f1)
+                                 hy = y1 + (y2 - y1) * (w%target - f1) / (f2 - f1)
+                              endselect
+                              if (.not. inrange(hx, panel%xaxis%lo, panel%xaxis%hi)) cycle
+                              if (.not. inrange(hy, ylo, yhi)) cycle
+                              if (size(w%hits, 2) > 0) then
+                                 if (abs(hx - w%hits(1, size(w%hits, 2))) < EPS .and. &
+                                     abs(hy - w%hits(2, size(w%hits, 2))) < EPS) cycle
+                              endif
+                              w%hits = reshape([w%hits, [hx, hy]], [2, size(w%hits, 2) + 1])
+                           enddo
+                        endif
+                     endassociate
+                  endif
+               endif
+            endassociate
+         endif
+         ! WATCH_N: hit k the complex x + iy
+         if (.not. lines) cycle
+         if (allocated(hits%items)) deallocate(hits%items)
+         if (allocated(hits%set)) deallocate(hits%set)
+         allocate(hits%items(size(w%hits, 2)), hits%set(size(w%hits, 2)))
+         hits%set = .true.
+         do j = 1_I4P, size(w%hits, 2, kind=I4P)
+            hits%items(j) = value_object()
+            hits%items(j)%r = w%hits(1, j)
+            hits%items(j)%im = w%hits(2, j)
+         enddo
+         call self%symbols%store_array('WATCH_'//trim(int_str(int(w%number, I8P))), hits, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+      endassociate
+   enddo
+   if (.not. self%watch_labels) return
+   ! the labels of the hits, gnuplot's default style: left of a point, offset half a character, black
+   do k = 1_I4P, size(self%watches, kind=I4P)
+      associate(w => self%watches(k))
+         do j = 1_I4P, size(w%hits, 2, kind=I4P)
+            nlabels = nlabels + 1_I4P
+            call self%run_text('set label '//trim(int_str(int(WATCH_TAG + nlabels, I8P)))//' '// &
+                               hit_text(self, w, j)//' at '//real_text(w%hits(1, j))//', '// &
+                               real_text(w%hits(2, j))//' left offset character 0.5, 0.5 point pt 1 lc black'// &
+                               self%watch_label_options, iostat, iomsg)
+            if (iostat /= 0_I4P) then
+               iomsg = 'plot: watchpoint label: '//iomsg
+               return
+            endif
+         enddo
+      endassociate
+   enddo
+   contains
+      pure function inrange(z, a, b) result(yes)
+      !< gnuplot's inrange: `z` within [a, b] or [b, a].
+      real(R8P), intent(in) :: z, a, b !< Value and ends.
+      logical               :: yes     !< Inside.
+
+      if (a < b) then
+         yes = z >= a .and. z <= b
+      else
+         yes = z >= b .and. z <= a
+      endif
+      endfunction inrange
+   endsubroutine watch_hits
+
+   function hit_text(self, w, j) result(text)
+   !< The string expression "x : y" of hit `j` of the watchpoint `w`, each coordinate in its axis's tick format
+   !< (gnuplot's apply_tic_format: %.3h for the default "% h", a time axis by its format).
+   class(script_object), intent(in) :: self !< Interpreter.
+   type(watch_object),   intent(in) :: w    !< Watchpoint.
+   integer(I4P),         intent(in) :: j    !< Hit.
+   character(len=:), allocatable    :: text !< Text.
+
+   text = coordinate(1_I4P)//'." : ".'//coordinate(2_I4P)
+   contains
+      function coordinate(c) result(expression)
+      !< The string expression of coordinate `c` (1 x, 2 y).
+      integer(I4P), intent(in)      :: c          !< Coordinate.
+      character(len=:), allocatable :: expression !< Expression.
+      character(len=:), allocatable :: fmt        !< Tick format.
+      logical                       :: time       !< A time axis.
+
+      fmt = ''
+      time = .false.
+      associate(panel => self%figure%panels(w%panel))
+         if (c == 1_I4P) then
+            if (allocated(panel%xaxis%tics%format)) fmt = panel%xaxis%tics%format
+            time = panel%xaxis%time
+         else
+            if (allocated(panel%yaxis%tics%format)) fmt = panel%yaxis%tics%format
+            time = panel%yaxis%time
+         endif
+      endassociate
+      if (len(fmt) == 0 .or. fmt == '% h' .or. fmt == '% g') fmt = '%.3h'
+      if (time) then
+         expression = "strftime('"//fmt//"', "//real_text(w%hits(c, j))//')'
+      else
+         expression = "gprintf('"//fmt//"', "//real_text(w%hits(c, j))//')'
+      endif
+      endfunction coordinate
+   endfunction hit_text
+
+   pure function real_text(v) result(text)
+   !< `v` written to round trip.
+   real(R8P), intent(in)         :: v    !< Value.
+   character(len=:), allocatable :: text !< Text.
+   character(len=32)             :: cell !< Buffer.
+
+   write(cell, '(ES24.16E3)') v
+   text = trim(adjustl(cell))
+   endfunction real_text
+
+   subroutine show_watchpoints(self, iostat, iomsg)
+   !< gnuplot 6.0's `show watchpoints`: for each item of the last plot with watchpoints, its title, then each
+   !< watchpoint's target (%.4g) and hits, in its axes' tick formats, on the standard error.
+   class(script_object),          intent(inout) :: self   !< Interpreter.
+   integer(I4P),                  intent(out)   :: iostat !< 0 on success.
+   character(len=:), allocatable, intent(out)   :: iomsg  !< Error message.
+   character(len=1), parameter                  :: TAB = achar(9) !< Tab.
+   type(value_object)                           :: typed  !< A formatted value.
+   integer(I4P)                                 :: k, j   !< Counters.
+   integer(I4P)                                 :: last   !< Series of the last title printed.
+   character(len=:), allocatable                :: title  !< Its title.
+
+   iostat = 0_I4P
+   iomsg = ''
+   if (.not. allocated(self%watches)) return
+   last = 0_I4P
+   do k = 1_I4P, size(self%watches, kind=I4P)
+      associate(w => self%watches(k))
+         if (w%series /= last) then
+            title = '(none)'
+            if (w%panel <= size(self%figure%panels, kind=I4P)) then
+               if (allocated(self%figure%panels(w%panel)%series)) then
+                  if (w%series <= size(self%figure%panels(w%panel)%series, kind=I4P)) then
+                     if (allocated(self%figure%panels(w%panel)%series(w%series)%title)) then
+                        if (len(self%figure%panels(w%panel)%series(w%series)%title) > 0) &
+                           title = self%figure%panels(w%panel)%series(w%series)%title
+                     endif
+                  endif
+               endif
+            endif
+            write(error_unit, '(A)') 'Plot title:'//TAB//title
+            last = w%series
+         endif
+         call self%symbols%evaluate_constant('sprintf("%.4g", '//real_text(w%target)//')', typed, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+         write(error_unit, '(A)') TAB//'Watch '//trim(int_str(int(w%number, I8P)))//' target '//'xyz'(w%axis:w%axis)// &
+                                  ' = '//typed%s//' '//TAB//'('//trim(int_str(int(size(w%hits, 2), I8P)))//' hits)'
+         do j = 1_I4P, size(w%hits, 2, kind=I4P)
+            block
+               type(value_object) :: xs !< x text.
+               type(value_object) :: ys !< y text.
+               character(len=:), allocatable :: both !< "x : y" expression.
+
+               both = hit_text(self, w, j)
+               call self%symbols%evaluate_constant(both(1:index(both, '." : ".') - 1), xs, iostat, iomsg)
+               if (iostat /= 0_I4P) return
+               call self%symbols%evaluate_constant(both(index(both, '." : ".') + 7:), ys, iostat, iomsg)
+               if (iostat /= 0_I4P) return
+               write(error_unit, '(A)') TAB//TAB//'hit '//trim(int_str(int(j, I8P)))//TAB//'x '//xs%s//'  y '//ys%s
+            endblock
+         enddo
+      endassociate
+   enddo
+   ! the blank line that ends a gnuplot `show`
+   write(error_unit, '(A)') ''
+   endsubroutine show_watchpoints
+
    subroutine pause_command(self, tokens, iostat, iomsg)
    !< gnuplot `pause SECONDS ["message"]`: the message on the standard error, then a wait of SECONDS (0: none); -1 waits
    !< for a line on the standard input (its end does not wait). `pause mouse [EVENTS] ["message"]`: no mouse here, the
@@ -10744,6 +11088,8 @@ contains
    endif
    self%function_style = 'lines'
    self%autotitle = 'file'
+   self%watch_labels = .false.
+   self%watch_label_options = ''
    ! foresight's caption, a plot setting
    call self%figure%set_caption('')
    if (allocated(self%line_styles)) deallocate(self%line_styles)
@@ -12212,8 +12558,9 @@ contains
                ! the fill words, `border lc COLOR` and `border lt N` included
                if (is_annotation_word(tokens(i + 1_I4P)%text) .and. .not. is_word(tokens(i + 1_I4P)%text, &
                    'empty noborder') .and. .not. (is_word(tokens(i + 1_I4P)%text, 'lc linecolor rgb rgbcolor') .and. &
-                   (tokens(i)%text == 'border' .or. is_word(tokens(i)%text, 'lc linecolor'))) .and. &
-                   .not. (is_word(tokens(i + 1_I4P)%text, 'lt linetype') .and. tokens(i)%text == 'border')) exit
+                   (keyword(tokens(i)%text, 'border', 2_I4P) .or. is_word(tokens(i)%text, 'lc linecolor'))) .and. &
+                   .not. (is_word(tokens(i + 1_I4P)%text, 'lt linetype') .and. keyword(tokens(i)%text, 'border', 2_I4P))) &
+                  exit
                i = i + 1_I4P
                if (tokens(i)%kind == TOKEN_STRING) then
                   fill = fill//' "'//tokens(i)%text//'"'
@@ -18366,7 +18713,29 @@ contains
       integer(I4P) :: s !< Counter.
 
       if (size(tokens) >= 2) then
-         if (keyword(tokens(2)%text, 'arrow', 3_I4P) .or. keyword(tokens(2)%text, 'rectangle', 4_I4P)) then
+         if (keyword(tokens(2)%text, 'watchpoints', 5_I4P)) then
+            ! gnuplot 6.0's `set style watchpoint nolabels | labels [default | label options]`
+            if (size(tokens) >= 3) then
+               if (keyword(tokens(3)%text, 'nolabels', 5_I4P)) then
+                  self%watch_labels = .false.
+                  return
+               elseif (keyword(tokens(3)%text, 'labels', 5_I4P)) then
+                  self%watch_labels = .true.
+                  self%watch_label_options = ''
+                  do s = 4_I4P, size(tokens, kind=I4P)
+                     if (s == 4_I4P .and. tokens(s)%text == 'default') exit
+                     if (tokens(s)%kind == TOKEN_STRING) then
+                        self%watch_label_options = self%watch_label_options//' "'//tokens(s)%text//'"'
+                     else
+                        self%watch_label_options = self%watch_label_options//' '//tokens(s)%text
+                     endif
+                  enddo
+                  return
+               endif
+            endif
+            call fail("set style watchpoint: labels [options] or nolabels expected", iostat, iomsg)
+            return
+         elseif (keyword(tokens(2)%text, 'arrow', 3_I4P) .or. keyword(tokens(2)%text, 'rectangle', 4_I4P)) then
             ! the words of set arrow or set object: the style kept, not drawn
             block
                type(token_object), allocatable :: words(:) !< `arrowstyle|rectanglestyle` and the words.

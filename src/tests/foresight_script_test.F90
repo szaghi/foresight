@@ -42,7 +42,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(307)                           !< Per-check outcome.
+logical                       :: test_passed(308)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8317,6 +8317,7 @@ call check_terminal_unknown
 call check_call_loop
 call check_libcerf
 call check_test_pages
+call check_watchpoints
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -8911,6 +8912,46 @@ contains
    open(newunit=unit, file=out)
    close(unit, status='delete')
    endsubroutine check_test_pages
+
+   subroutine check_watchpoints
+   !< Check 308: gnuplot 6.0's watchpoints: a curve with lines watched at y = 1.5 (4 hits, one at its last point) and
+   !< x = 2.5, a curve with points watched and ignored (no WATCH_3); WATCH_N's complex hits, printed as gnuplot 6.0
+   !< prints them (probed); `set style watchpoint labels` labels the hits "x : y" on the page, for that plot only.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: txt = 'foresight_script_test_watch.txt' !< Printed values.
+   character(len=*), parameter   :: out = 'foresight_script_test_watch.svg' !< The labelled page.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The page.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set print '"//txt//"'"//nl//"$D << EOD"//nl//"0 0"//nl//"1 2"//nl//"2 1"//nl//"3 3"//nl// &
+                             "4 1.5"//nl//"EOD"//nl//"set xrange [0:4]"//nl//"set yrange [0:3]"//nl// &
+                             "plot $D with lines watch y=1.5 watch x=2.5, $D using 1:($2+1) with points watch y=2"// &
+                             nl//'print |WATCH_1|, " ", |WATCH_2|, " ", exists("WATCH_3")'//nl// &
+                             'do for [k=1:|WATCH_1|] { print sprintf("%.6g %.6g", real(WATCH_1[k]), imag(WATCH_1[k])) }'// &
+                             nl//'print sprintf("%.6g %.6g", real(WATCH_2[1]), imag(WATCH_2[1]))'//nl// &
+                             "set style watchpoint labels"//nl//"set output '"//out//"'"//nl//"replot"//nl// &
+                             "unset print", iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
+   test_passed(308) = iostat == 0_I4P
+   if (test_passed(308)) test_passed(308) = &
+      file_is(txt, [character(len=16) :: '4   1   0', '0.75 1.5', '1.5 1.5', '2.25 1.5', '4 1.5', '2.5 2'])
+   if (test_passed(308)) then
+      page = read_text(out)
+      test_passed(308) = index(page, '>0.75 : 1.5<') > 0 .and. index(page, '>4 : 1.5<') > 0 .and. &
+                         index(page, '>2.5 : 2<') > 0
+   endif
+   if (.not. test_passed(308)) write(error_unit, '(A)') 'check 308: '//read_text(txt)
+   ! the labels belong to that plot only
+   if (allocated(interpreter%figure%panels(1)%notes)) test_passed(308) = test_passed(308) .and. &
+      .not. any(interpreter%figure%panels(1)%notes%tag > 1000000000_I4P)
+   open(newunit=unit, file=txt)
+   close(unit, status='delete')
+   open(newunit=unit, file=out)
+   close(unit, status='delete')
+   endsubroutine check_watchpoints
 
    function read_text(file) result(text)
    !< Whole content of `file`.

@@ -123,6 +123,28 @@ and of the boxplot whiskers: `large` is 1, the default cap, `small` 0, none; `fu
 `lw` draw the bars in that line instead of their series'; `front` and `back` are accepted. As gnuplot, the setting is
 read when the plot is drawn. foresight's default cap is 6 px long (gnuplot's svg terminal draws 9 px).
 
+### Watchpoints
+
+```gnuplot
+plot 'run.dat' using 1:2 smooth cnormal with lines watch y=.25 watch y=.5 watch y=.75
+print real(WATCH_1[1])                 # x where the curve first reaches 0.25
+set style watchpoint labels boxed      # label each hit "x : y" on the page
+show watchpoints                       # the hits, on the standard error
+```
+
+<Plot name="cb_watchpoints" svg :width="560" :height="320" />
+
+gnuplot 6.0's watchpoints: `watch x=V`, `watch y=V` or `watch z=V` (V an expression) on an item drawn `with lines` or
+`linespoints` finds where its segments, between consecutive defined points, reach the target, by linear
+interpolation (gnuplot refines the hit of a function by evaluating it again; foresight interpolates), within the plot's
+ranges; a hit on the end of the previous segment is not counted twice. The hits of the N-th watchpoint of the plot
+(counted over its items) are the array `WATCH_N` of complex values x + iy (`real(WATCH_1[1])`, `imag(...)`), set by
+each plot; an item drawn otherwise is not watched and gets no array. `set style watchpoint labels [options]` labels the
+hits of each plot "x : y" in the axes' tick formats (`%.3h` for the default), at a point, with the label options given
+(`boxed`, `font`, ...); `nolabels` (the default) draws nothing. `show watchpoints` prints the targets and hits as gnuplot
+does. `watch mouse` (interactive) and a function target `watch F(x,y)=V` are not supported (the first is read and
+ignored). `GPVAL_COMPILE_OPTIONS` says `+WATCHPOINTS`.
+
 ## Iteration
 
 ```gnuplot
