@@ -1,5 +1,4 @@
 $ foresight cb_markdown_table.gp && cat cb_markdown_table.md
-foresight: cb_markdown_table.html
 | case | cells | error |
 | --- | --: | --: |
 | coarse | 1000 | 0.032 |

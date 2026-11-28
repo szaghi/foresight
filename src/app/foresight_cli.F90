@@ -129,9 +129,9 @@ contains
    if (status == 0_I4P .and. len(script) > 0) call interpreter%run_file(script, status, iomsg, args=args(1:nargs))
    if (status /= 0_I4P) then
       write(error_unit, '(A)') 'foresight: '//iomsg
-   elseif (interpreter%output /= '-' .and. len(interpreter%last_plot) > 0 .and. interpreter%term_name /= 'unknown') then
+   elseif (interpreter%output /= '-' .and. interpreter%drew) then
       ! a plot on standard output (dumb terminal) is the whole output; a script that only prints, or plots on gnuplot's
-      ! `unknown` terminal, wrote no file
+      ! `unknown` terminal, wrote no file; a test page (`test palette`) is a page
       write(output_unit, '(A)') 'foresight: '//interpreter%output
    endif
    endfunction run

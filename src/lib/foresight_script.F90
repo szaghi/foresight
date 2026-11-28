@@ -257,6 +257,7 @@ type :: script_object
    type(figure_object)             :: figure                   !< Figure being built.
    character(len=:), allocatable   :: output                   !< Current output file.
    logical                         :: output_set = .false.     !< Output set by `set output`.
+   logical                         :: drew = .false.           !< A page was written (a plot, a test page).
    character(len=:), allocatable   :: default_output           !< The output given at init, back after a bare
                                                                !< `set output`.
    character(len=:), allocatable   :: previous_file            !< File of the last plot item, for `''`.
@@ -487,6 +488,7 @@ contains
    if (allocated(self%locals)) deallocate(self%locals)
    allocate(self%locals(0))
    self%exit_status = 0_I4P
+   self%drew = .false.
    self%dummy = ''
    self%dummies = ''
    self%mapping = 0_I4P
@@ -13241,6 +13243,7 @@ contains
    if (refresh == 0_I4P) call self%figure%set_refresh(self%live_refresh)
    call self%figure%save(self%output)
    call self%figure%set_refresh(refresh)
+   self%drew = .true.
    call plot_ranges(self)
    endsubroutine save_output
 
