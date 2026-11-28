@@ -50,6 +50,8 @@ type, extends(backend_object) :: backend_svg
    integer(I4P), allocatable :: glyph_face(:)   !< Face of each glyph drawn (`fontglyphs`).
    integer(I4P), allocatable :: glyph_number(:) !< Its glyph index.
    integer(I4P)              :: nglyphs = 0_I4P !< Glyphs drawn.
+   logical, public               :: discard = .false. !< Nothing kept: the page written to a scratch file deleted at
+                                                      !< its end (a drawing for its ranges alone, gnuplot's `unknown`).
    integer(I4P)                  :: unit = -1_I4P !< Output unit.
    character(len=:), allocatable :: file          !< Final output file.
    character(len=:), allocatable :: tmp_file      !< File being written.
@@ -1081,6 +1083,11 @@ contains
    !< Close the stream and rename `<file>.tmp` over `<file>`.
    class(backend_svg), intent(inout) :: self !< Device.
 
+   if (self%discard) then
+      close(self%unit, status='delete')
+      self%unit = -1_I4P
+      return
+   endif
    close(self%unit)
    self%unit = -1_I4P
    call rename_file(self%tmp_file, self%file)
@@ -1095,6 +1102,12 @@ contains
 
    self%file = file
    self%tmp_file = file//'.tmp'
+   if (self%discard) then
+      open(newunit=self%unit, status='scratch', access='stream', form='formatted', action='readwrite', iostat=iostat, &
+           iomsg=iomsg)
+      if (iostat /= 0_I4P) error stop 'foresight: cannot open a scratch file: '//trim(iomsg)
+      return
+   endif
    open(newunit=self%unit, file=self%tmp_file, access='stream', form='formatted', action='write', status='replace', &
         iostat=iostat, iomsg=iomsg)
    if (iostat /= 0_I4P) error stop 'foresight: cannot open "'//self%tmp_file//'": '//trim(iomsg)

@@ -504,7 +504,7 @@ contains
                                 '+CHI_SHAPES -LIBCERF -COMPLEX_FUNCS -WATCHPOINTS -EXTERNAL_FUNCTIONS')
    call self%symbols%set_string('GPVAL_ENCODING', self%encoding)
    call self%symbols%set_string('GPVAL_TERM', self%term_name)
-   call self%symbols%set_string('GPVAL_TERMINALS', 'block cairolatex dumb html pdf pdfcairo svg')
+   call self%symbols%set_string('GPVAL_TERMINALS', 'block cairolatex dumb html pdf pdfcairo svg unknown')
    call self%symbols%set_string('GPVAL_DEGREE_SIGN', achar(194)//achar(176))
    ! gnuplot's reserved voxel variables (scripts test exists("VoxelDistance") for voxel support)
    call self%symbols%set_value('VoxelDistance', 0.0_R8P, is_int=.false.)
@@ -12157,6 +12157,12 @@ contains
 
    iostat = 0_I4P
    iomsg = ''
+   if (self%term_name == 'unknown') then
+      ! nothing written: the figure laid out for its ranges
+      call self%figure%measure
+      call plot_ranges(self)
+      return
+   endif
    if (self%output /= '-') then
       select case (extension(self%output))
       case ('svg', 'html', 'htm', 'pdf', 'tex', 'txt')
@@ -12170,7 +12176,48 @@ contains
    if (refresh == 0_I4P) call self%figure%set_refresh(self%live_refresh)
    call self%figure%save(self%output)
    call self%figure%set_refresh(refresh)
+   call plot_ranges(self)
    endsubroutine save_output
+
+   subroutine plot_ranges(self)
+   !< gnuplot's GPVAL_{X,Y,X2,Y2,CB}_{MIN,MAX} after a plot: the ranges of the current panel's axes as drawn (a reversed
+   !< axis from its start), x2 the x axis's when it is not used, y2 and cb a reversed largest range when not (gnuplot's
+   !< VERYLARGE, the half of the largest double).
+   class(script_object), intent(inout) :: self      !< Interpreter.
+   real(R8P), parameter                :: VERYLARGE = huge(1.0_R8P) / 2.0_R8P !< gnuplot's unset range end.
+
+   if (.not. allocated(self%figure%panels)) return
+   if (self%figure%current < 1_I4P .or. self%figure%current > size(self%figure%panels, kind=I4P)) return
+   associate(panel => self%figure%panels(self%figure%current))
+      call set_pair('X', panel%xaxis%lo, panel%xaxis%hi)
+      call set_pair('Y', panel%yaxis%lo, panel%yaxis%hi)
+      if (panel%x2_active) then
+         call set_pair('X2', panel%x2axis%lo, panel%x2axis%hi)
+      else
+         call set_pair('X2', panel%xaxis%lo, panel%xaxis%hi)
+      endif
+      if (panel%y2_active) then
+         call set_pair('Y2', panel%y2axis%lo, panel%y2axis%hi)
+      else
+         call set_pair('Y2', VERYLARGE, -VERYLARGE)
+      endif
+      if (panel%cbaxis%has_data) then
+         call set_pair('CB', panel%cbaxis%lo, panel%cbaxis%hi)
+      else
+         call set_pair('CB', VERYLARGE, -VERYLARGE)
+      endif
+   endassociate
+   contains
+      subroutine set_pair(axis, lo, hi)
+      !< GPVAL_<axis>_MIN and _MAX.
+      character(len=*), intent(in) :: axis !< Axis name.
+      real(R8P),        intent(in) :: lo   !< Range start.
+      real(R8P),        intent(in) :: hi   !< Range end.
+
+      call self%symbols%set_value('GPVAL_'//axis//'_MIN', lo, is_int=.false.)
+      call self%symbols%set_value('GPVAL_'//axis//'_MAX', hi, is_int=.false.)
+      endsubroutine set_pair
+   endsubroutine plot_ranges
 
    recursive subroutine set_command(self, tokens, iostat, iomsg)
    !< `set` options.
@@ -12596,9 +12643,11 @@ contains
          self%figure%width = 79.0_R8P * DUMB_CELL(1) * self%figure%font_size
          self%figure%height = 24.0_R8P * DUMB_CELL(2) * self%figure%font_size
          call self%figure%set_text(charset=merge('dumb     ', 'quadrants', text == 'dumb'), colors='mono')
+      case ('unknown')
+         ! gnuplot's terminal that draws nothing: a plot run for its ranges (GPVAL_X_MIN...) alone
       case default
          call fail('set terminal: unsupported terminal "'//text//'" (supported: svg, html, pdfcairo, pdf, cairolatex, '// &
-                   'dumb, block)', iostat, iomsg)
+                   'dumb, block, unknown)', iostat, iomsg)
          return
       endselect
       self%term_name = text

@@ -42,7 +42,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(303)                           !< Per-check outcome.
+logical                       :: test_passed(304)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8313,6 +8313,7 @@ endblock
 ! check 302 in a procedure of its own, as the golden test's later checks (the main program is large)
 call check_math_labels
 call check_markdown_tables
+call check_terminal_unknown
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -8746,6 +8747,48 @@ contains
    test_passed(303) = test_passed(303) .and. iostat /= 0_I4P
    call interpreter%run_text("unset table", iostat, iomsg)
    endsubroutine check_markdown_tables
+
+   subroutine check_terminal_unknown
+   !< Check 304: gnuplot's `unknown` terminal writes nothing and sets the ranges a plot would draw, GPVAL_X_MIN... as
+   !< gnuplot 6.0 prints them (probed): a function, inline data on a log axis, an image's color range; `unknown` is
+   !< listed in GPVAL_TERMINALS (gnuplot's split.dem); a terminal set after it draws the plot again (replot).
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: out = 'foresight_script_test_unknown.svg' !< Output named, never written.
+   character(len=*), parameter   :: txt = 'foresight_script_test_unknown.txt' !< Printed values.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+   logical                       :: there  !< The output exists.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set print '"//txt//"'"//nl//"set terminal unknown"//nl//"set output '"//out//"'"//nl// &
+                             "plot sin(x)*3+1"//nl// &
+                             "print GPVAL_TERM, GPVAL_X_MIN, GPVAL_X_MAX, GPVAL_Y_MIN, GPVAL_Y_MAX, GPVAL_X2_MIN, "// &
+                             "GPVAL_X2_MAX, GPVAL_Y2_MIN, GPVAL_Y2_MAX"//nl// &
+                             "set logscale y"//nl//"plot '-' using 1:2 with linespoints"//nl//"1 3"//nl//"2 70"//nl// &
+                             "e"//nl//"print GPVAL_X_MIN, GPVAL_X_MAX, GPVAL_Y_MIN, GPVAL_Y_MAX"//nl// &
+                             "unset logscale"//nl//"plot '-' using 1:2:3 with image"//nl//"0 0 1"//nl//"1 0 2"//nl// &
+                             "0 1 3"//nl//"1 1 4"//nl//"e"//nl// &
+                             "print GPVAL_CB_MIN, GPVAL_CB_MAX, GPVAL_X_MIN, GPVAL_X_MAX"//nl// &
+                             'print index(split(GPVAL_TERMINALS), "unknown") > 0'//nl//"unset print", iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
+   inquire(file=out, exist=there)
+   test_passed(304) = iostat == 0_I4P .and. .not. there
+   if (test_passed(304)) test_passed(304) = &
+      file_is(txt, [character(len=96) :: 'unknown -10.0 10.0 -2.0 4.0 -10.0 10.0 8.98846567431158e+307 '// &
+                    '-8.98846567431158e+307', '1.0 2.0 1.0 100.0', '1.0 4.0 -0.5 1.5', '1'])
+   if (.not. test_passed(304)) write(error_unit, '(A)') 'check 304: '//read_text(txt)
+   ! a real terminal after it: the plot drawn again
+   call interpreter%run_text("set terminal svg"//nl//"replot", iostat, iomsg)
+   inquire(file=out, exist=there)
+   test_passed(304) = test_passed(304) .and. iostat == 0_I4P .and. there
+   open(newunit=unit, file=txt)
+   close(unit, status='delete')
+   if (there) then
+      open(newunit=unit, file=out)
+      close(unit, status='delete')
+   endif
+   endsubroutine check_terminal_unknown
 
    function read_text(file) result(text)
    !< Whole content of `file`.

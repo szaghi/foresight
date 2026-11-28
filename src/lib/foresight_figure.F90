@@ -146,6 +146,7 @@ type :: figure_object
       procedure, pass(self) :: set_zrange      !< gnuplot `set zrange`.
       procedure, pass(self) :: set_ztics       !< gnuplot `set ztics`.
       procedure, pass(self) :: save            !< Render to a file; the format follows the extension.
+      procedure, pass(self) :: measure         !< Lay out without output: the axes' ranges (gnuplot `unknown`).
       procedure, pass(self) :: information     !< What a document needs of the figure saved to a file.
       procedure, pass(self) :: alt_text        !< The figure's alternative text.
       procedure, pass(self) :: set_angles      !< gnuplot `set angles`.
@@ -615,6 +616,18 @@ contains
       endif
       endsubroutine text
    endsubroutine save
+
+   subroutine measure(self)
+   !< Lay the figure out as `save` would, keeping nothing: the panels' axes get their ranges and ticks (gnuplot's
+   !< `unknown` terminal, a plot run for its ranges alone).
+   class(figure_object), intent(inout) :: self !< Figure.
+   type(backend_svg)                   :: svg  !< SVG device, discarding its page.
+
+   call self%ensure_panels
+   svg%theme = self%theme
+   svg%discard = .true.
+   call self%render(svg, 'unknown.svg')
+   endsubroutine measure
 
    function information(self, file) result(info)
    !< What a document needs of the figure saved to `file` (see `save`): the files, the format, the size in px and in cm

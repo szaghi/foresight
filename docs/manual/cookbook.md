@@ -226,6 +226,16 @@ same seed. `exists("steps")` lets a caller set the length first. See
 `lb<*` and `*<ub` keep an autoscaled end within limits: the y range spans at least -1 to 1, the x range autoscales
 within 0 to 12 whatever the data. See [Grid, zero axes and border](/guide/gnuplot/axes#grid-zero-axes-and-border).
 
+### Ranges from a first pass
+
+<<< @/examples/snippets/cb_first_pass.gp{gnuplot}
+
+<Plot name="cb_first_pass" svg :width="560" :height="320" />
+
+A plot on gnuplot's `unknown` terminal writes nothing but sets `GPVAL_Y_MIN`, `GPVAL_Y_MAX` and the other ranges it
+would draw; the second pass, on a real terminal, uses them: here a y range symmetric about zero. See
+[GPVAL variables](/guide/gnuplot/commands#gpval-variables-and-exit).
+
 ### Tick steps and label formats
 
 <<< @/examples/snippets/cb_ticks.gp{gnuplot}
