@@ -328,10 +328,19 @@ print gamma(4.5), lgamma(100), igamma(2, 1), ibeta(2, 3, 0.4), lambertw(1), Elli
 | `voigt(x, y)` | the Voigt profile |
 | `zeta(s)` | Riemann's ζ |
 | `SynchrotronF(x)` | the synchrotron function |
+| `cerf(z)`, `cdawson(z)`, `faddeeva(z)` | libcerf's complex error function, Dawson's integral and Faddeeva's w(z) = exp(-z²) erfc(-iz), of a complex argument |
+| `erfi(x)`, `FresnelC(x)`, `FresnelS(x)` | the imaginary error function, the Fresnel integrals |
+| `VP(x, σ, γ)`, `VP_fwhm(σ, γ)` | the Voigt profile (a Gaussian of deviation σ convolved with a Lorentzian of half width γ) and its full width at half maximum |
 
 The orders `n` of `besjn`, `besyn`, `besin` and `expint` must be integers (`besjn(2.0, x)` is an error), as gnuplot.
 Outside its domain a function is undefined, a gap in a plot, as gnuplot's undefined value; so are the results gnuplot
 gives as infinities, foresight's values being finite real numbers (the complex values of `asin`, `acos`, `acosh` are
-gnuplot's, see [Expressions](/guide/gnuplot/data#expressions-in-using)). The complex special functions of gnuplot (`Ai`, `BesselJ`, ...) and those of libcerf (`VP`, `erfi`, `FresnelC`, ...) are not
-supported. Built with gfortran the values are gnuplot's bit for bit; other compilers' mathematical libraries
+gnuplot's, see [Expressions](/guide/gnuplot/data#expressions-in-using)). The complex special functions of gnuplot (`Ai`, `BesselJ`, ...) are not
+supported.
+
+The libcerf functions are those of gnuplot built with libcerf (`GPVAL_COMPILE_OPTIONS` says `+LIBCERF`): libcerf 2.4's
+algorithms (Johnson's Faddeeva package, MIT licensed) translated to Fortran, their values libcerf's to the last digit
+or two (within 1e-13 relative on 600 complex points of both half-planes with moduli to 1e4, and 260 to 1000 points of
+each real function, `src/tests/cerf_refs.txt`); `voigt(x, y)` is then libcerf's Re w(x + iy), as in gnuplot linked to
+it. A value gnuplot reports undefined because of an underflow in its library keeps its finite value here. Built with gfortran the values are gnuplot's bit for bit; other compilers' mathematical libraries
 (nvfortran's) differ by a few units in the last place in some ranges.

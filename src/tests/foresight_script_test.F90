@@ -42,7 +42,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(305)                           !< Per-check outcome.
+logical                       :: test_passed(306)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -2588,8 +2588,8 @@ call interpreter%run_text("set print 'foresight_script_test_gpval.txt'"//new_lin
                           'save = GPVAL_ENCODING; set encoding utf8; print save, GPVAL_ENCODING; set encoding save'// &
                           new_line('a')//'undefine GPVAL_*; reset session; print GPVAL_ENCODING, GPVAL_VERSION, GPVAL_TERM'// &
                           new_line('a')//'print strstrt(GPVAL_COMPILE_OPTIONS, "+STATS") > 0, '// &
-                          'strstrt(GPVAL_COMPILE_OPTIONS, "+LIBCERF") > 0'//new_line('a')// &
-                          'if (!strstrt(GPVAL_COMPILE_OPTIONS, "+LIBCERF")) { print "no libcerf"; exit }'// &
+                          'strstrt(GPVAL_COMPILE_OPTIONS, "+EXTERNAL_FUNCTIONS") > 0'//new_line('a')// &
+                          'if (!strstrt(GPVAL_COMPILE_OPTIONS, "+EXTERNAL_FUNCTIONS")) { print "no externals"; exit }'// &
                           new_line('a')//'print "not reached"', iostat, iomsg)
 if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
 test_passed(122) = iostat == 0_I4P
@@ -2601,7 +2601,7 @@ call interpreter%init(scratch)
 call interpreter%run_text("exit status 3; print 'no'", iostat, iomsg)
 test_passed(122) = test_passed(122) .and. iostat == 0_I4P .and. interpreter%exit_status == 3_I4P .and. &
    file_is('foresight_script_test_gpval.txt', [character(len=24) :: 'default utf8', 'default 6.0 svg', '1 0', &
-           'no libcerf', 'next'])
+           'no externals', 'next'])
 call interpreter%init(scratch)
 call interpreter%run_text('exit error "boom"', iostat, iomsg)
 test_passed(122) = test_passed(122) .and. iostat /= 0_I4P .and. index(iomsg, 'boom') > 0
@@ -8315,6 +8315,7 @@ call check_math_labels
 call check_markdown_tables
 call check_terminal_unknown
 call check_call_loop
+call check_libcerf
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -8832,6 +8833,43 @@ contains
    open(newunit=unit, file=sub)
    close(unit, status='delete')
    endsubroutine check_call_loop
+
+   subroutine check_libcerf
+   !< Check 306: gnuplot's libcerf functions in expressions (cerf, cdawson, faddeeva of complex arguments; erfi,
+   !< FresnelC, FresnelS, VP, VP_fwhm; voigt as gnuplot linked to libcerf computes it) against the values gnuplot 6.0
+   !< built with libcerf 2.4 prints with %.17g (probed); GPVAL_COMPILE_OPTIONS says +LIBCERF; a special function of
+   !< several arguments as the argument of a user function (its frame once misplaced: the last argument returned).
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: txt = 'foresight_script_test_cerf.txt' !< Printed values.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   ! each value within 1e-13 relative of gnuplot's (gfortran: to its last digit; nvfortran's libm: an ulp off)
+   call interpreter%run_text("set print '"//txt//"'"//nl// &
+                             'near(a, b) = abs(a - b) <= 1e-13*abs(b)'//nl// &
+                             'w = cerf({1.5,-0.7}); print near(real(w), 1.0404046154368713), '// &
+                             'near(imag(w), -0.033625498125576185)'//nl// &
+                             'w = cdawson({-2,0.3}); print near(real(w), -0.29113408596309459), '// &
+                             'near(imag(w), -0.061268519242779512)'//nl// &
+                             'w = faddeeva({0.4,1.2}); print near(real(w), 0.36079912573888795), '// &
+                             'near(imag(w), 0.084547113852522879)'//nl// &
+                             'print near(erfi(1.3), 2.9560865768516229), near(FresnelC(2.2), 0.63628604490331964), '// &
+                             'near(FresnelS(2.2), 0.45570461212465713)'//nl// &
+                             'print near(VP(0.7, 1.53, 0.5), 0.18871222333087503), near(VP_fwhm(1.3, 0.5), '// &
+                             '3.6301898632999055), near(voigt(1.2, 0.3), 0.27919901804814107)'//nl// &
+                             'print strstrt(GPVAL_COMPILE_OPTIONS, "+LIBCERF") > 0'//nl// &
+                             'f(a) = a; print f(ibeta(2, 3, 0.4)), f(EllipticPi(0.3, 0.5)) > 2'//nl//"unset print", &
+                             iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
+   test_passed(306) = iostat == 0_I4P
+   if (test_passed(306)) test_passed(306) = &
+      file_is(txt, [character(len=8) :: '1 1', '1 1', '1 1', '1 1 1', '1 1 1', '1', '0.5248 1'])
+   if (.not. test_passed(306)) write(error_unit, '(A)') 'check 306: '//read_text(txt)
+   open(newunit=unit, file=txt)
+   close(unit, status='delete')
+   endsubroutine check_libcerf
 
    function read_text(file) result(text)
    !< Whole content of `file`.

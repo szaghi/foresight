@@ -46,10 +46,12 @@ module foresight_expression
 !< Accepted beyond gnuplot: `%` and the logical operators on reals (gnuplot rejects them), and overflows give a gap
 !< where gnuplot stops the plot. Every floating point operation is checked beforehand, so evaluation never raises an
 !< IEEE invalid, division by zero or overflow exception.
-use, intrinsic :: ieee_arithmetic, only : ieee_is_nan, ieee_positive_inf, ieee_quiet_nan, ieee_value
+use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_is_nan, ieee_positive_inf, ieee_quiet_nan, &
+                                          ieee_value
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight_format, only : c_integer, c_real, c_string, decimal_of, format_check, format_decimal, format_value, &
                              gnuplot_real, int_str, real_from_decimal
+use foresight_cerf, only : cerf_cdawson, cerf_cerf, cerf_w
 use foresight_mathlib, only : MATH_ARGS, MATH_FUNCTIONS, math_function, math_order
 use foresight_sys, only : command_output
 use foresight_palette, only : gnuplot_color
@@ -911,6 +913,9 @@ contains
          depth = depth - 1_I4P
       case (OP_CALL, OP_RECURSE, OP_BLOCK)
          depth = depth - (int(instruction%v%i, I4P) - 1_I4P)
+      case (OP_SPECIAL)
+         ! a special function of several arguments leaves one value (the depth places a user function's frame)
+         depth = depth - (MATH_ARGS(instruction%arg) - 1_I4P)
       endselect
       self%depth = max(self%depth, depth)
       endsubroutine emit
@@ -5100,6 +5105,25 @@ contains
    endif
    ! the inverse hyperbolic functions of a complex argument (acosh of a real below 1 too): gnuplot's complex values
    select case (trim(MATH_FUNCTIONS(f)))
+   case ('cerf', 'cdawson', 'faddeeva')
+      ! libcerf's complex functions of a complex argument; an infinite or NaN part undefined
+      block
+         complex(R8P) :: z !< Argument.
+         complex(R8P) :: w !< Value.
+
+         z = cmplx(x(1), args(1)%im, R8P)
+         select case (trim(MATH_FUNCTIONS(f)))
+         case ('cerf')
+            w = cerf_cerf(z)
+         case ('cdawson')
+            w = cerf_cdawson(z)
+         case default
+            w = cerf_w(z)
+         endselect
+         ok = ieee_is_finite(real(w, R8P)) .and. ieee_is_finite(aimag(w))
+         if (ok) c = complex_value(real(w, R8P), aimag(w))
+      endblock
+      return
    case ('asinh', 'acosh', 'atanh')
       if (args(1)%im /= 0.0_R8P .or. (trim(MATH_FUNCTIONS(f)) == 'acosh' .and. x(1) < 1.0_R8P)) then
          call inverse_trig(trim(MATH_FUNCTIONS(f)), x(1), args(1)%im, c, ok)

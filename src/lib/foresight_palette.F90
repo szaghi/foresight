@@ -321,7 +321,7 @@ contains
    subroutine palette_words(words, palette, bad)
    !< Update `palette` from gnuplot `set palette` words: none (the default), `rgbformulae R , G , B` (`rgb`),
    !< `defined (v c, ...)`, `cubehelix [start S] [cycles C] [saturation S]`, `gray`/`grey`, `color`, `positive`,
-   !< `negative`, `maxcolors N`, `model RGB`, and a palette
+   !< `negative`, `maxcolors N`, `model RGB`, `ps_allcF` and `nops_allcF` (postscript's, ignored), and a palette
    !< name of foresight_colormaps (`viridis`, `batlow`, ..., case-insensitive); `bad` is the first word not understood.
    character(len=*),              intent(in)    :: words   !< Words, blank separated (a `defined` list one word).
    type(palette_object),          intent(inout) :: palette !< Palette.
@@ -413,6 +413,9 @@ contains
             return
          endif
          palette%maxcolors = int(v, I4P)
+      case ('ps_allcF', 'nops_allcF')
+         ! gnuplot's postscript option (all the formulae written in its output): nothing to draw here
+         continue
       case ('model', 'mode')
          ! gnuplot also reads `mode` (its demo colorwheel); RGB or HSV (CMY, XYZ, YIQ not supported)
          call next(w)

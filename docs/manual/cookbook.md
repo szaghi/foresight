@@ -593,6 +593,16 @@ gnuplot's Bessel, gamma, error, normal, Lambert W and Airy functions, by its own
 Γ is undefined at the poles, a gap. See [Special functions](/guide/gnuplot/scripting#special-functions).
 
 
+### A Voigt profile
+
+<<< @/examples/snippets/cb_voigt.gp{gnuplot}
+
+<Plot name="cb_voigt" svg :width="560" :height="320" />
+
+libcerf's functions, as gnuplot linked to it: `VP(x, σ, γ)` the Voigt profile, `VP_fwhm(σ, γ)` its full width at half
+maximum; `cerf`, `cdawson` and `faddeeva` take complex arguments, `erfi`, `FresnelC` and `FresnelS` real ones. See
+[Special functions](/guide/gnuplot/scripting#special-functions).
+
 ### Complex numbers
 
 <<< @/examples/snippets/cb_complex.gp{gnuplot}

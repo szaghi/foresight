@@ -1,7 +1,7 @@
 !< foresight_mathlib, gnuplot 6.0's real special functions by name: the table of names and arities the expression
 !< compiler reads, and the dispatch of a call to the ports of gnuplot's algorithms (foresight_bessel, foresight_gammafun,
-!< foresight_specfun), to the elementary ones (round, cbrt, asinh, acosh, atanh) and to the time ones (tm_sec ... tm_yday,
-!< tm_week, weekdate_iso, weekdate_cdc).
+!< foresight_specfun), to libcerf's (foresight_cerf: erfi, VP, VP_fwhm, FresnelC, FresnelS, voigt), to the elementary ones
+!< (round, cbrt, asinh, acosh, atanh) and to the time ones (tm_sec ... tm_yday, tm_week, weekdate_iso, weekdate_cdc).
 module foresight_mathlib
 !< foresight_mathlib, gnuplot 6.0's real special functions by name: the table of names and arities the expression
 !< compiler reads, and the dispatch of a call to the ports of gnuplot's algorithms (foresight_bessel, foresight_gammafun,
@@ -9,11 +9,12 @@ module foresight_mathlib
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use, intrinsic :: iso_c_binding, only : c_double
 use foresight_bessel, only : gp_besi0, gp_besi1, gp_besin, gp_besj0, gp_besj1, gp_besjn, gp_besy0, gp_besy1, gp_besyn
+use foresight_cerf, only : cerf_erfi, cerf_fresnel, cerf_voigt, cerf_vp_fwhm, cerf_w
 use foresight_gammafun, only : gp_erf, gp_erfc, gp_gamma, gp_ibeta, gp_igamma, gp_inverf, gp_invibeta, gp_invigamma, &
                                gp_invnorm, gp_lgamma, gp_norm, gp_uigamma
 use foresight_time, only : DAY_SEC, WEEK_SEC, civil_time, time_parts
 use foresight_specfun, only : gp_airy, gp_EllipticE, gp_EllipticK, gp_EllipticPi, gp_expint, gp_lambertw, gp_SynchrotronF, &
-                              gp_voigt, gp_zeta
+                              gp_zeta
 use foresight_palette, only : palette_object
 use penf, only : I4P, I8P, R8P
 
@@ -26,18 +27,22 @@ public :: math_order
 public :: set_palette_function
 
 !< gnuplot's names (case matters: EllipticK), their arguments, and which take an integer order first
-character(len=*), parameter :: MATH_FUNCTIONS(48) = [character(len=12) :: &
+character(len=*), parameter :: MATH_FUNCTIONS(56) = [character(len=12) :: &
    'round', 'cbrt', 'asinh', 'acosh', 'atanh', &
    'erf', 'erfc', 'gamma', 'lgamma', 'norm', 'invnorm', 'inverf', 'igamma', 'uigamma', 'invigamma', 'ibeta', 'invibeta', &
    'besj0', 'besj1', 'besy0', 'besy1', 'besjn', 'besyn', 'besi0', 'besi1', 'besin', &
    'lambertw', 'airy', 'expint', 'EllipticK', 'EllipticE', 'EllipticPi', 'voigt', 'zeta', 'SynchrotronF', &
    'tm_sec', 'tm_min', 'tm_hour', 'tm_mday', 'tm_mon', 'tm_year', 'tm_wday', 'tm_yday', 'tm_week', &
-   'weekdate_iso', 'weekdate_cdc', 'hsv2rgb', 'palette'] !< Names (weekdate_*: the day, the third argument, 1 when omitted).
-integer(I4P), parameter :: MATH_ARGS(48) = [1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, &
+   'weekdate_iso', 'weekdate_cdc', 'hsv2rgb', 'palette', &
+   'cerf', 'cdawson', 'faddeeva', 'erfi', 'VP', 'VP_fwhm', 'FresnelC', 'FresnelS'] !< Names (weekdate_*: the day, the
+                                                                                     !< third argument, 1 when omitted;
+                                                                                     !< cerf, cdawson, faddeeva complex).
+integer(I4P), parameter :: MATH_ARGS(56) = [1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, &
    1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 2_I4P, 2_I4P, 2_I4P, 3_I4P, 3_I4P, &
    1_I4P, 1_I4P, 1_I4P, 1_I4P, 2_I4P, 2_I4P, 1_I4P, 1_I4P, 2_I4P, &
    1_I4P, 1_I4P, 2_I4P, 1_I4P, 1_I4P, 2_I4P, 2_I4P, 1_I4P, 1_I4P, &
-   1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 2_I4P, 3_I4P, 3_I4P, 3_I4P, 1_I4P] !< Arguments.
+   1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 2_I4P, 3_I4P, 3_I4P, 3_I4P, 1_I4P, &
+   1_I4P, 1_I4P, 1_I4P, 1_I4P, 3_I4P, 2_I4P, 1_I4P, 1_I4P] !< Arguments.
 
 type(palette_object), save :: palette_now        !< The palette of gnuplot's `palette(z)` (the current panel's).
 real(R8P),            save :: palette_cb(2) = [0.0_R8P, 1.0_R8P] !< Its color axis range (cb2gray).
@@ -200,7 +205,18 @@ contains
    case ('EllipticPi')
       call gp_EllipticPi(x(1), x(2), r, status)
    case ('voigt')
-      call gp_voigt(x(1), x(2), r, status)
+      ! gnuplot linked to libcerf: Re w(x + iy) (libcerf's re_w_of_z), not its own Humlicek approximation
+      r = real(cerf_w(cmplx(x(1), x(2), R8P)), R8P)
+   case ('erfi')
+      r = cerf_erfi(x(1))
+   case ('VP')
+      r = cerf_voigt(x(1), x(2), x(3))
+   case ('VP_fwhm')
+      r = cerf_vp_fwhm(x(1), x(2))
+   case ('FresnelC')
+      r = real(cerf_fresnel(x(1)), R8P)
+   case ('FresnelS')
+      r = aimag(cerf_fresnel(x(1)))
    case ('zeta')
       call gp_zeta(x(1), r, status)
    case ('SynchrotronF')
