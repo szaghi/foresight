@@ -42,7 +42,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(304)                           !< Per-check outcome.
+logical                       :: test_passed(305)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8314,6 +8314,7 @@ endblock
 call check_math_labels
 call check_markdown_tables
 call check_terminal_unknown
+call check_call_loop
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -8789,6 +8790,48 @@ contains
       close(unit, status='delete')
    endif
    endsubroutine check_terminal_unknown
+
+   subroutine check_call_loop
+   !< Check 305: a script run by `call` inside a loop reads and writes the caller's variables (gnuplot has one namespace
+   !< but for ARG0-9, ARGC, ARGV), and its `break` and `continue`, in a block or at its top level, act on the caller's
+   !< loop, the rest of the script not run; the lines are gnuplot 6.0's output of the same scripts (probed), as its
+   !< break_continue.dem.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: sub = 'foresight_script_test_sub.gp' !< Called script.
+   character(len=*), parameter   :: txt = 'foresight_script_test_call.txt' !< Printed lines.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   open(newunit=unit, file=sub, action='write', status='replace')
+   write(unit, '(A)') 'total = total + i*ARG1'
+   write(unit, '(A)') 'seen = i'
+   write(unit, '(A)') 'if (i > 4) { break }'
+   write(unit, '(A)') 'if (i == 3) { continue; print "not reached" }'
+   write(unit, '(A)') 'print "   in the called file ", i'
+   write(unit, '(A)') 'if (i == 2) { print "   in a block ", i; continue }'
+   write(unit, '(A)') 'exit'
+   write(unit, '(A)') 'print "not reached"'
+   close(unit)
+   call interpreter%init(scratch)
+   call interpreter%run_text("set print '"//txt//"'"//nl//"total = 0"//nl// &
+                             "do for [i=1:6] {"//nl//'   print "start ", i'//nl//"   call '"//sub//"' 7"//nl// &
+                             '   print "end ", i'//nl//"}"//nl//'print "done ", total, " ", seen'//nl// &
+                             "do for [j=1:2] { i = j; call '"//sub//"' 1; print 'after ', j }"//nl//"unset print", &
+                             iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
+   test_passed(305) = iostat == 0_I4P
+   if (test_passed(305)) test_passed(305) = &
+      file_is(txt, [character(len=32) :: 'start  1', '   in the called file  1', 'end  1', 'start  2', &
+                    '   in the called file  2', '   in a block  2', 'start  3', 'start  4', '   in the called file  4', &
+                    'end  4', 'start  5', 'done  105   5', '   in the called file  1', 'after  1', &
+                    '   in the called file  2', '   in a block  2'])
+   if (.not. test_passed(305)) write(error_unit, '(A)') 'check 305: '//read_text(txt)
+   open(newunit=unit, file=txt)
+   close(unit, status='delete')
+   open(newunit=unit, file=sub)
+   close(unit, status='delete')
+   endsubroutine check_call_loop
 
    function read_text(file) result(text)
    !< Whole content of `file`.

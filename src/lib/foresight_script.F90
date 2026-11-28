@@ -911,8 +911,11 @@ contains
       call take(line)
       if (iostat /= 0_I4P) return
       line = ''
-      if (self%loop_signal >= 3_I4P) exit
+      ! a break or continue outside any block of a loaded or called script (gnuplot's): the script ends, its caller's
+      ! loop acts on it
+      if (self%loop_signal /= 0_I4P) exit
    enddo
+   if (self%loop_signal == 1_I4P .or. self%loop_signal == 2_I4P) return
    if (self%loop_signal == 4_I4P) return
    if (self%loop_signal == 3_I4P) then
       ! return: the rest is not run; outside a function block, script text run directly ends here

@@ -122,7 +122,10 @@ of its lines, as gnuplot 6.0.
 `ARG1` to `ARG9` and `ARGC`, as gnuplot 6.0: a quoted argument as it is, a number as written (`2.50`), a variable or
 a parenthesized expression its value, an integer as it is and a real as `%g` (`pi` is `3.14159`, `(n+1)` is `6`), a
 word that names no variable as it is (`call 'f.gp' sub1`); `ARGV` holds the values (numbers for the numbers: `1.23e4`
-is `ARG1` `"1.23e4"` and `ARGV[1]` 12300.0); the arguments not given are empty. The `ARG` variables are restored after the script, as gnuplot's (`ARGC` is 0 outside). The command line
+is `ARG1` `"1.23e4"` and `ARGV[1]` 12300.0); the arguments not given are empty. The `ARG` variables are restored after the script, as gnuplot's (`ARGC` is 0 outside). A loaded or called script shares
+every other variable with its caller (gnuplot has one namespace): it reads and sets the caller's variables, a loop
+variable among them, and a `break` or `continue` in it, in a block or at its top level, ends it and acts on the
+caller's loop, as gnuplot's break_continue.dem shows. The command line
 does the same: [`foresight -c script.gp arg1 ...`](../cli#c), as `gnuplot -c`. A loaded script is watched by
 `--watch` as the data files are. `eval STRING` runs the string as script lines. `@name` substitutes the value of the
 string variable `name` in the statement before it runs (gnuplot's macros; outside quotes; a number variable is an
