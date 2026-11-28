@@ -27,6 +27,7 @@ Every command, the `set`/`unset` options, shell commands, print, fit and stats. 
 | **l**oad `'file'` | run a [script file](/guide/gnuplot/scripting#datablocks-and-scripts) |
 | **cal**l `'file'` [*arg* ...] | run a script file with arguments: `ARG1` ... `ARG9`, `ARGC` |
 | **eva**l *string*, `eval(`*string*`)` | run a string as script lines |
+| **test** [`terminal`], **test** **pal**ette | gnuplot's test pages: the terminal's (its linetypes and points, texts, arrows, line widths, dash types, fill patterns), as its term.c draws it in the terminal's character cell; the palette's red, green, blue and NTSC gray profiles over its color box, as gnuplot's script draws them, and the datablock `$PALETTE` of 256 rows `z r g b gray` (`%0.4f`); the settings and the last plot are back after them |
 | **cl**ear | in a [multiplot](/guide/gnuplot/axes#multiplot), the box of the next plot (`set origin`, `set size`) painted with the page color first, an inset over the plots below; otherwise nothing (each plot replaces the page) |
 | **undef**ine *name* ... | forget variables (`name*`: those starting with `name`), arrays and datablocks (`$NAME`) |
 | `array` *A*`[`*N*`]` [`= [`*e1*`, ...]`], `array` *A* `= [`*e1*`, ...]`, `array` *A* `=` *B*`[`*i*`:`*j*`]`, *A*`[`*i*`] =` *expression* | an [array](/guide/gnuplot/scripting#arrays) |

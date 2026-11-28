@@ -1318,8 +1318,17 @@ contains
       call resolve_colors(tokens, iostat, iomsg)
       if (iostat /= 0_I4P) return
       call self%plot_command(tokens, self%last_plot, iostat, iomsg, three_d=self%last_splot)
-   elseif (keyword(command, 'show', 2_I4P) .or. command == 'test') then
-      ! gnuplot `show ...` prints settings, `test` draws a test page: nothing here, as a script runs on
+   elseif (command == 'test') then
+      ! gnuplot's test pages: `test palette`, the palette's profiles; `test` and `test terminal`, the terminal's
+      if (size(tokens) > 1) then
+         if (keyword(tokens(2)%text, 'palette', 3_I4P)) then
+            call test_palette(self, iostat, iomsg)
+            return
+         endif
+      endif
+      call test_terminal(self, tokens, iostat, iomsg)
+   elseif (keyword(command, 'show', 2_I4P)) then
+      ! gnuplot `show ...` prints settings: nothing here, as a script runs on
       continue
    else
       call fail('unsupported command "'//command//'"', iostat, iomsg)
@@ -10294,6 +10303,309 @@ contains
    iostat = status
    iomsg = message
    endsubroutine call_command
+
+   subroutine test_palette(self, iostat, iomsg)
+   !< gnuplot `test palette`, as its command.c: the datablock $PALETTE, 256 rows `z r g b ntsc` of the current palette
+   !< (%0.4f), and a page of its red, green, blue and NTSC gray profiles over the palette's color box, drawn by
+   !< gnuplot's own script of settings and plot; the settings and the last plot are back after it (gnuplot's save_set),
+   !< $PALETTE kept.
+   class(script_object),          intent(inout) :: self      !< Interpreter.
+   integer(I4P),                  intent(out)   :: iostat    !< 0 on success.
+   character(len=:), allocatable, intent(out)   :: iomsg     !< Error message.
+   character(len=1), parameter                  :: NL = new_line('a') !< New line.
+   type(axes_object)                            :: kept      !< The panel before.
+   type(script_object)                          :: before    !< The interpreter's settings `reset` changes, before.
+   character(len=:), allocatable                :: caption   !< The figure's caption, before.
+   character(len=:), allocatable                :: rows      !< The datablock's lines.
+   character(len=40)                            :: row       !< One line.
+   real(R8P)                                    :: c(3)      !< A color, channels 0..1.
+   real(R8P)                                    :: z         !< Gray level.
+   integer(I4P)                                 :: k         !< Row.
+
+   iostat = 0_I4P
+   iomsg = ''
+   associate(panel => self%figure%panels(self%figure%current))
+      rows = ''
+      do k = 0_I4P, 255_I4P
+         z = real(k, R8P) / 255.0_R8P
+         c = panel%palette%rgb1(z)
+         write(row, '(4(F6.4,1X),F6.4)') z, c, 0.299_R8P * c(1) + 0.587_R8P * c(2) + 0.114_R8P * c(3)
+         rows = rows//trim(row)//NL
+      enddo
+      kept = panel
+   endassociate
+   call self%symbols%set_string('$PALETTE', rows)
+   call keep_settings(before, self)
+   caption = ''
+   if (allocated(self%figure%caption)) caption = self%figure%caption
+   ! gnuplot's script, its reset leaving the palette (enable_reset_palette = 0); the NaN function that shows the color
+   ! box written as an empty data item
+   call self%run_text('reset', iostat, iomsg)
+   if (iostat == 0_I4P) then
+      self%figure%panels(self%figure%current)%palette = kept%palette
+      call self%run_text("unset border; set tics scale 0; set cbtics 0,0.1,1 mirror format '' scale 1"//NL// &
+                         "set xrange [0:1]; set yrange [0:1]; set zrange [0:1]; set cbrange [0:1]"//NL// &
+                         "set colorbox horizontal user origin 0.05,0.02 size 0.925,0.12"//NL// &
+                         "set lmargin at screen 0.05; set rmargin at screen 0.975; set bmargin at screen 0.22"//NL// &
+                         "set tmargin at screen 0.86; set grid; set xtics 0,0.1; set ytics 0,0.1"//NL// &
+                         "set key top right at screen 0.975,0.975 horizontal title 'R,G,B profiles of the current "// &
+                         "color palette'"//NL// &
+                         "plot $PALETTE using 1:(NaN):(0) with lines lc palette notitle, $PALETTE using 1:2 title "// &
+                         "'red' with lines lt 1 lc rgb 'red', '' using 1:3 title 'green' with lines lt 1 lc rgb 'green'"// &
+                         ", '' using 1:4 title 'blue' with lines lt 1 lc rgb 'blue', '' using 1:5 title 'NTSC' with "// &
+                         "lines lt 1 lc rgb 'black'", iostat, iomsg)
+   endif
+   self%figure%panels(self%figure%current) = kept
+   call keep_settings(self, before)
+   self%symbols%timefmt = self%timefmt
+   call self%figure%set_caption(caption)
+   if (iostat /= 0_I4P) iomsg = 'test palette: '//iomsg
+   endsubroutine test_palette
+
+   subroutine test_terminal(self, tokens, iostat, iomsg)
+   !< gnuplot `test` and `test terminal`, as its term.c test_term: the terminal's test page in its own units (the svg
+   !< terminal's character cell, 0.7 x 1.5 font sizes, ticks half a character high): the border, the terminal's name,
+   !< the true and estimated text sizes, enhanced and UTF-8 texts, justified and rotated texts, the tick size, the
+   !< linetypes with their points, arrows, line widths, dash types, the fill patterns and two filled hexagons; drawn by
+   !< a script of labels, arrows and objects at screen positions, the settings and the last plot back after it.
+   class(script_object),          intent(inout) :: self      !< Interpreter.
+   type(token_object),            intent(in)    :: tokens(:) !< Statement tokens, `test` first.
+   integer(I4P),                  intent(out)   :: iostat    !< 0 on success.
+   character(len=:), allocatable, intent(out)   :: iomsg     !< Error message.
+   character(len=1), parameter                  :: NL = new_line('a') !< New line.
+   real(R8P), parameter                         :: PI_T = acos(-1.0_R8P) !< pi.
+   type(axes_object)                            :: kept      !< The panel before.
+   type(script_object)                          :: before    !< The interpreter's settings, before.
+   character(len=:), allocatable                :: caption   !< The figure's caption, before.
+   character(len=:), allocatable                :: code      !< The page's script.
+   real(R8P)                                    :: w, h      !< Page [px].
+   real(R8P)                                    :: hc, vc    !< Character width and height [px].
+   real(R8P)                                    :: ht, vt    !< Tick sizes [px].
+   real(R8P)                                    :: pw, keh   !< Point width, linetype row height [px].
+   real(R8P)                                    :: x, y, xl, yl, cx, cy, r !< Positions [px, y up].
+   integer(I4P)                                 :: i, j, n   !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   if (size(tokens) > 1) then
+      if (.not. keyword(tokens(2)%text, 'terminal', 4_I4P)) then
+         call fail('test: palette or terminal expected, found "'//tokens(2)%text//'"', iostat, iomsg)
+         return
+      endif
+   endif
+   w = self%figure%width
+   h = self%figure%height
+   hc = 0.7_R8P * self%figure%font_size
+   vc = 1.5_R8P * self%figure%font_size
+   ht = vc / 2.0_R8P
+   vt = vc / 2.0_R8P
+   pw = ht
+   keh = max(vt * 1.25_R8P, vc)
+   n = 0_I4P
+   code = "unset border; unset tics; unset key; set xrange [0:1]; set yrange [0:1]"//NL// &
+          "set lmargin at screen 0; set rmargin at screen 1; set bmargin at screen 0; set tmargin at screen 1"//NL
+   ! the border, the terminal and version
+   call obj('rect from '//at(0.0_R8P, 0.0_R8P)//' to '//at(w - 1.0_R8P, h - 1.0_R8P)//' fs empty border lc black')
+   call label(self%term_name//'  terminal test', 2.0_R8P * hc, h - vc, 'left')
+   call label('gnuplot version 6.0.0  ', 2.0_R8P * hc, h - 2.25_R8P * vc, 'left')
+   ! the axis linetype, dotted
+   call arrow(w / 2.0_R8P, 0.0_R8P, w / 2.0_R8P, h - 1.0_R8P, "nohead lc rgb '#a0a0a0' dt 3")
+   call arrow(0.0_R8P, h / 2.0_R8P, w - 1.0_R8P, h / 2.0_R8P, "nohead lc rgb '#a0a0a0' dt 3")
+   ! the true text size (a box filled to the text) and the estimated one
+   code = code//"set style textbox 1 opaque fc rgb '#ccccee' noborder margins 0,0"//NL
+   call label('12345678901234567890', w / 2.0_R8P, h / 2.0_R8P, 'center boxed bs 1')
+   call label('true vs. estimated text dimensions', w / 2.0_R8P, h / 2.0_R8P + 1.5_R8P * vc, 'center')
+   call obj('rect from '//at(w / 2.0_R8P - 10.0_R8P * hc, h / 2.0_R8P - vc / 2.0_R8P)//' to '// &
+            at(w / 2.0_R8P + 10.0_R8P * hc, h / 2.0_R8P + vc / 2.0_R8P)//' fs empty border lc black')
+   ! enhanced text, UTF-8 (centred, as the label before them)
+   call label('Enhanced text:   {x@_{0}^{n+1}}', w * 0.5_R8P, h * 0.40_R8P, 'center')
+   call label('&{Enhanced text:  }{/:Bold Bold}{/:Italic  Italic}', w * 0.5_R8P, h * 0.35_R8P, 'center')
+   call label('utf8: '//achar(195)//achar(133)//achar(226)//achar(134)//achar(146)//achar(226)//achar(136)// &
+              achar(158), w * 0.5_R8P, h * 0.30_R8P, 'center')
+   ! justification
+   call label('left justified', w / 2.0_R8P, h / 2.0_R8P + vc * 6.0_R8P, 'left')
+   call label('centre+d text', w / 2.0_R8P, h / 2.0_R8P + vc * 5.0_R8P, 'center')
+   call label('right justified', w / 2.0_R8P, h / 2.0_R8P + vc * 4.0_R8P, 'right')
+   ! the tick size (ticscale 1)
+   call arrow(w / 2.0_R8P + ht * 2.0_R8P, h - 1.0_R8P, w / 2.0_R8P + ht * 2.0_R8P, h - vt, 'nohead lc black')
+   call arrow(w / 2.0_R8P, h - vt * 2.0_R8P, w / 2.0_R8P + ht, h - vt * 2.0_R8P, 'nohead lc black')
+   call label('show ticscale', w / 2.0_R8P - hc, h - vc, 'right')
+   ! the linetypes and their points
+   x = w - hc * 7.0_R8P - pw
+   y = h - keh
+   i = -2_I4P
+   do while (y > keh)
+      ! linetype 0 gnuplot's dotted gray axis line, -1 black
+      if (i == -1_I4P) then
+         call label('0', x, y, "right tc rgb '#a0a0a0'")
+         call arrow(x + hc, y, x + hc * 5.0_R8P, y, "nohead lc rgb '#a0a0a0' dt 3")
+         call label('', x + hc * 6.0_R8P + pw / 2.0_R8P, y, "point pt 0 lc rgb '#a0a0a0'")
+      else
+         call label(trim(int_str(int(i + 1_I4P, I8P))), x, y, 'right tc lt '//trim(int_str(int(i + 1_I4P, I8P))))
+         call arrow(x + hc, y, x + hc * 5.0_R8P, y, 'nohead lt '//trim(int_str(int(i + 1_I4P, I8P))))
+         if (i >= 0_I4P) call label('', x + hc * 6.0_R8P + pw / 2.0_R8P, y, 'point lt '// &
+                                    trim(int_str(int(i + 1_I4P, I8P)))//' pt '//trim(int_str(int(i + 1_I4P, I8P))))
+      endif
+      y = y - keh
+      i = i + 1_I4P
+   enddo
+   ! arrows, along the rotated texts
+   x = 2.0_R8P * vc
+   y = h / 2.0_R8P
+   xl = ht * 7.0_R8P
+   yl = vt * 7.0_R8P
+   call arrow(x, y - yl, x, y + yl, 'heads filled lt 2')
+   call arrow(x, y, x + xl, y + yl, 'head empty lt 2')
+   call arrow(x, y, x + xl, y - yl, 'head nofilled lt 2')
+   call label('rotated ce+ntred text', vc, h / 2.0_R8P, 'center rotate by 90 tc lt 2')
+   call label('  rotate by +45', vc * 3.0_R8P, h / 2.0_R8P, 'left rotate by 45 tc lt 2')
+   call label('  rotate by -45', vc * 3.0_R8P, h / 2.0_R8P, 'left rotate by -45 tc lt 2')
+   ! line widths
+   xl = w / 10.0_R8P
+   yl = h / 25.0_R8P
+   x = w * 0.075_R8P
+   y = yl
+   do i = 1_I4P, 6_I4P
+      call arrow(x, y, x + xl, y, 'nohead lc black lw '//trim(int_str(int(i, I8P))))
+      call label('  lw '//trim(int_str(int(i, I8P))), x + xl, y, 'left')
+      y = y + yl
+   enddo
+   call label('linewidth', x, y, 'left')
+   ! dash types
+   x = w * 0.3_R8P
+   y = yl
+   do i = 1_I4P, 5_I4P
+      call arrow(x, y, x + xl, y, 'nohead lc black lw 1 dt '//trim(int_str(int(i, I8P))))
+      call label('  dt '//trim(int_str(int(i, I8P))), x + xl, y, 'left')
+      y = y + yl
+   enddo
+   call label('dashtype', x, y, 'left')
+   ! the fill patterns
+   x = w * 0.5_R8P
+   y = 0.0_R8P
+   xl = w / 40.0_R8P
+   yl = h / 8.0_R8P
+   call label('pattern fill', x + xl * 7.0_R8P, y + yl + vc * 1.5_R8P, 'center')
+   do i = 0_I4P, 8_I4P
+      call obj('rect from '//at(x, y)//' to '//at(x + xl, y + yl)//' fs pattern '//trim(int_str(int(i, I8P)))// &
+               ' border lc black fc black')
+      call label(trim(int_str(int(i, I8P))), x + xl / 2.0_R8P, y + yl + vc * 0.5_R8P, 'center')
+      x = x + xl * 1.5_R8P
+   enddo
+   ! two filled hexagons, opaque and half transparent
+   cx = 0.70_R8P * w
+   cy = 0.83_R8P * h
+   r = w / 20.0_R8P
+   do j = 0_I4P, 1_I4P
+      block
+         character(len=:), allocatable :: poly !< The polygon's vertices.
+         real(R8P) :: ix, iy !< Its centre.
+
+         ix = cx + real(j, R8P) * r
+         iy = cy - real(j, R8P) * r / 2.0_R8P
+         poly = 'polygon from '//at(ix + r, iy)
+         do i = 1_I4P, 6_I4P
+            poly = poly//' to '//at(ix + r * cos(2.0_R8P * PI_T * real(i, R8P) / 6.0_R8P), &
+                                    iy + r * sin(2.0_R8P * PI_T * real(i, R8P) / 6.0_R8P))
+         enddo
+         if (j == 0_I4P) then
+            call obj(poly//' fs solid noborder fc lt 3')
+         else
+            call obj(poly//' fs transparent solid 0.5 noborder fc lt 4')
+         endif
+      endblock
+   enddo
+   call label('filled polygons', cx, cy + r + vc * 0.5_R8P, 'center')
+   code = code//'plot NaN notitle'
+   ! run on a fresh panel, the settings back after it
+   kept = self%figure%panels(self%figure%current)
+   call keep_settings(before, self)
+   caption = ''
+   if (allocated(self%figure%caption)) caption = self%figure%caption
+   call self%run_text('reset', iostat, iomsg)
+   if (iostat == 0_I4P) call self%run_text(code, iostat, iomsg)
+   self%figure%panels(self%figure%current) = kept
+   call keep_settings(self, before)
+   self%symbols%timefmt = self%timefmt
+   call self%figure%set_caption(caption)
+   if (iostat /= 0_I4P) iomsg = 'test terminal: '//iomsg
+   contains
+      function at(px, py) result(text)
+      !< `screen X, Y` of the point (`px`, `py`) [px, y up].
+      real(R8P), intent(in)         :: px   !< Abscissa [px].
+      real(R8P), intent(in)         :: py   !< Ordinate [px].
+      character(len=:), allocatable :: text !< Position.
+      character(len=24)             :: a, b !< Fractions.
+
+      write(a, '(F12.7)') px / w
+      write(b, '(F12.7)') py / h
+      text = 'screen '//trim(adjustl(a))//', screen '//trim(adjustl(b))
+      endfunction at
+
+      subroutine label(text, px, py, options)
+      !< A label: its text (single quotes doubled), place and options.
+      character(len=*), intent(in) :: text    !< Text.
+      real(R8P),        intent(in) :: px, py  !< Place [px].
+      character(len=*), intent(in) :: options !< Options.
+      integer(I4P)                 :: q       !< Character.
+      character(len=:), allocatable :: quoted !< Text in single quotes.
+
+      quoted = ''
+      do q = 1_I4P, len(text, kind=I4P)
+         quoted = quoted//text(q:q)
+         if (text(q:q) == "'") quoted = quoted//"'"
+      enddo
+      n = n + 1_I4P
+      code = code//'set label '//trim(int_str(int(n, I8P)))//" '"//quoted//"' at "//at(px, py)//' '//options//NL
+      endsubroutine label
+
+      subroutine arrow(x1, y1, x2, y2, options)
+      !< An arrow from (`x1`, `y1`) to (`x2`, `y2`) [px].
+      real(R8P),        intent(in) :: x1, y1, x2, y2 !< Ends [px].
+      character(len=*), intent(in) :: options        !< Options.
+
+      code = code//'set arrow from '//at(x1, y1)//' to '//at(x2, y2)//' '//options//NL
+      endsubroutine arrow
+
+      subroutine obj(spec)
+      !< An object.
+      character(len=*), intent(in) :: spec !< Its definition.
+
+      code = code//'set object '//spec//NL
+      endsubroutine obj
+   endsubroutine test_terminal
+
+   subroutine keep_settings(to, from)
+   !< The interpreter's settings `reset` changes (beyond the panel), and the last plot, copied from `from` to `to`.
+   type(script_object), intent(inout) :: to   !< Copy.
+   class(script_object), intent(in)   :: from !< Original.
+
+   to%function_style = from%function_style
+   to%autotitle = from%autotitle
+   if (allocated(from%line_styles)) to%line_styles = from%line_styles
+   to%separator = from%separator
+   to%missing = from%missing
+   to%comments = from%comments
+   to%column_headers = from%column_headers
+   to%samples = from%samples
+   to%isosamples = from%isosamples
+   to%isosamples1 = from%isosamples1
+   to%samples2 = from%samples2
+   to%uv_range = from%uv_range
+   to%rgbmax = from%rgbmax
+   to%chi_fraction = from%chi_fraction
+   to%polar_grid = from%polar_grid
+   to%timefmt = from%timefmt
+   to%time_data = from%time_data
+   to%dummy = from%dummy
+   to%dummies = from%dummies
+   to%mapping = from%mapping
+   to%parametric = from%parametric
+   if (allocated(from%last_plot)) to%last_plot = from%last_plot
+   to%last_splot = from%last_splot
+   if (allocated(from%arrow_styles)) to%arrow_styles = from%arrow_styles
+   to%rectangle_style = from%rectangle_style
+   endsubroutine keep_settings
 
    subroutine pause_command(self, tokens, iostat, iomsg)
    !< gnuplot `pause SECONDS ["message"]`: the message on the standard error, then a wait of SECONDS (0: none); -1 waits

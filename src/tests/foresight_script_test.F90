@@ -42,7 +42,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(306)                           !< Per-check outcome.
+logical                       :: test_passed(307)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8316,6 +8316,7 @@ call check_markdown_tables
 call check_terminal_unknown
 call check_call_loop
 call check_libcerf
+call check_test_pages
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -8870,6 +8871,46 @@ contains
    open(newunit=unit, file=txt)
    close(unit, status='delete')
    endsubroutine check_libcerf
+
+   subroutine check_test_pages
+   !< Check 307: `test palette` writes $PALETTE as gnuplot 6.0 does (256 rows `z r g b ntsc`, %0.4f: viridis' first and
+   !< last rows probed) and a page, `test` a page; the settings and the last plot are back after them.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: txt = 'foresight_script_test_tp.txt' !< Printed values.
+   character(len=*), parameter   :: out = 'foresight_script_test_tp.svg' !< The test pages.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< A page.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set print '"//txt//"'"//nl//"set output '"//out//"'"//nl//"set xrange [2:3]"//nl// &
+                             "set palette viridis"//nl//"test palette"//nl// &
+                             'print |$PALETTE|'//nl//'print $PALETTE[1]'//nl//'print $PALETTE[256]'//nl// &
+                             "unset print", iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
+   test_passed(307) = iostat == 0_I4P
+   if (test_passed(307)) test_passed(307) = &
+      file_is(txt, [character(len=40) :: '256', '0.0000 0.2667 0.0039 0.3294 0.1196', &
+                    '1.0000 0.9922 0.9059 0.1451 0.8449'])
+   if (test_passed(307)) then
+      page = read_text(out)
+      test_passed(307) = index(page, 'R,G,B profiles of the current color palette') > 0
+   endif
+   ! the settings back
+   test_passed(307) = test_passed(307) .and. interpreter%figure%panels(1)%xaxis%min_user == 2.0_R8P .and. &
+                      interpreter%figure%panels(1)%xaxis%max_user == 3.0_R8P
+   call interpreter%run_text("test", iostat, iomsg)
+   if (test_passed(307)) then
+      page = read_text(out)
+      test_passed(307) = iostat == 0_I4P .and. index(page, 'terminal test') > 0 .and. index(page, 'filled polygons') > 0
+   endif
+   if (.not. test_passed(307)) write(error_unit, '(A)') 'check 307: '//read_text(txt)
+   open(newunit=unit, file=txt)
+   close(unit, status='delete')
+   open(newunit=unit, file=out)
+   close(unit, status='delete')
+   endsubroutine check_test_pages
 
    function read_text(file) result(text)
    !< Whole content of `file`.

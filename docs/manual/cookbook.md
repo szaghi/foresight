@@ -1545,6 +1545,16 @@ See [Stats](/guide/gnuplot/commands#stats).
 `set palette gray`, `rgbformulae R,G,B` (any of gnuplot's 37), `defined (v color, ...)`, `cubehelix [start S]
 [cycles C] [saturation S]`, `viridis`, with `negative` and `maxcolors N`. See [Images and palettes](/guide/gnuplot/3d#images-and-palettes).
 
+### A palette's profiles
+
+<<< @/examples/snippets/cb_test_palette.gp{gnuplot}
+
+<Plot name="cb_test_palette" svg :width="600" :height="400" />
+
+`test palette` draws the palette's red, green, blue and gray (NTSC) profiles over its color box and leaves them in
+the datablock `$PALETTE` (256 rows `z r g b gray`); `test` draws the terminal's test page. See
+[Commands](/guide/gnuplot/commands#commands).
+
 ### A palette in hue, saturation and value
 
 <<< @/examples/snippets/cb_palette_hsv.gp{gnuplot}
