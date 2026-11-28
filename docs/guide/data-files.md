@@ -96,6 +96,7 @@ plot 'raw.bin' binary skip=64 record=1000 endian=big format='%float' using 1
 | `endian=little\|big\|default\|swap` | the byte order (`default` the machine's, little; `swap` the other one) |
 | `array=(W,H)` | a W x H data array, its pixel coordinates generated (`array=W`: x alone, `using 1` the y): [Images and palettes](/guide/gnuplot/3d#images-and-palettes) |
 | `perpendicular=(PX,PY,PZ)` | splot: the image turned out of the xy plane, its normal along the vector (gnuplot's): [Images and palettes](/guide/gnuplot/3d#images-and-palettes) |
+| `filetype=png`, `filetype=auto` | a PNG image (`auto`: a name ending in `.png`), its size the array and its pixels four unsigned bytes red, green, blue and alpha, as gnuplot reads them through libgd (16-bit samples by their high byte, an alpha a as 255 - 2(127 - a/2)): `plot 'map.png' binary filetype=png dx=0.5 with rgbimage` (the columns 1:2:3, `rgbalpha` 1:2:3:4, `image` the red); every color type, bit depth and Adam7 interlace; a damaged file (its CRCs, its compressed data checked) is an error |
 
 The records read as the columns of a text file: `using 1:2` takes the first two fields, `using 1` puts them against the
 record number (column 0), expressions and `every` work as on text. `set table` writes them as gnuplot does.

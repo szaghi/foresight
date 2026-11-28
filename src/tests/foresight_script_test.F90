@@ -5632,7 +5632,8 @@ if (test_passed(230)) then
    endassociate
 endif
 call interpreter%run_text("plot 'foresight_script_test_binary.rgb' binary filetype=png with rgbimage", iostat, iomsg)
-test_passed(230) = test_passed(230) .and. iostat /= 0_I4P .and. index(iomsg, 'filetype') > 0
+test_passed(230) = test_passed(230) .and. iostat /= 0_I4P .and. index(iomsg, 'not a PNG file') > 0 .and. &
+                   index(iomsg, 'foresight_script_test_binary.rgb') > 0
 open(newunit=unit, file='foresight_script_test_binary.rgb')
 close(unit, status='delete')
 

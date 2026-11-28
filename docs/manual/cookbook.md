@@ -94,6 +94,15 @@ dropping one. See [Binary files](/guide/data-files#binary-files).
 `sprintf` it builds the label of each bar (`with labels`), compared with `eq` it keeps one solver. See
 [String columns](/guide/gnuplot/data#string-columns).
 
+### A picture under a plot
+
+<<< @/examples/snippets/cb_png_image.gp{gnuplot}
+
+<Plot name="cb_png_image" svg :width="560" :height="380" />
+
+`binary filetype=png` reads a PNG as data, each pixel a cell placed by `origin`, `dx` and `dy` (gnuplot's), drawn
+`with rgbimage`; the output stays vector, the picture embedded. See [Binary files](/guide/data-files#binary-files).
+
 ### Data inside the script
 
 <<< @/examples/snippets/cb_datablock.gp{gnuplot}

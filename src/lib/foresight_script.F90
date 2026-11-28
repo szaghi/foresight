@@ -161,6 +161,7 @@ use foresight_style, only : custom_dashtype, default_color, fill_style, &
                             WITH_XERRORLINES, &
                             WITH_XYERRORBARS, WITH_XYERRORLINES, WITH_YERRORBARS, WITH_YERRORLINES, &
                             WITH_POINTS, WITH_LINESPOINTS, WITH_LINES
+use foresight_png, only : png_read
 use foresight_hulls, only : concave_hull, convex_hull, delaunay_triangles, expand_hull
 use foresight_ticks, only : MINOR_AUTO, MINOR_DEFAULT, MINOR_NONE, push, tic_item, tics_object, TICS_NONE
 use foresight_tokens, only : brace_balance, push, split_statements, strip_comment, token_object, tokenize, TOKEN_COMMA, &
@@ -516,7 +517,7 @@ contains
    call self%symbols%set_value('GPVAL_VERSION', 6.0_R8P, is_int=.false.)
    call self%symbols%set_string('GPVAL_PATCHLEVEL', '0')
    call self%symbols%set_string('GPVAL_COMPILE_OPTIONS', '+OBJECTS +STATS +POLARGRID +FUNCTIONBLOCKS '// &
-                                '+CHI_SHAPES +LIBCERF -COMPLEX_FUNCS +WATCHPOINTS -EXTERNAL_FUNCTIONS')
+                                '+CHI_SHAPES +LIBCERF -COMPLEX_FUNCS +WATCHPOINTS +GD_PNG -EXTERNAL_FUNCTIONS')
    call self%symbols%set_string('GPVAL_ENCODING', self%encoding)
    call self%symbols%set_string('GPVAL_TERM', self%term_name)
    call self%symbols%set_string('GPVAL_TERMINALS', 'block cairolatex dumb html pdf pdfcairo svg unknown')
@@ -3254,6 +3255,8 @@ contains
    logical                                        :: matrix    !< gnuplot's matrix binary (`binary` alone, `matrix`).
    integer(I4P), allocatable                      :: records(:) !< Record lengths (`record=N1:N2:...`).
    type(token_object)                             :: t         !< New token.
+   character(len=:), allocatable                  :: filetype  !< `filetype=`: png, or empty for raw data.
+   character(len=:), allocatable                  :: png_bytes !< A PNG's pixels, RGBA bytes from its bottom row.
 
    iostat = 0_I4P
    iomsg = ''
@@ -3287,6 +3290,7 @@ contains
       matrix = .false.
       if (allocated(records)) deallocate(records)
       allocate(records(0))
+      filetype = ''
       k = k + 1_I4P
       do while (k <= size(tokens, kind=I4P))
          if (tokens(k)%kind /= TOKEN_WORD) exit
@@ -3429,8 +3433,18 @@ contains
             ! little, big, default (the machine's, little) or swap (the other one)
             big = value == 'big' .or. value == 'swap'
          case ('filetype')
-            call fail('plot: binary filetype='//value//' is not supported (raw arrays only)', iostat, iomsg)
-            return
+            ! a PNG image (gnuplot through libgd), named or recognized by its extension (`auto`)
+            filetype = value
+            if (filetype == 'auto') then
+               filetype = ''
+               if (index(items(size(items))%text, '.', back=.true.) > 0) filetype = &
+                  items(size(items))%text(index(items(size(items))%text, '.', back=.true.) + 1:)
+               if (filetype == 'PNG') filetype = 'png'
+            endif
+            if (filetype /= 'png') then
+               call fail('plot: binary filetype='//value//' is not supported (png and raw arrays)', iostat, iomsg)
+               return
+            endif
          case ('perp', 'perpendicular')
             ! the normal of the image's plane, splot only (gnuplot's)
             if (.not. three_d) then
@@ -3449,6 +3463,34 @@ contains
          endselect
          k = k + 1_I4P
       enddo
+      ! a PNG: its size the array, its pixels four unsigned bytes red, green, blue, alpha (gnuplot's libgd reader),
+      ! from the bottom row up
+      if (filetype == 'png') then
+         block
+            integer(I4P), allocatable :: rgba(:,:,:) !< Pixels (channel, column, row from the top).
+            integer(I4P)              :: row, col, at2 !< Counters.
+
+            call png_read(items(size(items))%text, rgba, iostat, iomsg)
+            if (iostat /= 0_I4P) then
+               iomsg = 'plot: '//iomsg
+               return
+            endif
+            shape = [size(rgba, 2, kind=I4P), size(rgba, 3, kind=I4P)]
+            allocate(character(len=4 * shape(1) * shape(2)) :: png_bytes)
+            at2 = 0_I4P
+            do row = shape(2), 1_I4P, -1_I4P
+               do col = 1_I4P, shape(1)
+                  png_bytes(at2 + 1:at2 + 4) = achar(rgba(1, col, row))//achar(rgba(2, col, row))// &
+                                               achar(rgba(3, col, row))//achar(rgba(4, col, row))
+                  at2 = at2 + 4_I4P
+               enddo
+            enddo
+            array_set = .true.
+            one_dim = .false.
+            format = '%uchar%uchar%uchar%uchar'
+            skip = 0_I4P
+         endblock
+      endif
       ! gnuplot's matrix binary: no array, record nor format given (or `matrix`)
       if (.not. (array_set .or. record_set .or. len(format) > 0)) matrix = .true.
       if (matrix) then
@@ -3566,17 +3608,21 @@ contains
             endif
          enddo
       endif
-      ! the bytes
-      open(newunit=u, file=items(size(items))%text, access='stream', form='unformatted', action='read', &
-           status='old', iostat=iostat)
-      if (iostat /= 0_I4P) then
-         call fail('plot: cannot open "'//items(size(items))%text//'"', iostat, iomsg)
-         return
+      ! the bytes (a PNG's pixels already read)
+      if (filetype == 'png') then
+         call move_alloc(png_bytes, bytes)
+      else
+         open(newunit=u, file=items(size(items))%text, access='stream', form='unformatted', action='read', &
+              status='old', iostat=iostat)
+         if (iostat /= 0_I4P) then
+            call fail('plot: cannot open "'//items(size(items))%text//'"', iostat, iomsg)
+            return
+         endif
+         inquire(unit=u, size=nbytes)
+         allocate(character(len=max(nbytes, 0)) :: bytes)
+         if (nbytes > 0) read(u, iostat=iostat) bytes
+         close(u)
       endif
-      inquire(unit=u, size=nbytes)
-      allocate(character(len=max(nbytes, 0)) :: bytes)
-      if (nbytes > 0) read(u, iostat=iostat) bytes
-      close(u)
       pos = skip + 1_I4P
       ! the text in a buffer sized for the widest numbers (a concatenation per value would be quadratic)
       block
@@ -3863,7 +3909,18 @@ contains
          if (three_d) t%text = t%text//':(0)'
          ! a 2D plot of a one-dimensional array: x generated, the fields after it (gnuplot's)
          if (one_dim .and. .not. three_d) t%text = int_str(int(nfields + 1_I4P, I8P))
-         do f = 1_I4P, nfields
+         ! an image style reads the fields it needs (rgbimage 3, rgbalpha 4, image 1), every field else
+         select case (style)
+         case ('rgbimage')
+            q = min(nfields, 3_I4P)
+         case ('rgbalpha')
+            q = min(nfields, 4_I4P)
+         case ('image')
+            q = 1_I4P
+         case default
+            q = nfields
+         endselect
+         do f = 1_I4P, q
             t%text = t%text//':'//int_str(int(f, I8P))
          enddo
          call push(items, t)
