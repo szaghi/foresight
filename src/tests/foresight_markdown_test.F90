@@ -8,17 +8,20 @@ program foresight_markdown_test
 !<    (written by `set table ... markdown` and `with table markdown`, check 303 of foresight_script_test) into the
 !<    tables, column alignments, cell texts and titles (the paragraph right before a table) that
 !<    `src/js/markdown_tables_test.js` expects from markdown-it: what the goldens mean, independent of their bytes.
+!< 3. foresight_markdown (step 2.2): seven hazard texts (Markdown syntax, a `|`) as a title and as cells read back by
+!<    BARUCH as the same texts, and the four goldens rebuilt through it byte for byte.
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use baruch, only : markdown_document, markdown_options, gfm_table_extension, NODE_GFM_TABLE, NODE_PARAGRAPH, &
                    NODE_TEXT, NODE_CODE, SLOT_GFM_TABLE_COLUMNS, SLOT_GFM_CELL_ALIGN, GFM_ALIGN_NONE,         &
                    GFM_ALIGN_RIGHT, BARUCH_OK
+use foresight_markdown, only : markdown_builder
 use penf, only : I4P
 
 implicit none
 character,    parameter   :: LF = achar(10)                                                !< Line feed.
 character(*), parameter   :: SMOKE = '| a | b |'//LF//'| --- | --: |'//LF//'| 1 | 2 |'//LF !< The smoke table.
 character(*), parameter   :: GOLDENS = 'src/tests/goldens/table_markdown_' !< The goldens, but their number.
-logical                   :: test_passed(5)                                !< Per-check outcome.
+logical                   :: test_passed(7)                                !< Per-check outcome.
 type(markdown_options)    :: options                                       !< CommonMark and GFM tables.
 integer(I4P)              :: tables                                        !< Tables read.
 integer(I4P)              :: columns                                       !< Their columns.
@@ -58,7 +61,9 @@ write(output_unit, '(I0,A,I0,A,I0,A,I0,A,I0,A,I0,A)') tables, ' tables, ', colum
    none, ' none), ', cells, ' cells, ', titles, ' titles'
 test_passed(5) = tables == 5_I4P .and. columns == 12_I4P .and. right == 9_I4P .and. none == 3_I4P .and. &
                  cells == 48_I4P .and. titles == 2_I4P
-write(output_unit, '(A,5L2)') 'foresight_markdown checks:', test_passed
+call hazards
+call rebuild
+write(output_unit, '(A,7L2)') 'foresight_markdown checks:', test_passed
 write(output_unit, '(A,L1)') 'Are all tests passed? ', all(test_passed)
 if (.not. all(test_passed)) error stop 1
 
@@ -244,6 +249,130 @@ contains
       n = doc%next_sibling(n)
    enddo
    endfunction text
+
+   subroutine hazards()
+   !< Each hazard text, as a paragraph and as a table's header and body cell, reads back as itself.
+   character(16), parameter  :: HAZARD(7) = [character(16) :: '*fast* run', '# 1', '1. coarse', '`x`', '<b>b</b>', &
+                                             '[a](b)', 'a|b']
+   type(markdown_builder)    :: md    !< The builder.
+   type(markdown_document)   :: doc   !< Its Markdown read back.
+   character(16)             :: row(2) !< A row.
+   integer(I4P)              :: k, good !< Counter, texts read back.
+   integer(I4P)              :: b, t, c !< A block, the table, a cell.
+
+   good = 0_I4P
+   do k = 1_I4P, size(HAZARD, kind=I4P)
+      call md%reset()
+      call md%paragraph(trim(HAZARD(k)))
+      row(1) = HAZARD(k)
+      row(2) = '1'
+      call md%begin_table(row, [.false., .true.])
+      call md%row(row)
+      call doc%load(md%markdown())
+      call options%parse(doc)
+      b = doc%first_child(doc%root())
+      if (doc%children_number(doc%root()) /= 2_I4P) then
+         write(error_unit, '(A)') 'hazard "'//trim(HAZARD(k))//'": blocks: '//md%markdown()
+         cycle
+      endif
+      t = doc%next_sibling(b)
+      if (doc%node_kind(b) /= NODE_PARAGRAPH .or. doc%node_kind(t) /= NODE_GFM_TABLE) then
+         write(error_unit, '(A)') 'hazard "'//trim(HAZARD(k))//'": kinds: '//md%markdown()
+         cycle
+      endif
+      c = doc%first_child(doc%first_child(t))
+      if (text(doc, b) == trim(HAZARD(k)) .and. text(doc, c) == trim(HAZARD(k)) .and. &
+          text(doc, doc%first_child(doc%next_sibling(doc%first_child(t)))) == trim(HAZARD(k))) then
+         good = good + 1_I4P
+      else
+         write(error_unit, '(A)') 'hazard "'//trim(HAZARD(k))//'" read back as "'//text(doc, b)//'", "'// &
+                                  text(doc, c)//'": '//md%markdown()
+      endif
+   enddo
+   write(output_unit, '(I0,A,I0,A)') good, '/', size(HAZARD), ' hazard texts round trip'
+   test_passed(6) = good == size(HAZARD, kind=I4P)
+   endsubroutine hazards
+
+   subroutine rebuild()
+   !< The four goldens rebuilt through foresight_markdown, byte for byte.
+   type(markdown_builder)    :: md      !< The builder.
+   character(48)             :: r2(2)   !< A row of two cells.
+   character(48)             :: r3(3)   !< A row of three cells.
+   integer(I4P)              :: same    !< Goldens rebuilt equal.
+
+   same = 0_I4P
+   call md%reset()
+   call md%paragraph('x squared')
+   r2 = [character(48) :: 'x', 'y']
+   call md%begin_table(r2, [.true., .true.])
+   r2 = [character(48) :: '0', '0.000']
+   call md%row(r2)
+   r2 = [character(48) :: '0.5', '0.250']
+   call md%row(r2)
+   r2 = [character(48) :: '1', '1.000']
+   call md%row(r2)
+   r2 = [character(48) :: 'x', 'y']
+   call md%begin_table(r2, [.true., .true.])
+   r2 = [character(48) :: '0', '1.000']
+   call md%row(r2)
+   r2 = [character(48) :: '0.5', '0.500']
+   call md%row(r2)
+   r2 = [character(48) :: '1', '0.000']
+   call md%row(r2)
+   if (same_as(1_I4P, md%markdown())) same = same + 1_I4P
+   call md%reset()
+   r2 = [character(48) :: '2', '($3*1e3)']
+   call md%begin_table(r2, [.true., .true.])
+   r2 = [character(48) :: '32', '12']
+   call md%row(r2)
+   r2 = [character(48) :: '64', '3.1']
+   call md%row(r2)
+   r2 = [character(48) :: '128', '0.79']
+   call md%row(r2)
+   if (same_as(2_I4P, md%markdown())) same = same + 1_I4P
+   call md%reset()
+   r3 = [character(48) :: 'case', 'error', "(sprintf('%d|%d', $2, 2*$2))"]
+   call md%begin_table(r3, [.false., .true., .false.])
+   r3 = [character(48) :: 'coarse', '0.012', '32|64']
+   call md%row(r3)
+   r3 = [character(48) :: 'medium', '0.0031', '64|128']
+   call md%row(r3)
+   r3 = [character(48) :: 'fine', '0.00079', '128|256']
+   call md%row(r3)
+   if (same_as(3_I4P, md%markdown())) same = same + 1_I4P
+   call md%reset()
+   call md%paragraph('Runs')
+   r3 = [character(48) :: 'x', 'y', 'label']
+   call md%begin_table(r3, [.true., .true., .false.])
+   r3 = [character(48) :: '32 K', '0.012', 'coarse']
+   call md%row(r3)
+   r3 = [character(48) :: '64 K', '0.0031', 'medium']
+   call md%row(r3)
+   r3 = [character(48) :: '128 K', '0.00079', 'fine']
+   call md%row(r3)
+   if (same_as(4_I4P, md%markdown())) same = same + 1_I4P
+   write(output_unit, '(I0,A)') same, '/4 goldens rebuilt byte for byte'
+   test_passed(7) = same == 4_I4P
+   endsubroutine rebuild
+
+   function same_as(golden, markdown) result(same)
+   !< A golden's bytes equal a Markdown text (the differences printed).
+   integer(I4P), intent(in) :: golden   !< Golden number.
+   character(*), intent(in) :: markdown !< Markdown.
+   logical                  :: same     !< Equal.
+   character(1)             :: digit    !< The golden's number.
+   character(:), allocatable :: bytes   !< The golden's bytes.
+   integer(I4P)             :: u, n     !< Unit, size.
+
+   write(digit, '(I1)') golden
+   open(newunit=u, file=GOLDENS//digit//'.md', access='stream', form='unformatted', action='read')
+   inquire(unit=u, size=n)
+   allocate(character(n) :: bytes)
+   read(u) bytes
+   close(u)
+   same = bytes == markdown .and. len(bytes) == len(markdown)
+   if (.not. same) write(error_unit, '(A)') 'table_markdown_'//digit//'.md rebuilt as:'//achar(10)//markdown
+   endfunction same_as
 
    subroutine fail(golden, k, what)
    !< Record a difference from the expectations.
