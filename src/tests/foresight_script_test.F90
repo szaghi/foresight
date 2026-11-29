@@ -8931,8 +8931,8 @@ contains
    subroutine check_markdown_read
    !< Check 314: Markdown tables read as data (szaghi/foresight#8 D4 A, D5 C): the goldens plotted back `with table`
    !< (a `.md` file is read as its GFM tables, its header row the column names): every numeric cell equal to the written
-   !< one, `index 1` the second table, a column by name, `strcol` with the `\|` escape removed; a datablock written by
-   !< `set table $T markdown` read back with `set datafile markdown`.
+   !< one (the 24 numeric body cells of the four), `index 1` the second table, a column by name, `strcol` with the `\|`
+   !< escape removed; a datablock written by `set table $T markdown` read back with `set datafile markdown`.
    character(len=1), parameter   :: nl = new_line('a') !< New line.
    character(len=*), parameter   :: gold = 'src/tests/goldens/table_markdown_' !< The goldens, but their number.
    character(len=*), parameter   :: out = 'foresight_script_test_md8_' !< The tables written back, but their number.
@@ -8950,6 +8950,7 @@ contains
                              "set datafile markdown"//nl//"set table '"//out//"5.txt'"//nl// &
                              "plot $T using 1:2 with table"//nl//"unset table"//nl//"unset datafile markdown"//nl// &
                              "set table '"//out//"6.txt'"//nl//"plot '"//gold//"4.md' using ""y"":(strcol(3)) with table"// &
+                             nl//"set table '"//out//"7.txt'"//nl//"plot '"//gold//"2.md' using 1:2 with table"// &
                              nl//"unset table", iostat, iomsg)
    if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 314: '//iomsg
    test_passed(314) = iostat == 0_I4P
@@ -8961,8 +8962,10 @@ contains
    if (same_words(4_I4P, '32|64 64|128 128|256')) good = good + 1_I4P
    if (same_words(5_I4P, '0 0 0.5 1 1 2')) good = good + 1_I4P
    if (same_words(6_I4P, '0.012 coarse 0.0031 medium 0.00079 fine')) good = good + 1_I4P
-   write(output_unit, '(A,I0,A)') 'check 314: ', good, '/6 Markdown tables read back as data'
-   test_passed(314) = good == 6_I4P
+   if (same_words(7_I4P, '32 12 64 3.1 128 0.79')) good = good + 1_I4P
+   ! the 24 numeric body cells of the four goldens: md1 12 (tables 1, 2), md2 6 (7), md3 3 (3), md4 3 (6)
+   write(output_unit, '(A,I0,A)') 'check 314: ', good, '/7 Markdown tables read back as data'
+   test_passed(314) = good == 7_I4P
    endsubroutine check_markdown_read
 
    function same_words(k, expected) result(same)
