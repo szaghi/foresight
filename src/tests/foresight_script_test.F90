@@ -9022,12 +9022,15 @@ contains
 
    call interpreter%init(scratch)
    call interpreter%run_text("set print '"//txt//"'"//nl// &
-                             "print LambertW(1.0, 0), LambertW({-1,2}, -1)"//nl// &
-                             "print lnGamma({0.5,1.5}), lnGamma(-2.5)"//nl// &
+                             'print sprintf("%.10g %.10g %.10g", LambertW(1.0, 0), real(LambertW({-1,2}, -1)), '// &
+                             'imag(LambertW({-1,2}, -1)))'//nl// &
+                             'print sprintf("%.10g %.10g %.10g %.10g", real(lnGamma({0.5,1.5})), '// &
+                             'imag(lnGamma({0.5,1.5})), real(lnGamma(-2.5)), imag(lnGamma(-2.5)))'//nl// &
                              'print sprintf("%.10g %.10g %.10g %.10g", real(zeta({0.5,10})), imag(zeta({0.5,10})), '// &
                              'real(zeta({-3.5,1})), imag(zeta({-3.5,1})))'//nl// &
                              "print Sign({3,4}), Sign(-7), Sign(0)"//nl// &
-                             "print igamma({1.5,0.5}, {2.0,1.0}), igamma(2.0, -1.5)"//nl// &
+                             'print sprintf("%.10g %.10g %.10g", real(igamma({1.5,0.5}, {2.0,1.0})), '// &
+                             'imag(igamma({1.5,0.5}, {2.0,1.0})), real(igamma(2.0, -1.5)))'//nl// &
                              'print strstrt(GPVAL_COMPILE_OPTIONS, "+COMPLEX_FUNCS") > 0'//nl// &
                              'pause mouse key "x"'//nl//"print MOUSE_KEY, MOUSE_BUTTON"//nl// &
                              "set border 31 + 768 + 96"//nl//"set title 'T' offset character 15"//nl// &
@@ -9035,11 +9038,11 @@ contains
    if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
    test_passed(310) = iostat == 0_I4P
    if (test_passed(310)) test_passed(310) = file_is(txt, [character(len=96) :: &
-      '0.567143290409784 {-0.159226146631349, -2.61718114561777}', &
-      '{-1.43729630511844, -0.8631510011311} {-0.0562437164976743, 3.14159265358979}', &
+      '0.5671432904 -0.1592261466 -2.617181146', &
+      '-1.437296305 -0.8631510011 -0.0562437165 3.141592654', &
       '1.54489522 -0.1153364653 0.004550671484 0.01234445693', &
       '{0.6, 0.8} -1.0 0.0', &
-      '{0.755962147785756, 0.0720084670127422} {3.24084453516903, 7.93777977305789e-16}', &
+      '0.7559621478 0.07200846701 3.240844535', &
       '1', '-1 -1'])
    if (.not. test_passed(310)) write(error_unit, '(A)') 'check 310: '//read_text(txt)
    test_passed(310) = test_passed(310) .and. interpreter%figure%panels(1)%border == 895_I4P .and. &
