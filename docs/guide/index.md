@@ -37,7 +37,8 @@ is made for three jobs:
     <img class="fs-only-light" :src="withBase('/icons/paper.svg')" alt="" /><img class="fs-only-dark" :src="withBase('/icons/paper-dark.svg')" alt="" />
     <h3>3 · Figures for papers</h3>
     <p>PDF at the size it is printed, its fonts embedded; TeX math in labels, set as LaTeX sets it; LaTeX pictures
-    whose labels your paper sets; reports with alternative texts, captions and Markdown tables.</p>
+    whose labels your paper sets; reports with alternative texts, captions and Markdown tables (written and read back
+    as data, through BARUCH).</p>
     <a href="../manual/paths/c-paper/01-a-first-pdf">Path C: figures for a paper →</a>
   </div>
 </div>

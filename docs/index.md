@@ -54,7 +54,7 @@ features:
       width: 44
       height: 44
     title: Papers and reports
-    details: PDF with embedded fonts and exact metrics, gnuplot's pdfcairo sizes and a paper theme; cairolatex pictures whose labels the paper's LaTeX sets; TeX math in labels, set as LaTeX sets it; reports with alternative texts, captions and Markdown tables.
+    details: PDF with embedded fonts and exact metrics, gnuplot's pdfcairo sizes and a paper theme; cairolatex pictures whose labels the paper's LaTeX sets; TeX math in labels, set as LaTeX sets it; reports with alternative texts, captions and Markdown tables, written and read back through BARUCH.
     link: /manual/paths/c-paper/01-a-first-pdf
     linkText: Figures for a paper
   - icon:
