@@ -28,7 +28,8 @@ and the figure the same script draws from the same file:
 ## Why it works
 
 - `set table 'FILE' markdown` writes the tables of the plots that follow as Markdown pipe tables, the tables of
-  GitHub, GitLab, pandoc and VitePress (whose markdown-it parses them back into the same cells in foresight's tests).
+  GitHub, GitLab, pandoc and VitePress. foresight's tests read them back with two parsers, BARUCH (foresight's own
+  Markdown library) and markdown-it (VitePress's), and both must find the same cells.
   `with table markdown` does it for one item.
 - The header is the data's: with `set datafile columnheaders` a field that reads a column whole (`'cells'`,
   `strcol(1)`, `2`) takes its column's name; another field is named as written (`($3*1e3)`).

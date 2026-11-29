@@ -26,7 +26,10 @@ is welcome. The project follows a KISS (Keep It Simple and Stupid) philosophy.
    follow mode in a parsed page)
 4. A change of the output changes golden files (`src/tests/goldens`), compared byte for byte: run the golden test,
    look at the new `foresight_golden_NAME` files it writes (render them), and copy the ones you checked over
-   `src/tests/goldens/NAME`; `FORESIGHT_UPDATE_GOLDEN=1` rewrites all of them at once (inspect before committing)
+   `src/tests/goldens/NAME`; `FORESIGHT_UPDATE_GOLDEN=1` rewrites all of them at once (inspect before committing).
+   The Markdown goldens (`table_markdown_N.md`) are also read back, independently of their bytes, by BARUCH
+   (`foresight_markdown_test`) and by markdown-it (`npm test --prefix src/js`): both must still find the same tables,
+   alignments, cells and titles
 5. Check for unnecessary whitespace: `git diff --check`
 6. Submit a pull request with a clear commit message
 
