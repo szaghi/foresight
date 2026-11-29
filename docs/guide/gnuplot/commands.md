@@ -192,7 +192,8 @@ set encoding save_encoding
 
 foresight sets gnuplot's variables that scripts read: `GPVAL_VERSION` (6.0, the gnuplot it follows) and
 `GPVAL_PATCHLEVEL`, `GPVAL_COMPILE_OPTIONS` naming only the options of gnuplot that foresight has (`+OBJECTS +STATS
-+POLARGRID +FUNCTIONBLOCKS`; `-LIBCERF` and the others it lacks), so a script testing them skips what is missing,
++POLARGRID +FUNCTIONBLOCKS +CHI_SHAPES +LIBCERF +COMPLEX_FUNCS +WATCHPOINTS +GD_PNG`; `-EXTERNAL_FUNCTIONS`, and no
+`+AMOS`), so a script testing them skips what is missing,
 `GPVAL_ENCODING`, `GPVAL_TERM` (following `set terminal`), `GPVAL_TERMINALS`, `GPVAL_SYSNAME`, `GPVAL_MACHINE`,
 `GPVAL_DEGREE_SIGN`, `GPVAL_LINENO` (the last line read of the statement, as gnuplot: the closing line of a block for
 the statements in it); `reset session` and `undefine` keep them. After each plot, `GPVAL_X_MIN`, `GPVAL_X_MAX` and

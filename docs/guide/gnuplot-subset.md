@@ -7,7 +7,8 @@ title: gnuplot Subset
 foresight interprets a subset of the gnuplot command language, documented here by topic. Everything outside it is an
 error naming the command and its line (`script.gp:12: unsupported command "history"`), never silently ignored: a script
 that runs is a script that did what it says. The commands that act on gnuplot's interactive windows only (`bind`,
-`set mouse`, `vclear`, `test`, `set term push`) are accepted and do nothing, as with gnuplot's file terminals.
+`set mouse`, `vclear`, `set term push`) are accepted and do nothing, as with gnuplot's file terminals; `pause mouse`
+waits for nothing (`MOUSE_KEY` and `MOUSE_BUTTON` are -1).
 [Path E](/manual/paths/e-gnuplot/01-running-a-script) is the guide for gnuplot users.
 
 ## Syntax
@@ -39,13 +40,26 @@ that runs is a script that did what it says. The commands that act on gnuplot's 
 | [Images, palettes and 3D](/guide/gnuplot/3d) | [Images and palettes](/guide/gnuplot/3d#images-and-palettes), [3D plots](/guide/gnuplot/3d#_3d-plots) |
 | [Scripting](/guide/gnuplot/scripting) | [User variables and functions](/guide/gnuplot/scripting#user-variables-and-functions), [Strings](/guide/gnuplot/scripting#strings), [Datablocks and scripts](/guide/gnuplot/scripting#datablocks-and-scripts), [Arrays](/guide/gnuplot/scripting#arrays), [Function blocks](/guide/gnuplot/scripting#function-blocks), [Blocks and loops](/guide/gnuplot/scripting#blocks-and-loops), [Functions](/guide/gnuplot/scripting#functions), [Special functions](/guide/gnuplot/scripting#special-functions) |
 
+## gnuplot's demos
+
+foresight runs gnuplot 6.0's demo collection and is measured on it (`scripts/fidelity/`, see
+[Contributing](contributing#fidelity-to-gnuplot)): of its 227 demos, foresight draws every one gnuplot draws with a
+terminal foresight has. Among the last ones added (v0.22.0): binary data of several records and EDF files
+([Binary files](data-files#binary-files)), PNG images read as data, the libcerf functions and gnuplot's complex
+functions ([Special functions](/guide/gnuplot/scripting#special-functions)), `test palette` and `test terminal`
+([Commands](/guide/gnuplot/commands#commands)), [watchpoints](/guide/gnuplot/plot-items#watchpoints), `set terminal
+unknown`, top-level `break` and `continue` in a called script. The demos left undrawn are those of other terminals
+(epslatex, post, pict2e), those reading the network or files the release lacks (linkedaxes, epi_data, watchmouse),
+the interactive ones (mouselab, mouselabels, mousevariables: gnuplot stops on them too without a mouse), and the Amos
+library's functions (BesselK, complex_airy).
+
 ## Not supported
 
 `fit` beyond [its subset](/guide/gnuplot/commands#fit), log bases other than 10; the `rtics` placement options; in `set xtics`, positions and a list together
 (`set xtics 0,1 ("a" 2)`), `rotate` of the color box labels, `out` of the color box ticks but on a vector device's
 default box, `axis` of the
-x2 and y2 ticks; the complex forms of the special functions (gnuplot's `Ai`, `BesselJ`, ...) and those of libcerf
-(`VP`, `erfi`, `FresnelC`, ...);
+x2 and y2 ticks; the special functions of gnuplot linked to the Amos library (`Ai`, `Bi`, `BesselJ`, `BesselY`,
+`BesselI`, `BesselK`, `Hankel1`, `Hankel2`); `watch mouse`;
 in [enhanced text](/guide/gnuplot/text#enhanced-text), the fonts and the super and subscripts of the text devices; in `set format`,
 gnuplot's `geographic` formats; `set datafile` options other than `separator`, `missing`,
 `commentschars` and `columnheaders`; `lc variable` and `lc palette z` with boxplot, `set style boxplot labels x2`; the blank key rows of
