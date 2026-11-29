@@ -33,7 +33,8 @@ and the figure the same script draws from the same file:
   `with table markdown` does it for one item.
 - The header is the data's: with `set datafile columnheaders` a field that reads a column whole (`'cells'`,
   `strcol(1)`, `2`) takes its column's name; another field is named as written (`($3*1e3)`).
-- Numbers are right aligned, texts left aligned, as a reader compares them. A `|` in a cell is escaped.
+- Numbers are right aligned, texts left aligned, as a reader compares them (a column's alignment is its first row's).
+  Cells and names are text: BARUCH escapes a `|`, a `*` or a leading `#` where Markdown would read them otherwise.
 - A plot's table (any style but `table`) is the points foresight draws, a table per series after its title, the
   numbers in the axis formats: `set format y '%.2e'` above.
 

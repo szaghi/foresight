@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(312)                           !< Per-check outcome.
+logical                       :: test_passed(313)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8321,6 +8321,7 @@ endblock
 call check_math_labels
 call check_markdown_tables
 call check_markdown_hazards
+call check_markdown_cells
 call check_terminal_unknown
 call check_call_loop
 call check_libcerf
@@ -8849,6 +8850,82 @@ contains
                                             '/7 labels read back as written'
    test_passed(312) = tables == 8_I4P .and. good == 7_I4P .and. cells == 7_I4P
    endsubroutine check_markdown_hazards
+
+   subroutine check_markdown_cells
+   !< Check 313: `with table markdown` writes cells and header names as text (szaghi/foresight#8 D2): seven hazard
+   !< texts as the header names (`set datafile columnheaders`) and as the string cells of a row, read back by BARUCH
+   !< (GFM tables) as the same texts.
+   character(len=1),  parameter  :: nl = new_line('a') !< New line.
+   character(len=16), parameter  :: HEADS(7) = [character(16) :: '*fast*', '#1', '1.', '`x`', '<b>b</b>', '[a](b)', &
+                                                'a|b'] !< Header names (no blank: a header row is split at blanks).
+   character(len=16), parameter  :: CELLS(7) = [character(16) :: '*fast* run', '# 1', '1. coarse', '`x`', '<b>b</b>', &
+                                                '[a](b)', 'a|b'] !< Cells.
+   character(len=*),  parameter  :: dat = 'foresight_script_test_md7.dat' !< Data file.
+   character(len=*),  parameter  :: md = 'foresight_script_test_md7.md'   !< The table.
+   character(len=:), allocatable :: iomsg   !< Error message.
+   character(len=:), allocatable :: script  !< The script.
+   type(markdown_document)       :: doc     !< The table read back.
+   type(markdown_options)        :: options !< CommonMark and GFM tables.
+   integer(I4P)                  :: iostat  !< Error status.
+   integer(I4P)                  :: unit    !< File unit.
+   integer(I4P)                  :: k       !< Counter.
+   integer(I4P)                  :: t, c    !< The table, a cell.
+   integer(I4P)                  :: nheads  !< Header names read back as written.
+   integer(I4P)                  :: good    !< Cells read back as written.
+
+   script = ''
+   iomsg = ''
+   do k = 1_I4P, 7_I4P
+      script = script//trim(HEADS(k))//' '
+      iomsg = iomsg//'"'//trim(CELLS(k))//'" '
+   enddo
+   open(newunit=unit, file=dat, action='write', status='replace')
+   write(unit, '(A)') script, iomsg
+   close(unit)
+   script = "set datafile commentschars ''"//nl//"set datafile columnheaders"//nl//"set table '"//md//"'"//nl// &
+            "plot '"//dat//"' using (strcol(1)):(strcol(2)):(strcol(3)):(strcol(4)):(strcol(5)):(strcol(6)):"// &
+            "(strcol(7)) with table markdown"//nl//"unset table"//nl//"unset datafile columnheaders"//nl// &
+            "set datafile commentschars"
+   call interpreter%init(scratch)
+   call interpreter%run_text(script, iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 313: '//iomsg
+   test_passed(313) = iostat == 0_I4P
+   if (.not. test_passed(313)) return
+   call options%register(gfm_table_extension())
+   call doc%load_file(md, stat=iostat)
+   test_passed(313) = iostat == BARUCH_OK
+   if (.not. test_passed(313)) return
+   call options%parse(doc)
+   t = doc%first_child(doc%root())
+   nheads = 0_I4P
+   good = 0_I4P
+   if (t /= 0_I4P) then
+      if (doc%node_kind(t) == NODE_GFM_TABLE .and. doc%children_number(t) == 2_I4P) then
+         c = doc%first_child(doc%first_child(t))
+         do k = 1_I4P, 7_I4P
+            if (c == 0_I4P) exit
+            if (md_text(doc, c) == trim(HEADS(k))) then
+               nheads = nheads + 1_I4P
+            else
+               write(error_unit, '(A)') 'check 313: header "'//trim(HEADS(k))//'" read back as "'//md_text(doc, c)//'"'
+            endif
+            c = doc%next_sibling(c)
+         enddo
+         c = doc%first_child(doc%next_sibling(doc%first_child(t)))
+         do k = 1_I4P, 7_I4P
+            if (c == 0_I4P) exit
+            if (md_text(doc, c) == trim(CELLS(k))) then
+               good = good + 1_I4P
+            else
+               write(error_unit, '(A)') 'check 313: cell "'//trim(CELLS(k))//'" read back as "'//md_text(doc, c)//'"'
+            endif
+            c = doc%next_sibling(c)
+         enddo
+      endif
+   endif
+   write(output_unit, '(A,I0,A,I0,A)') 'check 313: ', nheads, '/7 header names, ', good, '/7 cells read back as written'
+   test_passed(313) = nheads == 7_I4P .and. good == 7_I4P
+   endsubroutine check_markdown_cells
 
    function md_text(doc, node) result(s)
    !< The text of a Markdown block or cell read by BARUCH: its text nodes and code spans in order, emphasis and links

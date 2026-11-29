@@ -11702,12 +11702,8 @@ contains
                ! a Markdown table, through BARUCH: the title a paragraph, the header the names but `type`, numbers
                ! right aligned; titles and cells are text, escaped by BARUCH where Markdown would read them otherwise
                if (len_trim(series%title) > 0) call md%paragraph(trim(series%title))
-               block
-                  character(len=:), allocatable :: head(:) !< The header's cells.
-
-                  call split_fields(names(1:len(names) - 5), ' ', head)
-                  call md%begin_table(head, head /= 'label')
-               endblock
+               call md%begin_table_fields(names(1:len(names) - 5), ' ', &
+                                          header_right(names(1:len(names) - 5)))
             else
                if (k > 1_I4P) text = text//new_line('a')//new_line('a')
                text = text//'# Curve '//int_str(int(k - 1_I4P, I8P))//' of '//int_str(int(n, I8P))//', '// &
@@ -11764,12 +11760,7 @@ contains
                   if (.not. self%table_markdown) row = row//'  '//flag
                endif
                if (self%table_markdown) then
-                  block
-                     character(len=:), allocatable :: cells(:) !< The row's cells.
-
-                     call split_fields(row, sp, cells)
-                     call md%row(cells)
-                  endblock
+                  call md%row_fields(row, sp)
                else
                   text = text//row//new_line('a')
                endif
@@ -11799,39 +11790,22 @@ contains
       close(unit)
    endif
    contains
-      pure subroutine split_fields(fields, separator, cells)
-      !< A row's fields, separated by `separator`, as an array of cells (trimmed by the Markdown builder).
-      character(len=*),              intent(in)  :: fields    !< Fields.
-      character(len=1),              intent(in)  :: separator !< Their separator.
-      character(len=:), allocatable, intent(out) :: cells(:)  !< Cells.
-      integer(I4P)                               :: n, w      !< Cells, the widest.
-      integer(I4P)                               :: from, c   !< First character of a field, a character.
-      integer(I4P)                               :: k         !< Cell counter.
 
-      ! two passes: the count and width, then the cells (no growing of a character array: nvfortran 26.9)
-      n = 0_I4P
-      w = 0_I4P
-      from = 1_I4P
-      do c = 1_I4P, len(fields, kind=I4P) + 1_I4P
-         if (c <= len(fields, kind=I4P)) then
-            if (fields(c:c) /= separator) cycle
-         endif
-         n = n + 1_I4P
-         w = max(w, c - from)
-         from = c + 1_I4P
+      pure function header_right(heads) result(right)
+      !< The alignment of each column of a plot's Markdown table, its names joined by blanks: numbers right aligned, a
+      !< label column not aligned.
+      character(len=*), intent(in) :: heads    !< Column names, joined by blanks.
+      logical, allocatable         :: right(:) !< Right-aligned columns.
+      integer(I4P)                 :: c, k     !< A character, a column.
+
+      allocate(right(count([(heads(c:c) == ' ', c = 1_I4P, len(heads, kind=I4P))]) + 1))
+      right = .true.
+      k = 1_I4P
+      do c = 1_I4P, len(heads, kind=I4P) - 4_I4P
+         if (heads(c:c) == ' ') k = k + 1_I4P
+         if (heads(c:c + 4_I4P) == 'label') right(k) = .false.
       enddo
-      allocate(character(len=w) :: cells(n))
-      k = 0_I4P
-      from = 1_I4P
-      do c = 1_I4P, len(fields, kind=I4P) + 1_I4P
-         if (c <= len(fields, kind=I4P)) then
-            if (fields(c:c) /= separator) cycle
-         endif
-         k = k + 1_I4P
-         cells(k) = fields(from:c - 1_I4P)
-         from = c + 1_I4P
-      enddo
-      endsubroutine split_fields
+      endfunction header_right
 
       pure function quoted(t) result(q)
       !< A label's text: quoted as gnuplot writes it, as it is in a Markdown table.

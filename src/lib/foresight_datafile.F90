@@ -28,6 +28,7 @@ use, intrinsic :: ieee_arithmetic, only : ieee_is_nan, ieee_positive_inf, ieee_q
 use, intrinsic :: iso_fortran_env, only : iostat_end, iostat_eor
 use foresight_expression, only : expression_object, text_object => name_object
 use foresight_format, only : real_from_decimal
+use foresight_markdown, only : markdown_builder
 use penf, only : I4P, R8P
 
 implicit none
@@ -682,7 +683,8 @@ contains
    !< separator after one. Blank lines and comments are not written, no row is left out for a bad cell.
    !< With `markdown` (foresight's `with table markdown`) the rows are a Markdown pipe table: its header the column
    !< names of the header row (`header`) for the plain column fields, else the field as written (`titles`), else the
-   !< column number; numbers right aligned (the first row's), `|` escaped, a blank line after the table.
+   !< column number; numbers right aligned (the first row's); written by BARUCH's tree writer (foresight_markdown), the
+   !< cells and names as text, escaped where Markdown would read them otherwise; a blank line after the table.
    class(datafile_object),  intent(in)           :: self      !< Data.
    type(expression_object), intent(in)           :: fields(:) !< `using` fields, none for the leading numeric cells.
    integer(I4P),            intent(in)           :: index     !< Dataset, 0-based; negative for all.
@@ -698,7 +700,8 @@ contains
    integer(I4P)                  :: rows                      !< Rows written.
    integer(I4P)                  :: col                       !< A field's data column.
    character(len=:), allocatable :: head                      !< Markdown header row.
-   character(len=:), allocatable :: rule                      !< Markdown delimiter row.
+   logical, allocatable          :: right(:)                  !< Markdown: right-aligned columns.
+   type(markdown_builder)        :: mdt                       !< Markdown: the table.
    character(len=:), allocatable :: title                     !< A column's title.
    type(expression_object)       :: resolved(size(fields))    !< Fields on the header of the current dataset.
    type(expression_object)       :: test                      !< Condition on that header.
@@ -778,7 +781,10 @@ contains
          endif
          line = ''
          head = ''
-         rule = ''
+         if (md .and. rows == 0_I4P) then
+            allocate(right(n))
+            right = .false.
+         endif
          do f = 1_I4P, n
             if (size(fields) == 0) then
                call plain%set_column(f)
@@ -797,7 +803,9 @@ contains
                call resolved(f)%table_cell(row, picked, cell, is_string, heads=heads, place=place)
             endif
             if (md) then
-               line = line//'| '//pipe_escaped(trim(adjustl(cell)))//' '
+               ! the fields joined by a unit separator (a cell may hold blanks), split by the builder
+               if (f > 1_I4P) line = line//achar(31)
+               line = line//trim(adjustl(cell))
                if (rows == 0_I4P) then
                   ! the header: the column's name, else the field as written, else the column number
                   if (size(fields) == 0) then
@@ -817,12 +825,9 @@ contains
                      if (f <= size(titles, kind=I4P)) title = trim(titles(f))
                   endif
                   if (len(title) == 0) title = int_text(f)
-                  head = head//'| '//pipe_escaped(title)//' '
-                  if (is_string) then
-                     rule = rule//'| --- '
-                  else
-                     rule = rule//'| --: '
-                  endif
+                  if (f > 1_I4P) head = head//achar(31)
+                  head = head//title
+                  right(f) = .not. is_string
                endif
                cycle
             endif
@@ -838,29 +843,17 @@ contains
          enddo
       endassociate
       if (md) then
-         if (rows == 0_I4P) text = text//head//'|'//new_line('a')//rule//'|'//new_line('a')
-         line = line//'|'
+         if (rows == 0_I4P) call mdt%begin_table_fields(head, achar(31), right)
+         call mdt%row_fields(line, achar(31))
+         rows = rows + 1_I4P
+         cycle
       endif
       rows = rows + 1_I4P
       text = text//line//new_line('a')
    enddo
-   if (md .and. rows > 0_I4P) text = text//new_line('a')
+   ! the table ends with a blank line (BARUCH's writer, then foresight_markdown's)
+   if (md .and. rows > 0_I4P) text = mdt%markdown()
    contains
-      pure function pipe_escaped(t) result(e)
-      !< `t` with its `|` escaped, a Markdown table cell.
-      character(len=*), intent(in)  :: t !< Text.
-      character(len=:), allocatable :: e !< Escaped text.
-      integer(I4P)                  :: c !< Character counter.
-
-      e = ''
-      do c = 1_I4P, len(t, kind=I4P)
-         if (t(c:c) == '|') then
-            e = e//achar(92)//'|'
-         else
-            e = e//t(c:c)
-         endif
-      enddo
-      endfunction pipe_escaped
 
       pure function column_of(field, heads) result(c)
       !< The data column a `using` field reads whole (`$N`, `strcol(N)`, `stringcolumn(N)`, `column(N)`, with N a number

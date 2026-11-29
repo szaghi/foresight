@@ -149,12 +149,12 @@ A foresight extension for reports: `set table ... markdown` (until the next `set
 item) writes the tables as Markdown pipe tables (GitHub's, which VitePress, pandoc and GitLab render). The header of a
 `with table` is the column names of the header row (`set datafile columnheaders`, `columnheader`, a named column) for
 the fields that read a column whole (`2`, `"error"`, `strcol(1)`, `$3`), the field as written for the others
-(`($3*1e3)`), the column number without `using`; numbers are right aligned, a `|` in a cell escaped, a blank line ends
-the table. A plot's table (`set table` with another style) is a table per series, its title a paragraph before it, the
+(`($3*1e3)`), the column number without `using`; numbers are right aligned (as the first row's cells are), a blank
+line ends the table. A plot's table (`set table` with another style) is a table per series, its title a paragraph before it, the
 columns of gnuplot's text table without `type`, numbers in the axis formats (`set format y '%.3f'`), the breaks of a
-curve left out; its titles and label texts are written as text by BARUCH, foresight's Markdown library, which escapes
-what Markdown would read otherwise (a title `*fast* run` reads back as those characters, `1. coarse` stays a
-paragraph, not a list). `splot` tables stay text: `markdown` refuses them. [F2. Tables](../../manual/paths/f-reports/02-tables)
+curve left out. Both write their cells, column names, titles and label texts as text through BARUCH, foresight's
+Markdown library, which escapes what Markdown would read otherwise: a title `*fast* run` reads back as those
+characters, `1. coarse` stays a paragraph, not a list, and a `|` in a cell does not split it. `splot` tables stay text: `markdown` refuses them. [F2. Tables](../../manual/paths/f-reports/02-tables)
 and [F3. The report](../../manual/paths/f-reports/03-the-report) use them in a report.
 
 ## Time data

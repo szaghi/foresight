@@ -33,6 +33,8 @@ type :: markdown_builder
       procedure, pass(self) :: paragraph   !< Add a paragraph of text.
       procedure, pass(self) :: begin_table !< Add a table: its header and the alignment of its columns.
       procedure, pass(self) :: row         !< Add a row to the table.
+      procedure, pass(self) :: begin_table_fields !< Add a table, its header as fields joined by a separator.
+      procedure, pass(self) :: row_fields  !< Add a row to the table, its cells as fields joined by a separator.
       procedure, pass(self) :: markdown    !< Return the Markdown of the blocks added.
 endtype markdown_builder
 
@@ -88,6 +90,29 @@ contains
    call add_row(self, cells, .false.)
    endsubroutine row
 
+   subroutine begin_table_fields(self, header, separator, right)
+   !< Add a table whose header's cells are `header`'s fields joined by `separator`.
+   class(markdown_builder), intent(inout) :: self      !< Builder.
+   character(*),            intent(in)    :: header    !< The header's cells, joined.
+   character(1),            intent(in)    :: separator !< Their separator.
+   logical,                 intent(in)    :: right(:)  !< Right-aligned columns.
+   character(:), allocatable              :: cells(:)  !< The cells.
+
+   call split_fields(header, separator, cells)
+   call self%begin_table(cells, right)
+   endsubroutine begin_table_fields
+
+   subroutine row_fields(self, fields, separator)
+   !< Add a row whose cells are `fields` joined by `separator`.
+   class(markdown_builder), intent(inout) :: self      !< Builder.
+   character(*),            intent(in)    :: fields    !< The cells, joined.
+   character(1),            intent(in)    :: separator !< Their separator.
+   character(:), allocatable              :: cells(:)  !< The cells.
+
+   call split_fields(fields, separator, cells)
+   call self%row(cells)
+   endsubroutine row_fields
+
    function markdown(self) result(md)
    !< Return the Markdown of the blocks added, ending with a blank line ('' if none).
    class(markdown_builder), intent(in) :: self   !< Builder.
@@ -130,6 +155,40 @@ contains
       if (k <= size(cells, kind=I4P)) call append_text(self, c, trim(adjustl(cells(k))))
    enddo
    endsubroutine add_row
+
+   pure subroutine split_fields(fields, separator, cells)
+   !< Fields joined by a separator, as an array of cells (trimmed when added).
+   character(*),              intent(in)  :: fields    !< Fields.
+   character(1),              intent(in)  :: separator !< Their separator.
+   character(:), allocatable, intent(out) :: cells(:)  !< Cells.
+   integer(I4P)                           :: n, w      !< Cells, the widest.
+   integer(I4P)                           :: from, c   !< First character of a field, a character.
+   integer(I4P)                           :: k         !< Cell counter.
+
+   ! two passes, the count and width then the cells: no character array grown (nvfortran 26.9, szaghi/foresight#3)
+   n = 0_I4P
+   w = 0_I4P
+   from = 1_I4P
+   do c = 1_I4P, len(fields, kind=I4P) + 1_I4P
+      if (c <= len(fields, kind=I4P)) then
+         if (fields(c:c) /= separator) cycle
+      endif
+      n = n + 1_I4P
+      w = max(w, c - from)
+      from = c + 1_I4P
+   enddo
+   allocate(character(len=w) :: cells(n))
+   k = 0_I4P
+   from = 1_I4P
+   do c = 1_I4P, len(fields, kind=I4P) + 1_I4P
+      if (c <= len(fields, kind=I4P)) then
+         if (fields(c:c) /= separator) cycle
+      endif
+      k = k + 1_I4P
+      cells(k) = fields(from:c - 1_I4P)
+      from = c + 1_I4P
+   enddo
+   endsubroutine split_fields
 
    subroutine append_text(self, parent, text)
    !< Append a text node to a block or cell, nothing for an empty text.
