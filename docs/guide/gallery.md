@@ -87,6 +87,7 @@ Functions of x, special and complex functions, parametric curves, fits, stats.
 <div class="fs-gallery">
   <Plot name="cb_special_functions" svg :width="720" :height="480" caption="special functions" />
   <Plot name="cb_voigt" svg :width="560" :height="320" caption="Voigt profiles (libcerf)" />
+  <Plot name="cb_lambertw_branches" svg :width="560" :height="400" caption="branches of Lambert's W (complex functions)" />
   <Plot name="cb_watchpoints" svg :width="560" :height="320" caption="threshold crossings (watchpoints)" />
   <Plot name="cb_complex" svg :width="560" :height="320" caption="complex numbers" />
   <Plot name="cb_complex_phase" svg :width="560" :height="460" caption="a complex function over the plane" />

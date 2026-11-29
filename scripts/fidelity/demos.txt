@@ -96,10 +96,12 @@ kdensity2d.dem
 key.dem
 keyentry.dem
 label_stacked_histograms.dem
+lambert.dem
 layout.dem
 lines_arrows.dem
 linked_autoscale.dem
 linkedaxes.dem
+lnGamma.dem
 logscale_clipping.dem
 macros.dem
 map_projection.dem
@@ -210,4 +212,5 @@ windrose.dem
 world.dem
 world2.dem
 zerror.dem
+zeta.dem
 zsort.dem

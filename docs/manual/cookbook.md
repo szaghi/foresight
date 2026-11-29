@@ -630,6 +630,16 @@ libcerf's functions, as gnuplot linked to it: `VP(x, σ, γ)` the Voigt profile,
 maximum; `cerf`, `cdawson` and `faddeeva` take complex arguments, `erfi`, `FresnelC` and `FresnelS` real ones. See
 [Special functions](/guide/gnuplot/scripting#special-functions).
 
+### Complex special functions
+
+<<< @/examples/snippets/cb_lambertw_branches.gp{gnuplot}
+
+<Plot name="cb_lambertw_branches" svg :width="560" :height="400" />
+
+gnuplot's complex functions (`GPVAL_COMPILE_OPTIONS` says `+COMPLEX_FUNCS`): `LambertW(z, k)` the k-th branch of
+Lambert's W, `lnGamma(z)`, `zeta(s)`, `igamma(a, z)` and `Sign(z)` of complex arguments; `title ... at end` writes each
+surface's title beside its last point. See [Special functions](/guide/gnuplot/scripting#special-functions).
+
 ### Complex numbers
 
 <<< @/examples/snippets/cb_complex.gp{gnuplot}

@@ -52,6 +52,7 @@ use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight_format, only : c_integer, c_real, c_string, decimal_of, format_check, format_decimal, format_value, &
                              gnuplot_real, int_str, real_from_decimal
 use foresight_cerf, only : cerf_cdawson, cerf_cerf, cerf_w
+use foresight_complexfun, only : cf_igamma, cf_lambertw, cf_lngamma, cf_sign, cf_zeta
 use foresight_mathlib, only : MATH_ARGS, MATH_FUNCTIONS, math_function, math_order
 use foresight_sys, only : command_output
 use foresight_palette, only : gnuplot_color
@@ -203,6 +204,8 @@ integer(I4P), parameter :: E_SEED       = 14_I4P !< rand(x): x not an integer se
 integer(I4P), parameter :: E_ORDER      = 15_I4P !< A real order of besjn, besyn, besin or expint (`order_message`).
 integer(I4P), parameter :: E_NOVAR      = 16_I4P !< A variable assigned by an expression read before it has a value.
 integer(I4P), parameter :: E_NOVOXEL    = 17_I4P !< voxel() without an active voxel grid.
+integer(I4P), parameter :: E_BRANCH     = 18_I4P !< LambertW(z, k) with a real k.
+integer(I4P), parameter :: E_INTEGER_Z  = 19_I4P !< LambertW or lnGamma of an integer (gnuplot's complex only).
 
 ! binary operator levels of the grammar, loosest first
 character(len=*), parameter :: LEVELS(10) = [character(len=11) :: '||', '&&', '|', '^', '&', '== != eq ne', &
@@ -5070,6 +5073,10 @@ contains
       text = 'undefined variable'
    case (E_NOVOXEL)
       text = 'no active voxel grid'
+   case (E_BRANCH)
+      text = 'k must be integer'
+   case (E_INTEGER_Z)
+      text = 'z must be real or complex'
    case default
       text = 'undefined value'
    endselect
@@ -5124,6 +5131,44 @@ contains
          if (ok) c = complex_value(real(w, R8P), aimag(w))
       endblock
       return
+   case ('LambertW', 'lnGamma', 'Sign', 'zeta', 'igamma')
+      ! complexfun.c's functions of a complex argument (zeta and igamma of real ones stay foresight_specfun's and
+      ! foresight_gammafun's ports); LambertW and lnGamma refuse an integer argument, as gnuplot
+      cfun: block
+         complex(R8P) :: z !< Argument.
+         complex(R8P) :: w !< Value.
+
+         z = cmplx(x(1), args(1)%im, R8P)
+         select case (trim(MATH_FUNCTIONS(f)))
+         case ('LambertW')
+            if (args(1)%is_int .or. .not. args(2)%is_int) then
+               ok = .false.
+               error = merge(E_INTEGER_Z, E_BRANCH, args(1)%is_int)
+               return
+            endif
+            w = cf_lambertw(z, int(args(2)%i, I4P))
+         case ('lnGamma')
+            if (args(1)%is_int) then
+               ok = .false.
+               error = E_INTEGER_Z
+               return
+            endif
+            w = cf_lngamma(z)
+         case ('Sign')
+            w = cf_sign(z)
+         case ('zeta')
+            if (args(1)%im == 0.0_R8P) exit cfun
+            w = cf_zeta(z)
+         case default
+            ! real arguments, x >= 0: foresight_gammafun's port (a real value); x < 0 complex, as gnuplot's
+            if (args(1)%im == 0.0_R8P .and. args(2)%im == 0.0_R8P .and. x(2) >= 0.0_R8P) exit cfun
+            call cf_igamma(z, cmplx(x(2), args(2)%im, R8P), w, ok)
+            if (.not. ok) return
+         endselect
+         ok = ieee_is_finite(real(w, R8P)) .and. ieee_is_finite(aimag(w))
+         if (ok) c = complex_value(real(w, R8P), aimag(w))
+         return
+      endblock cfun
    case ('asinh', 'acosh', 'atanh')
       if (args(1)%im /= 0.0_R8P .or. (trim(MATH_FUNCTIONS(f)) == 'acosh' .and. x(1) < 1.0_R8P)) then
          call inverse_trig(trim(MATH_FUNCTIONS(f)), x(1), args(1)%im, c, ok)

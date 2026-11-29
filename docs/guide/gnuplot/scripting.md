@@ -331,12 +331,22 @@ print gamma(4.5), lgamma(100), igamma(2, 1), ibeta(2, 3, 0.4), lambertw(1), Elli
 | `cerf(z)`, `cdawson(z)`, `faddeeva(z)` | libcerf's complex error function, Dawson's integral and Faddeeva's w(z) = exp(-z²) erfc(-iz), of a complex argument |
 | `erfi(x)`, `FresnelC(x)`, `FresnelS(x)` | the imaginary error function, the Fresnel integrals |
 | `VP(x, σ, γ)`, `VP_fwhm(σ, γ)` | the Voigt profile (a Gaussian of deviation σ convolved with a Lorentzian of half width γ) and its full width at half maximum |
+| `LambertW(z, k)` | the k-th branch of Lambert's W of a complex z (k an integer; z real or complex, not an integer) |
+| `lnGamma(z)` | ln Γ of a complex z, continuous but across the negative real axis (z not an integer) |
+| `zeta(s)`, `igamma(a, z)` | Riemann's ζ and the lower incomplete gamma function of complex arguments too |
+| `Sign(z)` | z/\|z\|, 0 at 0 |
 
 The orders `n` of `besjn`, `besyn`, `besin` and `expint` must be integers (`besjn(2.0, x)` is an error), as gnuplot.
 Outside its domain a function is undefined, a gap in a plot, as gnuplot's undefined value; so are the results gnuplot
 gives as infinities, foresight's values being finite real numbers (the complex values of `asin`, `acos`, `acosh` are
-gnuplot's, see [Expressions](/guide/gnuplot/data#expressions-in-using)). The complex special functions of gnuplot (`Ai`, `BesselJ`, ...) are not
-supported.
+gnuplot's, see [Expressions](/guide/gnuplot/data#expressions-in-using)).
+
+The complex functions are those of gnuplot built with its own complexfun.c (`GPVAL_COMPILE_OPTIONS` says
+`+COMPLEX_FUNCS`), its algorithms (BSD licensed) translated to Fortran: Halley's iteration for `LambertW`, the Lanczos
+approximation for `lnGamma`, Borwein's series for `zeta`, Shea's for `igamma`; built with gfortran their values are
+gnuplot's bit for bit (2032 values of both half-planes, `src/tests/complexfun_refs.txt`). `igamma(a, x)` of a negative x
+is complex, as gnuplot's. The functions of gnuplot linked to the Amos library (`Ai`, `Bi`, `BesselJ`, `BesselY`,
+`BesselI`, `BesselK`, `Hankel1`, `Hankel2`: `+AMOS`) are not supported.
 
 The libcerf functions are those of gnuplot built with libcerf (`GPVAL_COMPILE_OPTIONS` says `+LIBCERF`): libcerf 2.4's
 algorithms (Johnson's Faddeeva package, MIT licensed) translated to Fortran, their values libcerf's to the last digit

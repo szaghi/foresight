@@ -5188,6 +5188,8 @@ contains
            y0 + height - 4.0_R8P * font_size]
    call self%setup_axes(area, raw)
    call view3d_zextent(self%series, self%zaxis%log, self%xaxis, self%yaxis, zr, zfound)
+   ! `set zrange [..] noextend`: the autoscaled ends at the data
+   self%zaxis%tight = self%zaxis%noextend
    call self%zaxis%setup(zr(1), zr(2), zfound, area(4) - area(3))
    ! labels in palette colors without a palette series: the color axis autoscaled over the heights of the data (not
    ! the z range), as gnuplot's
@@ -5360,6 +5362,7 @@ contains
    enddo
    call backend%end_plot_area
    call self%draw_view3d_frame(backend, f, .true., font_size, raw)
+   call draw_titles_at3d(self, backend, f, raw, font_size)
    call annotate3d('front')
    ! the plot bounds (gnuplot's page_bounds, the key's) [px]
    bounds = [f%bounds(1) * 0.01_R8P, f%bounds(2) * 0.01_R8P, f%height - f%bounds(4) * 0.01_R8P, &
@@ -5554,6 +5557,8 @@ contains
             endif
          else
             call corner_heights(raw, f, self%xaxis, self%yaxis, heights, depths)
+            ! unset cornerpoles: no vertical from the base plane to the surface
+            if (.not. self%view3d%cornerpoles) depths = heights
             if (front) then
                call vertical(4_I4P, 7_I4P)
             else
@@ -6886,6 +6891,58 @@ contains
       endif
    endif
    endsubroutine key_sample_marks
+
+   subroutine draw_titles_at3d(self, backend, f, raw, font_size)
+   !< The titles placed `at beginning|end` of 3D surfaces (gnuplot's attach_title_to_plot): beside the first or the last
+   !< point in range of the series' first scan (gnuplot's first iso-curve), projected by the view `f`.
+   class(axes_object),    intent(in)    :: self      !< Panel.
+   class(backend_object), intent(inout) :: backend   !< Output device.
+   type(view3d_frame),    intent(in)    :: f         !< The view.
+   type(series_object),   intent(in)    :: raw(:)    !< Series before their projection.
+   real(R8P),             intent(in)    :: font_size !< Font size [px].
+   real(R8P)                            :: p(2)      !< Title anchor [px].
+   integer(I4P)                         :: s         !< Series counter.
+   integer(I4P)                         :: i         !< Point counter.
+   integer(I4P)                         :: i1, i2    !< First scan.
+   integer(I4P)                         :: step      !< Search direction.
+   logical                              :: found     !< A point in range.
+   character(len=5)                     :: anchor    !< Title anchor: start or end.
+
+   do s = 1_I4P, size(raw, kind=I4P)
+      if (raw(s)%title_at /= 1_I4P .and. raw(s)%title_at /= 2_I4P) cycle
+      if (len(raw(s)%title) == 0 .or. .not. allocated(raw(s)%z)) cycle
+      if (size(raw(s)%z) == 0) cycle
+      i1 = 1_I4P
+      i2 = size(raw(s)%z, kind=I4P)
+      if (allocated(raw(s)%scans)) then
+         if (size(raw(s)%scans, 2) > 0) then
+            i1 = raw(s)%scans(1, 1)
+            i2 = raw(s)%scans(2, 1)
+         endif
+      endif
+      step = merge(-1_I4P, 1_I4P, raw(s)%title_at == 2_I4P)
+      found = .false.
+      do i = merge(i2, i1, step < 0_I4P), merge(i1, i2, step < 0_I4P), step
+         found = ieee_is_finite(raw(s)%x(i)) .and. ieee_is_finite(raw(s)%y(i)) .and. ieee_is_finite(raw(s)%z(i))
+         if (found) found = in_range(self%xaxis, raw(s)%x(i)) .and. in_range(self%yaxis, raw(s)%y(i)) .and. &
+                            in_range(self%zaxis, raw(s)%z(i))
+         if (found) exit
+      enddo
+      if (.not. found) cycle
+      p = view3d_page(f, view3d_xyz(f, raw(s)%x(i), raw(s)%y(i), raw(s)%z(i)), truncate=.true.)
+      select case (raw(s)%title_justify)
+      case (1_I4P)
+         anchor = 'start'
+      case (2_I4P)
+         anchor = 'end'
+      case default
+         anchor = trim(merge('end  ', 'start', raw(s)%title_at == 1_I4P))
+      endselect
+      backend%literal = self%key_plain .or. raw(s)%title_plain
+      call backend%text(p(1), p(2) + 0.35_R8P * font_size, raw(s)%title, trim(anchor))
+      backend%literal = .false.
+   enddo
+   endsubroutine draw_titles_at3d
 
    subroutine draw_titles_at(self, backend, area, font_size)
    !< The titles placed by gnuplot's `title ... at`: `at beginning` right-justified before the first placeable point,

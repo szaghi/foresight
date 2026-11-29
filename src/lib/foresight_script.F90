@@ -519,7 +519,7 @@ contains
    call self%symbols%set_value('GPVAL_VERSION', 6.0_R8P, is_int=.false.)
    call self%symbols%set_string('GPVAL_PATCHLEVEL', '0')
    call self%symbols%set_string('GPVAL_COMPILE_OPTIONS', '+OBJECTS +STATS +POLARGRID +FUNCTIONBLOCKS '// &
-                                '+CHI_SHAPES +LIBCERF -COMPLEX_FUNCS +WATCHPOINTS +GD_PNG -EXTERNAL_FUNCTIONS')
+                                '+CHI_SHAPES +LIBCERF +COMPLEX_FUNCS +WATCHPOINTS +GD_PNG -EXTERNAL_FUNCTIONS')
    call self%symbols%set_string('GPVAL_ENCODING', self%encoding)
    call self%symbols%set_string('GPVAL_TERM', self%term_name)
    call self%symbols%set_string('GPVAL_TERMINALS', 'block cairolatex dumb html pdf pdfcairo svg unknown')
@@ -11383,18 +11383,22 @@ contains
    i = 1_I4P
    seconds = 0.0_R8P
    if (mouse) then
-      ! the events (keypress, button1, button2, button3, close, any, comma separated) wait for nothing here
+      ! the events (key$press, button1, button2, button3, close, any, comma separated) wait for nothing here; as
+      ! gnuplot with a mouse, MOUSE_KEY and MOUSE_BUTTON are -1 (no key, no button)
       i = 2_I4P
       do while (i <= size(tokens, kind=I4P))
          if (tokens(i)%kind == TOKEN_STRING) exit
          if (tokens(i)%kind == TOKEN_WORD) then
-            if (.not. is_word(tokens(i)%text, 'keypress button1 button2 button3 close any')) then
+            if (.not. (is_word(tokens(i)%text, 'button1 button2 button3 close any') .or. &
+                       keyword(tokens(i)%text, 'keypress', 3_I4P))) then
                call fail('pause mouse: unknown event "'//tokens(i)%text//'"', iostat, iomsg)
                return
             endif
          endif
          i = i + 1_I4P
       enddo
+      call self%symbols%set_value('MOUSE_KEY', -1.0_R8P, is_int=.true.)
+      call self%symbols%set_value('MOUSE_BUTTON', -1.0_R8P, is_int=.true.)
    else
       last = expression_end(tokens, 1_I4P)
       call self%symbols%constant(expression_source(tokens(1:last)), seconds, iostat, iomsg, &
@@ -14462,6 +14466,10 @@ contains
       endif
    elseif (keyword(option, 'mttics', 3_I4P)) then
       call minor_option(self%figure%panels(self%figure%current)%ttics)
+   elseif (option == 'cornerpoles') then
+      ! gnuplot 6.0's set cornerpoles (the default): the verticals from the base plane to the surface's corners
+      if (.not. no_more(tokens, 2_I4P, iostat, iomsg)) return
+      self%figure%panels(self%figure%current)%view3d%cornerpoles = .true.
    elseif (keyword(option, 'hidden3d', 3_I4P)) then
       ! gnuplot's set hidden3d: the surfaces opaque (a painter's algorithm here), the underside in the linetype offset
       ! after the surface's own; the other options read
@@ -16010,6 +16018,7 @@ contains
       character(len=6)  :: anchor !< Justification.
       character(len=24) :: color  !< Color.
       logical           :: boxed  !< `boxed`.
+      logical           :: more   !< A second offset coordinate.
 
       j = size(tokens, kind=I4P) + 1_I4P
       do i = 2_I4P, size(tokens, kind=I4P)
@@ -16048,25 +16057,22 @@ contains
                endif
             endif
             if (.not. next_real(tokens, i, offset(1), iostat, iomsg, self%symbols)) return
-            ! the second coordinate in the first's system unless given (gnuplot's get_position_type)
+            ! the second coordinate in the first's system unless given (gnuplot's get_position_type); without it 0
             systems(2) = systems(1)
-            if (i >= size(tokens, kind=I4P)) then
-               call fail('set title: offset X,Y expected', iostat, iomsg)
-               return
-            endif
-            if (tokens(i + 1_I4P)%kind /= TOKEN_COMMA) then
-               call fail('set title: offset X,Y expected', iostat, iomsg)
-               return
-            endif
-            i = i + 1_I4P
-            if (i < size(tokens, kind=I4P)) then
-               if (is_word(tokens(i + 1_I4P)%text, 'character char graph screen')) then
-                  i = i + 1_I4P
-                  systems(2) = tokens(i)%text
-                  if (tokens(i)%text == 'char') systems(2) = 'character'
+            offset(2) = 0.0_R8P
+            more = i < size(tokens, kind=I4P)
+            if (more) more = tokens(i + 1_I4P)%kind == TOKEN_COMMA
+            if (more) then
+               i = i + 1_I4P
+               if (i < size(tokens, kind=I4P)) then
+                  if (is_word(tokens(i + 1_I4P)%text, 'character char graph screen')) then
+                     i = i + 1_I4P
+                     systems(2) = tokens(i)%text
+                     if (tokens(i)%text == 'char') systems(2) = 'character'
+                  endif
                endif
+               if (.not. next_real(tokens, i, offset(2), iostat, iomsg, self%symbols)) return
             endif
-            if (.not. next_real(tokens, i, offset(2), iostat, iomsg, self%symbols)) return
          case ('font')
             if (.not. font_spec(self, tokens, i, self%figure%panels(self%figure%current)%title_font, iostat, iomsg)) then
                iomsg = 'set title: '//iomsg
@@ -17781,18 +17787,21 @@ contains
          elseif (tokens(i)%kind == TOKEN_WORD .and. is_line_option(tokens(i)%text)) then
             if (.not. line_props(tokens, i, 'border')) return
          else
-            ! the mask: a number or a constant expression (`set border bb`)
-            if (.not. to_number(tokens(i)%text, v)) then
+            ! the mask: a number or a constant expression (`set border bb`, `set border 31 + 768 + 96`)
+            if (.not. to_number(tokens(i)%text, v) .or. expression_end(tokens, i) > i) then
                block
                   character(len=:), allocatable :: message !< Not a constant.
                   integer(I4P)                  :: status  !< Constant status.
+                  integer(I4P)                  :: last    !< Last token of the expression.
 
-                  call self%symbols%constant(trim(tokens(i)%text), v, status, message)
+                  last = expression_end(tokens, i)
+                  call self%symbols%constant(expression_source(tokens(i:last)), v, status, message)
                   if (status /= 0_I4P) then
                      call fail('set border: unsupported option "'//tokens(i)%text//'" (MASK, polar, front, back, '// &
                                'behind, lt, lc, lw, dt)', iostat, iomsg)
                      return
                   endif
+                  i = last
                endblock
             endif
             if (v < -4096.0_R8P .or. v > 4095.0_R8P .or. v /= aint(v)) then
@@ -19529,6 +19538,11 @@ contains
       return
    elseif (keyword(option, 'hidden3d', 3_I4P)) then
       self%figure%panels(self%figure%current)%view3d%hidden3d = .false.
+      return
+   elseif (option == 'cornerpoles') then
+      ! gnuplot 6.0's unset cornerpoles: no vertical from the base plane to the surface's corners
+      if (.not. no_more(tokens, 2_I4P, iostat, iomsg)) return
+      self%figure%panels(self%figure%current)%view3d%cornerpoles = .false.
       return
    elseif (keyword(option, 'parametric', 3_I4P)) then
       ! gnuplot's unset parametric: the dummy variables back to x and y

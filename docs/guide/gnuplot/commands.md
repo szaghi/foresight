@@ -175,7 +175,7 @@ datablocks and the script arguments stay); `reset errors` and `reset bind` do no
 
 `pause SECONDS ["message"]` writes the message on the standard error and waits; `pause 0` only writes it; `pause -1`
 waits for a line of the standard input (its end does not wait), `pause mouse [EVENTS]` only writes the message, there
-being no mouse, as gnuplot on a terminal without one; `bind`, the hot keys of the interactive terminals, is read and
+being no mouse, and sets `MOUSE_KEY` and `MOUSE_BUTTON` to -1, as gnuplot when no key nor button came; `bind`, the hot keys of the interactive terminals, is read and
 does nothing. In a loop with a plot, `while (1) { plot ...; pause 5 }`
 rewrites the output every 5 seconds: the plot of a running job, seen live in the HTML page with `set terminal html
 refresh 5` (each output is written whole, atomically). `reread`, the old idiom, is an error: gnuplot 6.0 rejects it as

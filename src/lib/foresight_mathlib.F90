@@ -27,22 +27,24 @@ public :: math_order
 public :: set_palette_function
 
 !< gnuplot's names (case matters: EllipticK), their arguments, and which take an integer order first
-character(len=*), parameter :: MATH_FUNCTIONS(56) = [character(len=12) :: &
+character(len=*), parameter :: MATH_FUNCTIONS(59) = [character(len=12) :: &
    'round', 'cbrt', 'asinh', 'acosh', 'atanh', &
    'erf', 'erfc', 'gamma', 'lgamma', 'norm', 'invnorm', 'inverf', 'igamma', 'uigamma', 'invigamma', 'ibeta', 'invibeta', &
    'besj0', 'besj1', 'besy0', 'besy1', 'besjn', 'besyn', 'besi0', 'besi1', 'besin', &
    'lambertw', 'airy', 'expint', 'EllipticK', 'EllipticE', 'EllipticPi', 'voigt', 'zeta', 'SynchrotronF', &
    'tm_sec', 'tm_min', 'tm_hour', 'tm_mday', 'tm_mon', 'tm_year', 'tm_wday', 'tm_yday', 'tm_week', &
    'weekdate_iso', 'weekdate_cdc', 'hsv2rgb', 'palette', &
-   'cerf', 'cdawson', 'faddeeva', 'erfi', 'VP', 'VP_fwhm', 'FresnelC', 'FresnelS'] !< Names (weekdate_*: the day, the
-                                                                                     !< third argument, 1 when omitted;
-                                                                                     !< cerf, cdawson, faddeeva complex).
-integer(I4P), parameter :: MATH_ARGS(56) = [1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, &
+   'cerf', 'cdawson', 'faddeeva', 'erfi', 'VP', 'VP_fwhm', 'FresnelC', 'FresnelS', &
+   'LambertW', 'lnGamma', 'Sign'] !< Names (weekdate_*: the day, the third argument, 1 when omitted; cerf, cdawson,
+                                  !< faddeeva, LambertW, lnGamma, Sign complex, zeta and igamma complex for a complex
+                                  !< argument: foresight_expression).
+integer(I4P), parameter :: MATH_ARGS(59) = [1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, &
    1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 2_I4P, 2_I4P, 2_I4P, 3_I4P, 3_I4P, &
    1_I4P, 1_I4P, 1_I4P, 1_I4P, 2_I4P, 2_I4P, 1_I4P, 1_I4P, 2_I4P, &
    1_I4P, 1_I4P, 2_I4P, 1_I4P, 1_I4P, 2_I4P, 2_I4P, 1_I4P, 1_I4P, &
    1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 2_I4P, 3_I4P, 3_I4P, 3_I4P, 1_I4P, &
-   1_I4P, 1_I4P, 1_I4P, 1_I4P, 3_I4P, 2_I4P, 1_I4P, 1_I4P] !< Arguments.
+   1_I4P, 1_I4P, 1_I4P, 1_I4P, 3_I4P, 2_I4P, 1_I4P, 1_I4P, &
+   2_I4P, 1_I4P, 1_I4P] !< Arguments.
 
 type(palette_object), save :: palette_now        !< The palette of gnuplot's `palette(z)` (the current panel's).
 real(R8P),            save :: palette_cb(2) = [0.0_R8P, 1.0_R8P] !< Its color axis range (cb2gray).

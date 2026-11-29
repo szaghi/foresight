@@ -41,6 +41,8 @@ type :: view3d_object
                                            !< vertical`).
    logical      :: grid_z = .false. !< Grid lines at the z ticks on the back walls (`set grid ztics`).
    logical      :: grid_mz = .false. !< Grid lines at the minor z ticks (`set grid mztics`).
+   logical      :: cornerpoles = .true. !< The verticals from the base plane to the surface's corners (`set
+                                        !< cornerpoles`, gnuplot's default) where the border has none.
    logical      :: hidden3d = .false. !< Hidden lines removed (`set hidden3d`): the surfaces drawn opaque, back to
                                       !< front (a painter's algorithm, not gnuplot's hidden3d.c).
    integer(I4P) :: hidden_offset = 1_I4P !< Linetype of the underside of a surface after its own (`set hidden3d

@@ -42,7 +42,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(309)                           !< Per-check outcome.
+logical                       :: test_passed(310)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8320,6 +8320,7 @@ call check_libcerf
 call check_test_pages
 call check_watchpoints
 call check_binary_records
+call check_complex_functions
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9002,6 +9003,54 @@ contains
    open(newunit=unit, file=mat)
    close(unit, status='delete')
    endsubroutine check_binary_records
+
+   subroutine check_complex_functions
+   !< Check 310: gnuplot 6.0's complex functions (complexfun.c) printed as gnuplot prints them (probed; zeta to 10 digits:
+   !< nvfortran's complex power differs in the last ones), their errors on
+   !< an integer z or a real k; `pause mouse key` (MOUSE_KEY, MOUSE_BUTTON -1), `set border` of an expression, `set
+   !< title offset X` (Y 0) and `set/unset cornerpoles`.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: txt = 'foresight_script_test_cf.txt' !< Prints.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set print '"//txt//"'"//nl// &
+                             "print LambertW(1.0, 0), LambertW({-1,2}, -1)"//nl// &
+                             "print lnGamma({0.5,1.5}), lnGamma(-2.5)"//nl// &
+                             'print sprintf("%.10g %.10g %.10g %.10g", real(zeta({0.5,10})), imag(zeta({0.5,10})), '// &
+                             'real(zeta({-3.5,1})), imag(zeta({-3.5,1})))'//nl// &
+                             "print Sign({3,4}), Sign(-7), Sign(0)"//nl// &
+                             "print igamma({1.5,0.5}, {2.0,1.0}), igamma(2.0, -1.5)"//nl// &
+                             'print strstrt(GPVAL_COMPILE_OPTIONS, "+COMPLEX_FUNCS") > 0'//nl// &
+                             'pause mouse key "x"'//nl//"print MOUSE_KEY, MOUSE_BUTTON"//nl// &
+                             "set border 31 + 768 + 96"//nl//"set title 'T' offset character 15"//nl// &
+                             "unset cornerpoles"//nl//"unset print", iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
+   test_passed(310) = iostat == 0_I4P
+   if (test_passed(310)) test_passed(310) = file_is(txt, [character(len=96) :: &
+      '0.567143290409784 {-0.159226146631349, -2.61718114561777}', &
+      '{-1.43729630511844, -0.8631510011311} {-0.0562437164976743, 3.14159265358979}', &
+      '1.54489522 -0.1153364653 0.004550671484 0.01234445693', &
+      '{0.6, 0.8} -1.0 0.0', &
+      '{0.755962147785756, 0.0720084670127422} {3.24084453516903, 7.93777977305789e-16}', &
+      '1', '-1 -1'])
+   if (.not. test_passed(310)) write(error_unit, '(A)') 'check 310: '//read_text(txt)
+   test_passed(310) = test_passed(310) .and. interpreter%figure%panels(1)%border == 895_I4P .and. &
+                      .not. interpreter%figure%panels(1)%view3d%cornerpoles
+   call interpreter%run_text("set cornerpoles", iostat, iomsg)
+   test_passed(310) = test_passed(310) .and. iostat == 0_I4P .and. interpreter%figure%panels(1)%view3d%cornerpoles
+   ! gnuplot's errors: an integer z, a real branch k
+   call interpreter%run_text("print LambertW(1, 0)", iostat, iomsg)
+   test_passed(310) = test_passed(310) .and. iostat /= 0_I4P .and. index(iomsg, 'z must be real or complex') > 0
+   call interpreter%run_text("print LambertW(1.0, 0.5)", iostat, iomsg)
+   test_passed(310) = test_passed(310) .and. iostat /= 0_I4P .and. index(iomsg, 'k must be integer') > 0
+   call interpreter%run_text("print lnGamma(3)", iostat, iomsg)
+   test_passed(310) = test_passed(310) .and. iostat /= 0_I4P .and. index(iomsg, 'z must be real or complex') > 0
+   open(newunit=unit, file=txt)
+   close(unit, status='delete')
+   endsubroutine check_complex_functions
 
    function table_rows(file) result(rows)
    !< The data rows of a table file, `|` after each (comments and blank lines dropped, trailing blanks too).
