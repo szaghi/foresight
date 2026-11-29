@@ -42,7 +42,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(310)                           !< Per-check outcome.
+logical                       :: test_passed(311)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8321,6 +8321,7 @@ call check_test_pages
 call check_watchpoints
 call check_binary_records
 call check_complex_functions
+call check_infinite_pixels
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9051,6 +9052,36 @@ contains
    open(newunit=unit, file=txt)
    close(unit, status='delete')
    endsubroutine check_complex_functions
+
+   subroutine check_infinite_pixels
+   !< Check 311: an image's infinite values (`Inf`, `-Inf` in the file) at the palette's ends, NaN transparent, as
+   !< gnuplot; `with image interpolate` writes the PDF image `/Interpolate true` (the samples are raw RGB in the PDF).
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: pdf = 'foresight_script_test_inf.pdf' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The PDF.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set terminal pdf"//nl//"set output '"//pdf//"'"//nl// &
+                             '$m << EOD'//nl//'Inf -Inf NaN 0'//nl//'EOD'//nl// &
+                             'set palette defined (0 "red", 1 "blue")'//nl//'set cbrange [0:1]'//nl// &
+                             'unset colorbox'//nl//'plot $m matrix with image interpolate notitle'//nl// &
+                             'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') iomsg
+   test_passed(311) = iostat == 0_I4P
+   if (test_passed(311)) then
+      page = read_text(pdf)
+      ! +Inf blue, -Inf red, NaN black under a soft mask, 0 red
+      test_passed(311) = index(page, achar(0)//achar(0)//achar(255)//achar(255)//achar(0)//achar(0)// &
+                                     achar(0)//achar(0)//achar(0)//achar(255)//achar(0)//achar(0)) > 0 .and. &
+                         index(page, '/Interpolate true') > 0 .and. index(page, '/SMask') > 0
+      if (.not. test_passed(311)) write(error_unit, '(A)') 'check 311: the image samples or flags differ'
+   endif
+   open(newunit=unit, file=pdf)
+   close(unit, status='delete')
+   endsubroutine check_infinite_pixels
 
    function table_rows(file) result(rows)
    !< The data rows of a table file, `|` after each (comments and blank lines dropped, trailing blanks too).

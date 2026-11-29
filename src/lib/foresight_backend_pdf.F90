@@ -1371,7 +1371,8 @@ contains
    self%nimages = self%nimages + 1_I4P
    self%images(self%nimages) = self%add_object('<< /Type /XObject /Subtype /Image /Width '// &
                                                int_str(int(columns, I8P))//' /Height '//int_str(int(rows, I8P))// &
-                                               ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate false'// &
+                                               ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate '// &
+                                               trim(merge('true ', 'false', self%smooth_images))// &
                                                mask//' /Length '//int_str(int(size(samples), I8P))//' >>', samples)
    name = 'Im'//int_str(int(self%nimages, I8P))
    endfunction add_image

@@ -4,7 +4,7 @@ program foresight_golden_test
 !<
 !< Run from the repository root. `FORESIGHT_UPDATE_GOLDEN=1` rewrites the references instead: inspect the rendering
 !< before committing them.
-use, intrinsic :: ieee_arithmetic, only : ieee_quiet_nan, ieee_value
+use, intrinsic :: ieee_arithmetic, only : ieee_negative_inf, ieee_positive_inf, ieee_quiet_nan, ieee_value
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use foresight, only : figure_object, I4P, R8P
 
@@ -12,7 +12,7 @@ implicit none
 character(len=*), parameter :: GOLDEN_DIR = 'src/tests/goldens/' !< Reference files directory.
 character(len=8)            :: update_flag                      !< FORESIGHT_UPDATE_GOLDEN value.
 logical                     :: update                           !< Rewrite the references.
-logical                     :: test_passed(177)                  !< Per-figure outcome.
+logical                     :: test_passed(179)                  !< Per-figure outcome.
 
 call get_environment_variable('FORESIGHT_UPDATE_GOLDEN', update_flag)
 update = trim(update_flag) == '1'
@@ -235,6 +235,9 @@ contains
    test_passed(175) = check('math.html', figure_math())
    test_passed(176) = check('math_refs.svg', figure_math_refs())
    test_passed(177) = check('math_refs.pdf', figure_math_refs())
+   ! an image interpolated by the device (`with image interpolate`), infinite cells at the palette's ends
+   test_passed(178) = check('image_smooth.svg', figure_image('', smooth=.true.))
+   test_passed(179) = check('image_smooth.pdf', figure_image('', smooth=.true.))
    endsubroutine later_checks
 
    function figure_math() result(fig)
@@ -962,13 +965,15 @@ contains
    call fig%set_text(charset='quadrants', colors='ansirgb')
    endfunction figure_theme_block
 
-   function figure_image(palette, theme, cbmax, gradient) result(fig)
+   function figure_image(palette, theme, cbmax, gradient, smooth) result(fig)
    !< A heatmap of a 21 x 15 grid with an undefined (transparent) pixel, in the `palette`: x and y fit the pixel edges,
-   !< the color box at the right with its label; `cbmax` sets the symmetric color range [-cbmax:cbmax].
+   !< the color box at the right with its label; `cbmax` sets the symmetric color range [-cbmax:cbmax]; `smooth`
+   !< interpolates it, two pixels +Inf and -Inf (the palette's ends).
    character(len=*), intent(in)           :: palette !< Palette words.
    character(len=*), intent(in), optional :: theme   !< Theme name.
    real(R8P),        intent(in), optional :: cbmax   !< Half width of a symmetric color range.
    logical,          intent(in), optional :: gradient !< First the gradient blue, white, red at 0, 1, 2.
+   logical,          intent(in), optional :: smooth  !< Interpolated, with infinite pixels.
    type(figure_object)                    :: fig     !< Figure.
    real(R8P), allocatable                 :: x(:)    !< Pixel centre abscissae.
    real(R8P), allocatable                 :: y(:)    !< Pixel centre ordinates.
@@ -992,6 +997,12 @@ contains
    call fig%set_palette(palette)
    if (present(cbmax)) call fig%set_cbrange(-cbmax, cbmax)
    call fig%set_cblabel('phi')
+   if (present(smooth)) then
+      z(2, 1) = ieee_value(1.0_R8P, ieee_positive_inf)
+      z(3, 1) = ieee_value(1.0_R8P, ieee_negative_inf)
+      call fig%image(z, x, y, title='field', smooth=smooth)
+      return
+   endif
    call fig%image(z, x, y, title='field')
    endfunction figure_image
 

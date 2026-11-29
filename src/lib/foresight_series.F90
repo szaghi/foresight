@@ -177,6 +177,8 @@ type :: series_object
    logical                       :: no_contours = .false. !< No contour lines (gnuplot's item option `nocontours`).
    logical                       :: no_surface = .false.  !< Its surface not drawn (gnuplot's item option `nosurface`).
    logical                       :: masked = .false.      !< Masked by the `with mask` polygons (item option `mask`).
+   logical                       :: smooth_image = .false. !< An image interpolated between its pixel centres (`with
+                                                          !< image interpolate`), crisp cells else.
    character(len=:), allocatable :: back_color !< Color of the underside of a surface with `set hidden3d`, unallocated
                                                !< for its own.
    logical                       :: zvalues_rgb = .false. !< `zvalues` are packed colors 0xAARRGGBB (gnuplot's pm3d

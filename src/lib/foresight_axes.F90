@@ -49,7 +49,7 @@ module foresight_axes
 !< digits. They take no part in autoscale, the key or the plot area: they form a block of readouts, in a column or a
 !< row, placed inside the plot area as the key is (top left by default) over a window hiding the curves below. A panel
 !< of readouts alone has no axes: its block grows to fill the panel, unless a digit size is set.
-use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_quiet_nan, ieee_value
+use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_is_nan, ieee_quiet_nan, ieee_value
 use foresight_annotations, only : arrow_object, draw_note_arrows => draw_arrows, draw_notes => draw_labels, draw_shapes, &
                                   has_shapes, label_object, pixmap_object, place_object, shape_object, &
                                   draw_pixmaps
@@ -8564,21 +8564,26 @@ contains
                enddo
             endblock
          else
+            backend%smooth_images = series%smooth_image
             call backend%data_image(minval(u), minval(w), maxval(u), maxval(w), rgba)
+            backend%smooth_images = .false.
          endif
       endassociate
       endsubroutine draw_image
 
       function pixel(value) result(c)
-      !< RGBA of `value` in the palette over the color axis; transparent if undefined.
+      !< RGBA of `value` in the palette over the color axis: an infinity at the palette's end, NaN transparent.
       real(R8P), intent(in) :: value !< Value.
       integer(I4P)          :: c(4)  !< Pixel.
       type(palette_object)  :: p     !< Effective palette.
 
       c = 0_I4P
-      if (.not. ieee_is_finite(value)) return
+      if (ieee_is_nan(value)) return
       p = effective_palette(self%palette, backend%theme%name)
-      if (self%cbaxis%log .and. value <= 0.0_R8P) then
+      if (.not. ieee_is_finite(value)) then
+         ! an infinity: the end of the palette at its side, as gnuplot's cb2gray clamps it to the color range
+         c(1:3) = p%rgb(merge(1.0_R8P, 0.0_R8P, (value > 0.0_R8P) .eqv. (self%cbaxis%lo < self%cbaxis%hi)))
+      elseif (self%cbaxis%log .and. value <= 0.0_R8P) then
          ! no logarithm: the low end of the color axis, as gnuplot
          c(1:3) = p%rgb(merge(0.0_R8P, 1.0_R8P, self%cbaxis%lo < self%cbaxis%hi))
       else
@@ -10663,9 +10668,12 @@ contains
       real(R8P), intent(in) :: value !< Value.
       character(len=7)      :: hex   !< Color.
 
-      if (.not. ieee_is_finite(value)) then
+      if (ieee_is_nan(value)) then
          ! an undefined value: the point is not drawn, as gnuplot (it still counts for the autoscale)
          hex = 'none'
+      elseif (.not. ieee_is_finite(value)) then
+         ! an infinity: the end of the palette at its side (gnuplot's cb2gray clamps it to the color range)
+         hex = hex_color(p%rgb(merge(1.0_R8P, 0.0_R8P, (value > 0.0_R8P) .eqv. (cbaxis%lo < cbaxis%hi))))
       elseif (cbaxis%log .and. value <= 0.0_R8P) then
          hex = hex_color(p%rgb(merge(0.0_R8P, 1.0_R8P, cbaxis%lo < cbaxis%hi)))
       else

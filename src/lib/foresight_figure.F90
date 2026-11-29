@@ -305,15 +305,17 @@ contains
    call self%panels(self%current)%add_series(xs, ys, title=title, z=red, channels=c)
    endsubroutine rgbimage
 
-   subroutine image(self, z, x, y, title)
+   subroutine image(self, z, x, y, title, smooth)
    !< Image of the values `z(column, row)` (a heatmap), as gnuplot `plot ... with image`: pixel centres `x(column)` and
    !< `y(row)`, evenly spaced and increasing (0, 1, ... if absent, as gnuplot `matrix`), colored by `set_palette` over
-   !< `set_cbrange`; NaN values are transparent. The x and y axes fit the pixel edges.
+   !< `set_cbrange`; NaN values are transparent, infinities at the palette's ends. The x and y axes fit the pixel edges.
+   !< The cells are crisp; `smooth` has the device interpolate them (a viewer's or PDF reader's smoothing).
    class(figure_object), intent(inout)        :: self   !< Figure.
    real(R8P),            intent(in)           :: z(:,:) !< Values (column, row), rows upward.
    real(R8P),            intent(in), optional :: x(:)   !< Pixel centre abscissae.
    real(R8P),            intent(in), optional :: y(:)   !< Pixel centre ordinates.
    character(len=*),     intent(in), optional :: title  !< Key title.
+   logical,              intent(in), optional :: smooth !< Interpolated, not crisp.
    real(R8P), allocatable                     :: xs(:)  !< Abscissae.
    real(R8P), allocatable                     :: ys(:)  !< Ordinates.
    integer(I4P)                               :: k      !< Counter.
@@ -330,6 +332,11 @@ contains
    endif
    call self%ensure_panels
    call self%panels(self%current)%add_series(xs, ys, title=title, z=z)
+   if (present(smooth)) then
+      associate(panel => self%panels(self%current))
+         panel%series(size(panel%series))%smooth_image = smooth
+      endassociate
+   endif
    endsubroutine image
 
    subroutine init(self, width, height, font_size)

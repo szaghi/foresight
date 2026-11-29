@@ -34,6 +34,9 @@ character(len=*), parameter :: IMAGE_ATTRIBUTES = ' xmlns:xlink="http://www.w3.o
                                                  ' preserveAspectRatio="none" image-rendering="optimizeSpeed"'// &
                                                  ' style="image-rendering:pixelated"' !< Sharp pixels, any scale;
                                                  !< the xlink namespace declared here, the root kept unchanged.
+character(len=*), parameter :: SMOOTH_ATTRIBUTES = ' xmlns:xlink="http://www.w3.org/1999/xlink"'// &
+                                                  ' preserveAspectRatio="none" image-rendering="optimizeQuality"' !< An
+                                                  !< image the viewer interpolates (`with image interpolate`).
 ! readout geometry, in digit heights
 real(R8P),        parameter :: DIGIT_WIDTH    = 0.52_R8P   !< Digit width, between the vertical segment axes.
 real(R8P),        parameter :: DIGIT_PITCH    = 0.86_R8P   !< Distance between the cells.
@@ -825,7 +828,8 @@ contains
 
    subroutine data_image(self, x0, y0, x1, y1, rgba)
    !< Raster image over the box of bottom-left (`x0`, `y0`) and top-right (`x1`, `y1`) corners [unit square], an
-   !< embedded PNG in the plot area: zoomed with the data, its pixels kept sharp (`pixelated`).
+   !< embedded PNG in the plot area: zoomed with the data, its pixels kept sharp (`pixelated`), or interpolated by the
+   !< viewer (`smooth_images`).
    class(backend_svg), intent(inout) :: self        !< Device.
    real(R8P),          intent(in)    :: x0          !< Left [unit].
    real(R8P),          intent(in)    :: y0          !< Bottom [unit].
@@ -833,9 +837,15 @@ contains
    real(R8P),          intent(in)    :: y1          !< Top [unit].
    integer(I4P),       intent(in)    :: rgba(:,:,:) !< Pixels.
 
-   call self%put('<image x="'//fixed(x0, UNIT_DECIMALS)//'" y="'//fixed(1.0_R8P - y1, UNIT_DECIMALS)//'" width="'// &
-                 fixed(x1 - x0, UNIT_DECIMALS)//'" height="'//fixed(y1 - y0, UNIT_DECIMALS)//'"'//IMAGE_ATTRIBUTES// &
-                 ' xlink:href="data:image/png;base64,'//png_base64(rgba)//'"/>')
+   if (self%smooth_images) then
+      call self%put('<image x="'//fixed(x0, UNIT_DECIMALS)//'" y="'//fixed(1.0_R8P - y1, UNIT_DECIMALS)//'" width="'// &
+                    fixed(x1 - x0, UNIT_DECIMALS)//'" height="'//fixed(y1 - y0, UNIT_DECIMALS)//'"'// &
+                    SMOOTH_ATTRIBUTES//' xlink:href="data:image/png;base64,'//png_base64(rgba)//'"/>')
+   else
+      call self%put('<image x="'//fixed(x0, UNIT_DECIMALS)//'" y="'//fixed(1.0_R8P - y1, UNIT_DECIMALS)//'" width="'// &
+                    fixed(x1 - x0, UNIT_DECIMALS)//'" height="'//fixed(y1 - y0, UNIT_DECIMALS)//'"'// &
+                    IMAGE_ATTRIBUTES//' xlink:href="data:image/png;base64,'//png_base64(rgba)//'"/>')
+   endif
    endsubroutine data_image
 
    pure function text_width(self, string, sup, font_size) result(width)

@@ -3,7 +3,7 @@
 program foresight_datafile_test
 !< foresight_datafile test: gnuplot data file layout (comments, missing cells, blocks, datasets), column extraction and
 !< separated cells (CSV), the expected values probed on gnuplot 6.0.
-use, intrinsic :: ieee_arithmetic, only : ieee_is_nan, ieee_quiet_nan, ieee_value
+use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_is_nan, ieee_positive_inf, ieee_quiet_nan, ieee_value
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight_datafile, only : datafile_object
 use penf, only : I4P, R8P
@@ -122,7 +122,8 @@ test_passed(14) = iostat == 0_I4P .and. data%nvalues == 3_I4P .and. ieee_is_nan(
 
 ! a cell is its longest leading number, as C strtod (gnuplot 6.0): hexadecimal included, out of range a gap, and
 ! `1e999` raising no IEEE overflow in the debug build
-expected = [3.0_R8P, 1.0_R8P, 1.0e5_R8P, nan(), nan(), 0.5_R8P, 1.2_R8P, 16.0_R8P, 1.0_R8P, nan(), nan(), nan(), &
+expected = [3.0_R8P, 1.0_R8P, 1.0e5_R8P, nan(), nan(), 0.5_R8P, 1.2_R8P, 16.0_R8P, 1.0_R8P, inf(1.0_R8P), nan(), &
+            inf(-1.0_R8P), &
             1.5_R8P, nan(), 0.2_R8P, 100.0_R8P, -0.5_R8P, nan(), 100.0_R8P, nan(), 3.0_R8P, -16.0_R8P, 0.0_R8P, &
             0.0_R8P, 0.0_R8P]
 open(newunit=unit, file=file, action='write', status='replace')
@@ -147,9 +148,9 @@ if (test_passed(15)) then
       endif
    enddo
 endif
-! plotted: the cells with no number (-, +., .e1, e3) skipped, inf, nan, -inf and 1e999 gaps (undefined), as gnuplot
+! plotted: the cells with no number (-, +., .e1, e3) skipped, inf, nan, -inf and 1e999 gaps (not finite), as gnuplot
 call data%columns(1_I4P, 2_I4P, -1_I4P, 1_I4P, x, y)
-test_passed(16) = size(y) == size(cells) - 4 .and. count(ieee_is_nan(y)) == 4
+test_passed(16) = size(y) == size(cells) - 4 .and. count(.not. ieee_is_finite(y)) == 4
 open(newunit=unit, file=file)
 close(unit, status='delete')
 
@@ -158,6 +159,14 @@ write(output_unit, '(A,L1)') 'Are all tests passed? ', all(test_passed)
 if (.not. all(test_passed)) error stop 1
 
 contains
+   function inf(sgn) result(v)
+   !< An infinity of the sign of `sgn` (strtod's `inf`, `-inf`).
+   real(R8P), intent(in) :: sgn !< Sign.
+   real(R8P)             :: v   !< Infinity.
+
+   v = sign(ieee_value(1.0_R8P, ieee_positive_inf), sgn)
+   endfunction inf
+
    function nan() result(v)
    !< Quiet NaN: a gap.
    real(R8P) :: v !< NaN.

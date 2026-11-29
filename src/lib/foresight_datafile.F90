@@ -24,7 +24,7 @@ module foresight_datafile
 !<
 !< Values are stored flattened, rows by offsets, with capacities doubled on growth: a large monitoring log costs one
 !< real per value plus three integers per row.
-use, intrinsic :: ieee_arithmetic, only : ieee_is_nan, ieee_quiet_nan, ieee_value
+use, intrinsic :: ieee_arithmetic, only : ieee_is_nan, ieee_positive_inf, ieee_quiet_nan, ieee_value
 use, intrinsic :: iso_fortran_env, only : iostat_end, iostat_eor
 use foresight_expression, only : expression_object, text_object => name_object
 use foresight_format, only : real_from_decimal
@@ -1150,7 +1150,8 @@ contains
 
    function to_real(token) result(v)
    !< Value of the longest number at the start of `token`, as C `strtod`: `[+-]` then decimal `D[.D][e[+-]D]` or `.D...`,
-   !< or hexadecimal `0xH[.H][p[+-]D]`; NaN if there is none (empty, `?`, `NaN`, `inf`) or it is out of range.
+   !< or hexadecimal `0xH[.H][p[+-]D]`, or `inf` (signed infinities); NaN if there is none (empty, `?`, `NaN`) or it is
+   !< out of range.
    character(len=*), intent(in) :: token !< Cell text.
    real(R8P)                    :: v     !< Value.
    integer(I4P)                 :: n     !< Token length.
@@ -1164,6 +1165,15 @@ contains
    body = 1_I4P
    if (n > 0_I4P) then
       if (token(1:1) == '+' .or. token(1:1) == '-') body = 2_I4P
+   endif
+   ! `inf`, `infinity` (any case): strtod's infinities, signed (gnuplot paints them in an image at the palette's ends)
+   if (body + 2_I4P <= n) then
+      if (index('iI', token(body:body)) > 0 .and. index('nN', token(body + 1_I4P:body + 1_I4P)) > 0 .and. &
+          index('fF', token(body + 2_I4P:body + 2_I4P)) > 0) then
+         v = ieee_value(1.0_R8P, ieee_positive_inf)
+         if (token(1:1) == '-') v = -v
+         return
+      endif
    endif
    if (body + 2_I4P <= n) then
       if (token(body:body) == '0' .and. (token(body + 1_I4P:body + 1_I4P) == 'x' .or. &

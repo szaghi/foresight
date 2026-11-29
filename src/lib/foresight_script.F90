@@ -5338,6 +5338,7 @@ contains
    logical                                      :: box_lcvar !< lc variable on boxplot factors: a linetype per factor.
    integer(I4P)                                 :: item_lt   !< The item's `lt N`, 0 if not given.
    logical                                      :: item_noauto !< The item out of the autoscaling (`noautoscale`).
+   logical                                      :: item_smooth !< An image interpolated (`with image interpolate`).
    logical                                      :: item_uncounted !< An item of foresight's (`__uncounted`, a 3D
                                                                   !< image's pixel centres): no linetype used up.
    logical                                      :: lcz       !< lc palette z: the palette values from the last column.
@@ -5966,6 +5967,7 @@ contains
       box_lcvar = .false.
       item_lt = 0_I4P
       item_noauto = .false.
+      item_smooth = .false.
       item_uncounted = .false.
       if (allocated(format)) deallocate(format)
       if (allocated(hole)) deallocate(hole)
@@ -6703,6 +6705,9 @@ contains
          elseif (word == 'pixels' .and. (with == 'image' .or. with == 'rgbimage' .or. with == 'rgbalpha')) then
             ! gnuplot draws the image as a rectangle per pixel: foresight's images are drawn so anyway
             continue
+         elseif (keyword(word, 'interpolate', 6_I4P) .and. with == 'image') then
+            ! foresight's: the image interpolated by the device (gnuplot's svg images, smoothed by the browser)
+            item_smooth = .true.
          elseif (arrow_word(word)) then
             ! arrow words among the other options of vectors and arrows, as gnuplot (`with vectors lt 4 filled`)
             if (is_word(word, 'head heads nohead backhead filled empty nofilled')) then
@@ -10146,7 +10151,7 @@ contains
                          'pixels of uneven ones are not supported)', iostat, iomsg)
                return
             endif
-            call self%figure%image(z(2:, 2:), xs, ys, title=title)
+            call self%figure%image(z(2:, 2:), xs, ys, title=title, smooth=item_smooth)
             return
          endif
          if (any(every /= [1_I4P, 1_I4P, 0_I4P, 0_I4P, -1_I4P, -1_I4P])) then
@@ -10159,11 +10164,11 @@ contains
                   call fail('plot: every leaves no values of "'//file//'"', iostat, iomsg)
                   return
                endif
-               call self%figure%image(sub, xs, ys, title=title)
+               call self%figure%image(sub, xs, ys, title=title, smooth=item_smooth)
             endblock
             return
          endif
-         call self%figure%image(z, title=title)
+         call self%figure%image(z, title=title, smooth=item_smooth)
          return
       endif
       if (with /= 'image') then
@@ -10181,7 +10186,7 @@ contains
          call fail('plot: image of "'//file//'": '//problem, iostat, iomsg)
          return
       endif
-      call self%figure%image(z, xs, ys, title=title)
+      call self%figure%image(z, xs, ys, title=title, smooth=item_smooth)
       endsubroutine image_item
 
       pure function even(v) result(yes)
