@@ -8939,6 +8939,7 @@ contains
    character(len=:), allocatable :: iomsg  !< Error message.
    integer(I4P)                  :: iostat !< Error status.
    integer(I4P)                  :: good   !< Tables read back as expected.
+   integer(I4P)                  :: unit   !< File unit.
 
    call interpreter%init(scratch)
    call interpreter%run_text("set table '"//out//"1.txt'"//nl//"plot '"//gold//"1.md' index 0 using 1:2 with table"// &
@@ -8966,6 +8967,20 @@ contains
    ! the 24 numeric body cells of the four goldens: md1 12 (tables 1, 2), md2 6 (7), md3 3 (3), md4 3 (6)
    write(output_unit, '(A,I0,A)') 'check 314: ', good, '/7 Markdown tables read back as data'
    test_passed(314) = good == 7_I4P
+   ! a page with no table, and a Markdown file that cannot be read, are errors naming the file
+   open(newunit=unit, file='foresight_script_test_md9.md', action='write', status='replace')
+   write(unit, '(A)') '# No table', '', 'Only a paragraph.'
+   close(unit)
+   call interpreter%run_text("plot 'foresight_script_test_md9.md' using 1:2 with lines", iostat, iomsg)
+   if (iostat == 0_I4P .or. index(iomsg, 'no Markdown table in "foresight_script_test_md9.md"') == 0) then
+      write(error_unit, '(A)') 'check 314: a page with no table: '//iomsg
+      test_passed(314) = .false.
+   endif
+   call interpreter%run_text("plot 'foresight_script_test_none.md' using 1:2 with lines", iostat, iomsg)
+   if (iostat == 0_I4P .or. index(iomsg, 'foresight_script_test_none.md') == 0) then
+      write(error_unit, '(A)') 'check 314: a missing Markdown file: '//iomsg
+      test_passed(314) = .false.
+   endif
    endsubroutine check_markdown_read
 
    function same_words(k, expected) result(same)
