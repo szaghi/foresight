@@ -1,35 +1,12 @@
-1.0000 watchpoints_p05.svg gp only
-1.0000 watchpoints_p04.svg gp only
-1.0000 watchpoints_p03.svg gp only
-1.0000 watchpoints_p02.svg gp only
-1.0000 watchpoints_p01.svg gp only
-1.0000 viridis_p01.svg gp only
-1.0000 pm3dcolors_p10.svg gp only
-1.0000 pm3d_p13.svg gp only
 1.0000 macros_p04.svg fs only
 1.0000 macros_p03.svg fs only
-1.0000 image2_p25.svg gp only
-1.0000 image2_p24.svg gp only
-1.0000 image2_p23.svg gp only
-1.0000 image2_p22.svg gp only
-1.0000 image2_p21.svg gp only
-1.0000 image2_p20.svg gp only
-1.0000 image2_p19.svg gp only
-1.0000 image2_p18.svg gp only
-1.0000 image2_p17.svg gp only
-1.0000 image2_p16.svg gp only
-1.0000 image2_p15.svg gp only
-1.0000 image2_p14.svg gp only
-1.0000 image2_p13.svg gp only
-1.0000 image2_p12.svg gp only
-1.0000 image2_p11.svg gp only
-1.0000 barchart_art_p01.svg gp only
+0.1961 image2_p20.svg 
 0.1452 parallel_p03.svg 
 0.1328 circles_p01.svg 
+0.1241 special_functions_p01.svg 
 0.1046 histograms_p05.svg 
 0.0990 imageNaN_p01.svg 
 0.0955 colornames_p01.svg 
-0.0928 special_functions_p01.svg 
 0.0880 animation_p01.svg 
 0.0822 imageNaN_p03.svg 
 0.0820 imageNaN_p02.svg 
@@ -77,6 +54,7 @@
 0.0534 pm3dcolors_p12.svg 
 0.0525 pm3dcolors_p18.svg 
 0.0525 pm3dcolors_p14.svg 
+0.0524 image2_p21.svg 
 0.0523 molecule_p01.svg 
 0.0517 parallel_p01.svg 
 0.0511 ellipses_style_p06.svg 
@@ -95,8 +73,10 @@
 0.0445 iterate_p01.svg 
 0.0437 voxel_p02.svg 
 0.0433 image_p08.svg 
+0.0431 image2_p24.svg 
 0.0430 imageNaN_p06.svg 
 0.0430 imageNaN_p04.svg 
+0.0422 image2_p13.svg 
 0.0418 layout_p04.svg 
 0.0414 image_p02.svg 
 0.0412 pm3dcolors_p11.svg 
@@ -108,6 +88,7 @@
 0.0388 spiderplot_p07.svg 
 0.0386 mask_pm3d_p01.svg 
 0.0383 image2_p07.svg 
+0.0375 barchart_art_p01.svg 
 0.0373 arrows_p02.svg 
 0.0371 varcolor_p08.svg 
 0.0371 hidden2_p01.svg 
@@ -115,10 +96,12 @@
 0.0363 pt_variable_p02.svg 
 0.0361 linked_autoscale_p04.svg 
 0.0360 clipobject_p02.svg 
+0.0360 image2_p18.svg 
 0.0359 stringvar_p05.svg 
 0.0358 fillbetween_p03.svg 
 0.0357 varcolor_p02.svg 
 0.0353 histograms_p06.svg 
+0.0352 image2_p22.svg 
 0.0350 layout_p03.svg 
 0.0350 zsort_p02.svg 
 0.0343 matrix_every_p01.svg 
@@ -128,6 +111,7 @@
 0.0332 nonlinear3_p01.svg 
 0.0328 autoscale_p03.svg 
 0.0327 arrowstyle_p05.svg 
+0.0327 image2_p19.svg 
 0.0324 fillcrvs_p05.svg 
 0.0322 pm3d_p26.svg 
 0.0319 invigamma_p03.svg 
@@ -144,6 +128,7 @@
 0.0304 smooth_p02.svg 
 0.0304 key_p06.svg 
 0.0304 sectors_p03.svg 
+0.0304 watchpoints_p04.svg 
 0.0304 jitter_p02.svg 
 0.0302 fit_p08.svg 
 0.0301 heatmaps_p03.svg 
@@ -151,6 +136,7 @@
 0.0297 fit_p06.svg 
 0.0295 imageNaN_p05.svg 
 0.0293 isosurface_p02.svg 
+0.0292 zeta_p05.svg 
 0.0291 enhancedtext_p01.svg 
 0.0291 fit_p04.svg 
 0.0290 varcolor_p06.svg 
@@ -163,6 +149,7 @@
 0.0286 clip_radial_p01.svg 
 0.0285 label_stacked_histograms_p01.svg 
 0.0285 fit_p07.svg 
+0.0285 watchpoints_p05.svg 
 0.0284 invigamma_p04.svg 
 0.0284 image_p03.svg 
 0.0283 sectors_p08.svg 
@@ -218,6 +205,7 @@
 0.0227 fillbetween_p02.svg 
 0.0227 image_p04.svg 
 0.0227 violinplot_p01.svg 
+0.0227 zeta_p01.svg 
 0.0226 invigamma_p14.svg 
 0.0226 running_avg_p01.svg 
 0.0225 prob_p36.svg 
@@ -230,12 +218,14 @@
 0.0220 multiplt_p01.svg 
 0.0220 iris_p02.svg 
 0.0219 linked_autoscale_p02.svg 
+0.0219 watchpoints_p03.svg 
 0.0219 steps_p02.svg 
 0.0218 transparent_p01.svg 
 0.0217 transparent_solids_p01.svg 
 0.0216 ttics_p03.svg 
 0.0216 synchrotron_p01.svg 
 0.0216 ttics_p02.svg 
+0.0216 watchpoints_p02.svg 
 0.0215 nonlinear2_p02.svg 
 0.0215 nokey_p01.svg 
 0.0214 random_p05.svg 
@@ -253,6 +243,7 @@
 0.0205 fit_p12.svg 
 0.0205 pm3d_p32.svg 
 0.0205 simple_p07.svg 
+0.0205 watchpoints_p01.svg 
 0.0204 simple_p04.svg 
 0.0204 varcolor_p01.svg 
 0.0204 concave_hull_p03.svg 
@@ -309,6 +300,7 @@
 0.0172 polargrid_p04.svg 
 0.0170 errorbars_p10.svg 
 0.0170 simple_p01.svg 
+0.0169 watchpoints_p07.svg 
 0.0168 isosurface_p03.svg 
 0.0168 datastrings_p06.svg 
 0.0167 stats_p02.svg 
@@ -331,6 +323,7 @@
 0.0154 approximate_p01.svg 
 0.0153 arrows_p01.svg 
 0.0153 simple_p06.svg 
+0.0152 cerf_p02.svg 
 0.0152 smooth_splines_p03.svg 
 0.0151 colorscheme_p01.svg 
 0.0151 ellipses_style_p04.svg 
@@ -439,6 +432,7 @@
 0.0120 param_p01.svg 
 0.0120 sectors_p05.svg 
 0.0119 prob2_p05.svg 
+0.0119 cerf_p01.svg 
 0.0118 mgr_p17.svg 
 0.0118 fit_p26.svg 
 0.0118 errorbars_p08.svg 
@@ -497,6 +491,7 @@
 0.0102 prob_p46.svg 
 0.0102 pixmap_p01.svg 
 0.0102 spline_p04.svg 
+0.0101 image2_p23.svg 
 0.0101 prob_p54.svg 
 0.0101 textcolor_p01.svg 
 0.0101 spline_p01.svg 
@@ -504,6 +499,7 @@
 0.0100 surface1_p19.svg 
 0.0100 prob_p32.svg 
 0.0100 poldat_p03.svg 
+0.0100 lambert_p01.svg 
 0.0099 prob_p37.svg 
 0.0099 iterbugs_p01.svg 
 0.0099 mxtics_time_p01.svg 
@@ -546,6 +542,7 @@
 0.0089 dashtypes_p02.svg 
 0.0088 bivariat_p06.svg 
 0.0087 polar_p03.svg 
+0.0087 watchpoints_p06.svg 
 0.0087 airfoil_p02.svg 
 0.0087 finance_p14.svg 
 0.0086 prob_p39.svg 
@@ -556,6 +553,7 @@
 0.0086 poldat_p02.svg 
 0.0086 prob_p33.svg 
 0.0086 prob_p29.svg 
+0.0086 image2_p12.svg 
 0.0085 heatmaps_p01.svg 
 0.0085 prob_p53.svg 
 0.0084 volatile_p01.svg 
@@ -593,6 +591,7 @@
 0.0064 heatmaps_p07.svg 
 0.0064 finance_p13.svg 
 0.0064 finance_p12.svg 
+0.0062 zeta_p04.svg 
 0.0061 polar_p05.svg 
 0.0061 scatter_p06.svg 
 0.0059 elliptic_p02.svg 
@@ -622,12 +621,16 @@
 0.0050 image2_p10.svg 
 0.0050 binary_p03.svg 
 0.0050 dgrid3d_p15.svg 
+0.0049 lambert_p03.svg 
 0.0049 projection_p01.svg 
 0.0049 lines_arrows_p02.svg 
 0.0049 dashcolor_p02.svg 
 0.0049 dgrid3d_p07.svg 
 0.0048 tics_p02.svg 
+0.0048 image2_p15.svg 
+0.0048 image2_p14.svg 
 0.0048 binary_p02.svg 
+0.0048 image2_p16.svg 
 0.0048 tics_p03.svg 
 0.0048 dgrid3d_p06.svg 
 0.0047 dgrid3d_p04.svg 
@@ -660,6 +663,7 @@
 0.0038 surface2_p01.svg 
 0.0037 binary_p01.svg 
 0.0037 pm3d_p23.svg 
+0.0037 image2_p17.svg 
 0.0037 singulr_p10.svg 
 0.0036 hidden_compare_p01.svg 
 0.0036 singulr_p12.svg 
@@ -675,6 +679,7 @@
 0.0034 finance_p07.svg 
 0.0033 rainbow_p01.svg 
 0.0033 fillstyle_p04.svg 
+0.0033 lambert_p02.svg 
 0.0033 fillstyle_p05.svg 
 0.0033 hypertext_surface_p01.svg 
 0.0032 fillstyle_p01.svg 
@@ -683,12 +688,13 @@
 0.0031 fenceplot_p01.svg 
 0.0030 scatter_p05.svg 
 0.0030 pm3d_p24.svg 
+0.0030 lambert_p04.svg 
 0.0030 hidden_p07.svg 
 0.0030 surface1_p18.svg 
 0.0030 fillstyle_p02.svg 
 0.0030 hidden_p05.svg 
-0.0030 stringvar_p02.svg 
 0.0030 finance_p03.svg 
+0.0030 stringvar_p02.svg 
 0.0029 poldat_p01.svg 
 0.0029 finance_p04.svg 
 0.0029 polygons_p02.svg 
@@ -700,6 +706,7 @@
 0.0027 singulr_p01.svg 
 0.0027 hidden_p01.svg 
 0.0026 rgb_variable_p05.svg 
+0.0026 pm3dcolors_p10.svg 
 0.0025 boxes3d_p02.svg 
 0.0025 singulr_p04.svg 
 0.0025 hidden_p03.svg 
@@ -709,6 +716,7 @@
 0.0025 singulr_p03.svg 
 0.0025 textcolor_p02.svg 
 0.0024 function_block_p01.svg 
+0.0024 image2_p11.svg 
 0.0024 surface_explicit_p02.svg 
 0.0024 dashtypes_p01.svg 
 0.0024 hidden_p04.svg 
@@ -748,11 +756,16 @@
 0.0017 complex_trig_p07.svg 
 0.0017 complex_trig_p08.svg 
 0.0017 complex_trig_p03.svg 
+0.0017 zeta_p02.svg 
+0.0017 pm3d_p13.svg 
+0.0017 zeta_p03.svg 
 0.0016 mask_image_p02.svg 
+0.0016 cerf_p03.svg 
 0.0016 singulr_p13.svg 
 0.0015 singulr_p14.svg 
 0.0015 contours_p05.svg 
 0.0015 polygons_p01.svg 
+0.0014 Fresnel_p01.svg 
 0.0014 surface1_p23.svg 
 0.0014 isosurface_p01.svg 
 0.0014 polygon_border_p01.svg 
@@ -760,6 +773,7 @@
 0.0014 contours_p19.svg 
 0.0013 contours_p23.svg 
 0.0013 sectors_p02.svg 
+0.0013 viridis_p01.svg 
 0.0013 polygons_p06.svg 
 0.0013 heatmap_points_p02.svg 
 0.0013 heatmaps_p05.svg 
@@ -768,12 +782,14 @@
 0.0010 heatmap_4D_p01.svg 
 0.0010 polygons_p03.svg 
 0.0010 rgb_variable_p04.svg 
+0.0009 Fresnel_p02.svg 
 0.0009 named_palettes_p04.svg 
 0.0008 sectors_p12.svg 
 0.0007 pm3d_p10.svg 
 0.0007 polygons_p05.svg 
 0.0006 sectors_p11.svg 
 0.0006 discrete_p01.svg 
+0.0006 lnGamma_p01.svg 
 0.0006 surface1_p01.svg 
 0.0006 polygons_p04.svg 
 0.0006 surface_explicit_p01.svg 
@@ -837,6 +853,7 @@
 0.0000 surface1_p14.svg 
 0.0000 surface1_p13.svg 
 0.0000 discrete_p03.svg 
+0.0000 image2_p25.svg 
 0.0000 contours_p13.svg 
 0.0000 scatter_p08.svg 
 0.0000 contours_p16.svg 
@@ -855,13 +872,14 @@
 0.0000 named_palettes_p01.svg 
 0.0000 singulr_p19.svg 
 0.0000 zsort_p03.svg gp blank
+0.0000 zeta_p06.svg gp blank
 0.0000 zerror_p03.svg gp blank
 0.0000 zerror_p02.svg 
 0.0000 world_p05.svg gp blank
 0.0000 world2_p03.svg gp blank
 0.0000 windrose_p02.svg gp blank
 0.0000 week_date_p01.svg gp blank
-0.0000 watchpoints_p06.svg gp blank
+0.0000 watchpoints_p08.svg gp blank
 0.0000 watchmouse_p01.svg gp blank
 0.0000 walls_p02.svg gp blank
 0.0000 vplot_p03.svg gp blank
@@ -967,10 +985,12 @@
 0.0000 margins_p02.svg gp blank
 0.0000 map_projection_p04.svg gp blank
 0.0000 logscale_clipping_p02.svg gp blank
+0.0000 lnGamma_p02.svg gp blank
 0.0000 linkedaxes_p01.svg gp blank
 0.0000 linked_autoscale_p06.svg gp blank
 0.0000 lines_arrows_p06.svg gp blank
 0.0000 layout_p07.svg gp blank
+0.0000 lambert_p05.svg gp blank
 0.0000 label_stacked_histograms_p02.svg gp blank
 0.0000 keyentry_p03.svg gp blank
 0.0000 key_p07.svg gp blank
@@ -1048,7 +1068,7 @@
 0.0000 circles_p03.svg gp blank
 0.0000 chi_shapes_p02.svg gp blank
 0.0000 charset_p01.svg 
-0.0000 cerf_p01.svg gp blank
+0.0000 cerf_p04.svg gp blank
 0.0000 candlesticks_p07.svg gp blank
 0.0000 callargs_p01.svg gp blank
 0.0000 break_continue_p01.svg gp blank
@@ -1073,6 +1093,6 @@
 0.0000 approximate_p02.svg gp blank
 0.0000 animate2_p02.svg gp blank
 0.0000 airfoil_p05.svg gp blank
-0.0000 Fresnel_p01.svg gp blank
+0.0000 Fresnel_p03.svg gp blank
 0.0000 BesselJ_p02.svg gp blank
 0.0000 3Dboxes_p02.svg gp blank

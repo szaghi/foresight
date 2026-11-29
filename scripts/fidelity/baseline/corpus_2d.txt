@@ -1,5 +1,5 @@
 BesselJ.dem|0|1||
-Fresnel.dem|0|0||
+Fresnel.dem|0|1||
 airfoil.dem|0|1||
 approximate.dem|0|1||
 array.dem|0|1||
@@ -7,14 +7,14 @@ array_index.dem|0|0||
 arrows.dem|0|1||
 arrowstyle.dem|0|1||
 autoscale.dem|0|1||
-barchart_art.dem|0|0||
+barchart_art.dem|0|1||
 bins.dem|0|1||
 bolditalic.dem|0|1||
 borders.dem|0|1||
 boxclusters.dem|0|1||
 boxplot.dem|0|1||
 break_continue.dem|0|0||
-callargs.dem|0|1||
+callargs.dem|0|0||
 candlesticks.dem|0|1||
 charset.dem|0|1||
 chi_shapes.dem|0|1||
@@ -39,14 +39,14 @@ elliptic.dem|0|1||
 enhanced_utf8.dem|0|1||
 enhancedtext.dem|0|1||
 epi_data.dem|1|0|epi_data.dem:32: cannot open "< grep "Denmark.*cases" ECDC-weekly-national-COVID.csv": Cannot open file '< grep "Denmark.*cases" ECDC-weekly-national-COVID.csv': No such file or directory|
-epslatex.dem|1|0|Hit return to continueforesight: epslatex.dem:15: set terminal: unsupported terminal "epslatex" (supported: svg, html, dumb, block)|
+epslatex.dem|1|0|Hit return to continueforesight: epslatex.dem:15: set terminal: unsupported terminal "epslatex" (supported: svg, html, pdfcairo, pdf, cairolatex, dumb, block, unknown)|
 errorbars.dem|0|1||
 fillbetween.dem|0|1||
 fillcrvs.dem|0|1||
 fillstyle.dem|0|1||
 finance.dem|0|1||
 fitmulti.dem|0|0||
-fontfile.dem|1|0|fontfile.dem:10: set terminal: unsupported terminal "post" (supported: svg, html, dumb, block)|
+fontfile.dem|1|0|fontfile.dem:10: set terminal: unsupported terminal "post" (supported: svg, html, pdfcairo, pdf, cairolatex, dumb, block, unknown)|
 gantt.dem|0|1||
 histerror.dem|0|1||
 histogram_colors.dem|0|1||
@@ -59,7 +59,7 @@ iris.dem|0|1||
 jitter.dem|0|1||
 key.dem|0|1||
 label_stacked_histograms.dem|0|1||
-latex_demo.dem|1|0|latex_demo.dem:25: set terminal: unsupported terminal "pict2e" (supported: svg, html, dumb, block)|
+latex_demo.dem|1|0|latex_demo.dem:25: set terminal: unsupported terminal "pict2e" (supported: svg, html, pdfcairo, pdf, cairolatex, dumb, block, unknown)|
 layout.dem|0|1||
 lines_arrows.dem|0|1||
 linked_autoscale.dem|0|1||
@@ -73,8 +73,8 @@ mgr.dem|0|1||
 monotonic_spline.dem|0|1||
 mouselab_1.dem|1|0|mouselab_1.dem:10: undefined variable: LID at character 1 of "LID + 1"|
 mouselab_2.dem|1|0|mouselab_2.dem:5: while: undefined variable: MOUSE_KEY at character 1 of "MOUSE_KEY != 27 && MOUSE_CHAR ne "	""|
-mouselabels.dem|1|0|mouselabels.dem:27: mouselab_1.dem:10: pause mouse: unknown event "key"|
-mousevariables.dem|0|1||
+mouselabels.dem|1|0|mouselabels.dem:27: mouselab_1.dem:10: undefined variable: MOUSE_X at character 1 of "MOUSE_X"|
+mousevariables.dem|1|0|mousevariables.dem:14: print: undefined variable: MOUSE_X at character 1 of "MOUSE_X"|
 multiaxis.dem|0|1||
 multiplt.dem|0|1||
 mxtics_time.dem|0|1||
@@ -130,9 +130,9 @@ using.dem|0|1||
 utf8.dem|0|1||
 varcolor.dem|0|1||
 violinplot.dem|0|1||
-viridis.dem|0|0||
-watchmouse.dem|0|0||
-watchpoints.dem|0|0||
+viridis.dem|0|1||
+watchmouse.dem|1|0|watchmouse.dem:39: cannot open "weather.csv": Cannot open file 'weather.csv': No such file or directory|
+watchpoints.dem|0|1||
 week_date.dem|0|0||
 windrose.dem|0|1||
 zsort.dem|0|1||

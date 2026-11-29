@@ -80,6 +80,7 @@ foresight's identity is the gnuplot script: a layout change is judged against gn
 
 ```bash
 bash scripts/fidelity/fetch.sh                      # once: gnuplot 6.0.0's demos, checked by SHA-256
+bash scripts/fidelity/libcerf.sh                    # once: the pages of the libcerf demos, from a gnuplot linked to it
 fobis build --mode foresight-gnu                    # the command line, bin/foresight
 bash scripts/fidelity/run.sh bin/foresight mine     # gnuplot's and foresight's pages, scored
 python3 scripts/fidelity/compare.py scripts/fidelity/baseline/scores.txt ~/.cache/foresight-fidelity/scores_mine.txt
@@ -90,6 +91,9 @@ bash scripts/fidelity/corpus.sh bin/foresight mine --check   # which demos fores
   the work directory, `~/.cache/foresight-fidelity` unless `FORESIGHT_FIDELITY` names another: the demos, the binary
   files the demo Makefile makes (gnuplot's `bf_test`) and a copy of each listed demo (`demos.txt`) writing one
   600x400 SVG page per `pause`.
+- `libcerf.sh` builds libcerf 2.4 and a gnuplot 6.0.0 linked to it in the work directory (once) and renders with it
+  the pages of the demos calling the libcerf functions (`cerf`, `Fresnel`, `watchpoints`): the system's gnuplot is
+  mostly built without libcerf and leaves them empty. Where both draw, the two gnuplots write the same bytes.
 - `run.sh FORESIGHT TAG` renders every page with the system's `gnuplot` (6.0; once, kept in `gp/`) and with the given
   binary (`fs_TAG/`, one private copy of the demos per job), then `score.py` rasterizes both pages with a headless
   Chrome (Playwright's, or `FORESIGHT_CHROME`) and scores each pair.

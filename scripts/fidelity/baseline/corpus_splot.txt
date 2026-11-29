@@ -1,6 +1,6 @@
 3Dboxes.dem|0|1||
 BesselK.dem|0|0||
-Dawson.dem|0|0||
+Dawson.dem|0|1||
 animate.dem|0|1||
 animate2.dem|0|1||
 animation.dem|0|1||
@@ -10,7 +10,7 @@ azimuth.dem|0|1||
 binary.dem|0|1||
 bivariat.dem|0|1||
 boxes3d.dem|0|1||
-cerf.dem|0|0||
+cerf.dem|0|1||
 clipobject.dem|0|1||
 complex_airy.dem|0|0||
 complex_trig.dem|0|1||
@@ -33,7 +33,7 @@ hypertext_surface.dem|0|1||
 ibeta.dem|0|1||
 igamma.dem|0|1||
 image.dem|0|1||
-image2.dem|1|0|image2.dem:257: plot: binary skip=N expected|
+image2.dem|0|1||
 imageNaN.dem|0|1||
 invibeta.dem|0|1||
 isosurface.dem|0|1||
@@ -41,8 +41,8 @@ iterate.dem|0|1||
 iterbugs.dem|0|1||
 kdensity2d.dem|0|1||
 keyentry.dem|0|1||
-lambert.dem|0|0||
-lnGamma.dem|0|0||
+lambert.dem|0|1||
+lnGamma.dem|0|1||
 margins.dem|0|1||
 mask_image.dem|0|1||
 mask_pm3d.dem|0|1||
@@ -86,4 +86,4 @@ walls.dem|0|1||
 world.dem|0|1||
 world2.dem|0|1||
 zerror.dem|0|1||
-zeta.dem|0|0||
+zeta.dem|0|1||
