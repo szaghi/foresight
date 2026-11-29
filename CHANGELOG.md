@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.23.0] — 2026-11-29
+### Documentation
+- **reports**: The report examples written with BARUCH's streaming writer
+
+- Markdown read and written through BARUCH
+
+
 ## [0.22.1] — 2026-11-29
 ### Added
 - **markdown**: Tables and paragraphs written through BARUCH's tree writer
