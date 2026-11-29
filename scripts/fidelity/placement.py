@@ -21,7 +21,7 @@ Options:
   --write FILE      write the table to FILE (scripts/fidelity/baseline/placement.txt is the committed one)
   --explain         attribute each offset to a width or a placement rule (see explain())
   --kinds K,K       only these kinds of text (title, xlabel, ylabel, x2label, y2label, xtic, ytic, x2tic, y2tic,
-                    key, keytitle, label)
+                    key, keytitle, label, cbtic, cblabel)
   --check           exit 1 when a text not driven by a width is off by more than LIMIT (0.5 px, 0.1 bp), or a
                     width-driven one by more than LIMIT beyond its width difference
 
@@ -172,7 +172,7 @@ def roles(probe: str) -> dict[str, str]:
             out.setdefault(clean(line), kind)
 
     q = r"""(?P<q>['"])(?P<s>.*?)(?P=q)"""
-    for kind in ("title", "xlabel", "x2label", "ylabel", "y2label"):
+    for kind in ("title", "xlabel", "x2label", "ylabel", "y2label", "cblabel"):
         for m in re.finditer(rf"^\s*set\s+{kind}\s+{q}", src, re.M):
             add(kind, m.group("s"))
     for m in re.finditer(rf"^\s*set\s+key\b.*?\btitle\s+{q}", src, re.M):
@@ -185,16 +185,25 @@ def roles(probe: str) -> dict[str, str]:
     return out
 
 
+def has_colorbox(probe: str) -> bool:
+    """Whether a probe draws a color box (an image or pm3d plot)."""
+    with open(probe) as f:
+        return bool(re.search(r"\bwith\s+(image|pm3d)\b", f.read()))
+
+
 def margins(probe: str) -> tuple[float, ...]:
     """The probe's border, fractions of the canvas: left, right, bottom, top."""
     m = options(probe).get("margins")
     return tuple(float(v) for v in m.split()) if m else MARGINS
 
 
-def tick_kind(t: Text, term: str, border: tuple[float, ...]) -> str:
-    """The axis of a tick label, from where it stands against the plot area."""
+def tick_kind(t: Text, term: str, border: tuple[float, ...], colorbox: bool = False) -> str:
+    """The axis of a tick label, from where it stands against the plot area (a color box's beyond 1.05 of the plot
+    width, when the probe draws one)."""
     width, height = (600.0, 400.0) if term == "svg" else (360.0, 216.0)
     left, right, top, bottom = border[0] * width, border[1] * width, (1 - border[3]) * height, (1 - border[2]) * height
+    if colorbox and t.x > right + 0.05 * (right - left) and not round(t.angle) % 180:
+        return "cbtic"
     if round(t.angle) % 180:  # rotated tick labels: x ones (y ones are not rotated in the probes)
         return "xtic" if t.y > (top + bottom) / 2 else "x2tic"
     slack = 0.06 * height  # a label centred on the corner tick hangs below the border by its baseline drop
@@ -270,7 +279,7 @@ def measure(foresight: str, probes: list[str], terms: list[str]) -> tuple[list[R
                     gp, fs = tex_texts(gp_out), tex_texts(fs_out)
                 pairs, only_gp, only_fs = match(gp, fs)
                 for g, f in pairs:
-                    kind = kinds.get(g.text) or tick_kind(g, term, margins(probe))
+                    kind = kinds.get(g.text) or tick_kind(g, term, margins(probe), has_colorbox(probe))
                     note = "" if (g.anchor, round(g.angle) % 360) == (f.anchor, round(f.angle) % 360) else \
                         f"anchor/angle {g.anchor} {g.angle:g} vs {f.anchor} {f.angle:g}"
                     rows.append(Row(name, term, g.text, kind, f.x - g.x, f.y - g.y, note, g.x, g.y, g.raw))

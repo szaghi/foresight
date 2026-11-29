@@ -24,6 +24,8 @@ Coordinates are the page's, y down, in px (svg) or bp (cairolatex). The rules, g
               a left key's columns are its measured widest title and a H of padding (foresight) or its characters times
               H (gnuplot): the width difference plus H
   keytitle    centred over the key (or H in from a side), its first line V / 2 under the key's top
+  cbtic       a color box's tick labels: left end at C + H (C the box's right side, graph 1.075), centred on the tick
+  cblabel     (rotated 90) centre x at C + (widest + 1.5) H, centred on the box
 with xtic_height = v_tic scale (ticks out), xtic_textheight = (lines + 1) V, ytic_textwidth = (widest + 2) H; V, H,
 v_tic, h_tic the terminal's (placement's svg cell: 1.5 and 0.7 font sizes, ticks half V; cairo: Liberation Sans' line,
 digits, ticks V / 2.5). A text's anchor is its centre; svg writes its baseline (ascent - descent) / 2 = 0.325 font
@@ -203,6 +205,13 @@ def predict(r: Row, s: dict, probe: str, gp_texts: dict) -> tuple[str, float | N
         return "x2tic: T - x2tic_height - V", None, T - x2tic_height - V + drop("x2tic"), 0.0, 0.0
     if r.kind == "y2tic":
         return "y2tic: R + y2tic_width + H", R + (ytic_width if s["out"] else 0.0) + H, None, 0.0, 0.0
+    if r.kind in ("cbtic", "cblabel"):
+        C = L + 1.075 * (R - L)  # the box: graph 1.025 to 1.075 (color.c), the tics in
+        if r.kind == "cbtic":
+            return "cbtic: C + H", C + H, None, 0.0, 0.0
+        widest_cb = max((len(t) for t in gp_texts.get("cbtic", [])), default=0)
+        return "cblabel: C + (widest + 1.5) H", C + (widest_cb + 1.5) * H + c["D"], (T + B) / 2, \
+            width_difference(gp_texts.get("cbtic", []), H, size, r.term), 0.0
     if r.kind in ("key", "keytitle"):
         titles = s["titles"]
         longest = max(len(t) for t in titles)
@@ -265,7 +274,7 @@ def explain(rows: list[Row], foresight: str, check: bool, kinds: list[str] | Non
         system = options(probe).get("fonts") == "system"
         gp_texts: dict = {}
         for r in group:
-            if r.kind in ("ytic", "y2tic", "xtic"):
+            if r.kind in ("ytic", "y2tic", "xtic", "cbtic"):
                 gp_texts.setdefault(r.kind, []).append(r.raw)
         for r in group:
             if kinds and r.kind not in kinds:

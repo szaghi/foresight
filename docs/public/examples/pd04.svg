@@ -1318,7 +1318,7 @@
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="543.82,102.18 534.82,102.18"/>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="522.19,102.18 531.19,102.18"/>
 <text x="552.21" y="106.08">1</text>
-<text x="594.5" y="166.2" text-anchor="middle" transform="rotate(-90 594.5 166.2)">φ</text>
+<text x="581.28" y="166.2" text-anchor="middle" transform="rotate(-90 581.28 166.2)">φ</text>
 </g>
 </g>
 </svg>

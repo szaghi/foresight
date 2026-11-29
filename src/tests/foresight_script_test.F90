@@ -1238,6 +1238,8 @@ call interpreter%run_text('set ztics rotate', iostat, iomsg)
 test_passed(84) = test_passed(84) .and. iostat /= 0_I4P .and. &
                   index(iomsg, 'rotate is supported on xtics, x2tics, ytics, y2tics and rtics only') > 0
 call interpreter%run_text('set cbtics out', iostat, iomsg)
+test_passed(84) = test_passed(84) .and. iostat == 0_I4P .and. interpreter%figure%panels(1)%cbaxis%tics%out
+call interpreter%run_text('set rtics out', iostat, iomsg)
 test_passed(84) = test_passed(84) .and. iostat /= 0_I4P .and. index(iomsg, 'in and out are supported on xtics') > 0
 ! a justification of unrotated labels is read (gnuplot also moves them), kept for a rotation
 call interpreter%run_text('set xtics right', iostat, iomsg)
@@ -7043,13 +7045,15 @@ block
    test_passed(271) = test_passed(271) .and. iostat == 0_I4P
    if (test_passed(271)) then
       svg = read_text('foresight_script_test_cb.svg')
-      test_passed(271) = index(svg, 'x="570.2" y="173" text-anchor="middle" transform="rotate(-90 570.2 173)" '// &
+      ! gnuplot 6.0: 554.26 (and 567.14 below), the color box's rule; foresight's 7.7 px less is the tick labels'
+      ! measured width against gnuplot's characters times h_char (#5 D7)
+      test_passed(271) = index(svg, 'x="546.57" y="173" text-anchor="middle" transform="rotate(-90 546.57 173)" '// &
                                    'fill="#ff0000">Phase') > 0
    endif
    call interpreter%run_text("set cblabel norotate offset 0,0 tc def; replot", iostat, iomsg)
    test_passed(271) = test_passed(271) .and. iostat == 0_I4P
    if (test_passed(271)) test_passed(271) = index(read_text('foresight_script_test_cb.svg'), &
-                                                'x="583.1" y="194.9" text-anchor="middle">Phase') > 0
+                                                'x="559.45" y="194.9" text-anchor="middle">Phase') > 0
    call interpreter%run_text("set dummy u,v; set table 'foresight_script_test.dat'; "// &
                              "splot [x=0:1] [y=0:2] x*y; unset table", iostat, iomsg)
    test_passed(271) = test_passed(271) .and. iostat == 0_I4P

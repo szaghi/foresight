@@ -267,10 +267,13 @@ contains
    endsubroutine clear_list
 
    pure subroutine disable(self)
-   !< No ticks, as gnuplot `unset xtics`: the explicit list is forgotten, a fixed step kept for `enable`.
+   !< No ticks, as gnuplot `unset xtics`: the explicit list is forgotten, a fixed step kept for `enable`; inward again
+   !< at the default scale (gnuplot's unset_tics: tic_in, ticscale 1, miniticscale 0.5).
    class(tics_object), intent(inout) :: self !< Settings.
 
    self%mode = TICS_NONE
+   self%out = .false.
+   self%scale = [1.0_R8P, 0.5_R8P]
    call self%clear_list
    endsubroutine disable
 

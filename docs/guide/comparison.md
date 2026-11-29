@@ -66,14 +66,17 @@ foresight lays a gnuplot script's page out as gnuplot 6.0 does, and measures how
 On svg, html, pdf and cairolatex, a 2D panel takes gnuplot's boundary (`boundary.c`) in the character cell of the
 terminal the device stands for (`v_char`, `h_char`, `v_tic`, `h_tic`: svg's 1.5 and 0.7 font sizes, the cairo
 terminals' line height and digit width of the font): the auto margins, the ticks' lengths, and the places of the
-title, the axis labels, the tick labels and the key's rows. With the same plot area (`set lmargin at screen ...`),
+title, the axis labels, the tick labels and the key's rows; the color box too (`color.c`): the plot narrowed by a
+tenth of its width and 3 `h_char`, the box from 1.025 to 1.075 of the plot width, its ticks `h_tic` long inside both
+sides, the tick labels `h_char` right of it, the label beyond the widest of them. With the same plot area (`set lmargin at screen ...`),
 every 2D text is within 0.5 px (svg) and 0.1 bp (cairolatex) of gnuplot's, but for the widths below;
 `scripts/fidelity/placement.py` checks it on its probes. The differences left by design:
 
 - **Text widths.** foresight measures every text with the metrics of its compiled-in fonts (advance widths and
   kerning, see [Fonts](output-formats#fonts)); gnuplot's layout estimates a text as its number of characters times
   `h_char`. Where gnuplot counts characters, foresight measures: the room of the y tick labels (so the y label's
-  place and the left margin), the y2 ones, rotated x tick labels below the plot, and a key's column. Where labels are
+  place and the left margin), the y2 ones, the color box's (so its label's place), rotated x tick labels below the
+  plot, and a key's column. Where labels are
   narrow (`-1`, `1.5`, `σ`), foresight's margins and key boxes are narrower than gnuplot's and the plot area wider. A
   key's titles are padded by a character (gnuplot's estimate mostly exceeds a measured title).
 - **Baselines.** foresight puts a text's baseline 0.35 font sizes below its centre, gnuplot's svg terminal 0.325:
@@ -88,6 +91,8 @@ every 2D text is within 0.5 px (svg) and 0.1 bp (cairolatex) of gnuplot's, but f
   `set origin` and `set size` under one start below foresight's title band, not over it as gnuplot draws them.
 - **Text devices** keep foresight's rows of character cells for titles, labels and keys; 3D views and map views keep
   gnuplot's graph3d layout, polar plots foresight's.
+- **Images.** gnuplot's svg terminal embeds an image as a small PNG the browser scales smoothly; foresight draws crisp
+  cells unless asked (`with image interpolate`, see [Images and palettes](gnuplot/3d#images-and-palettes)).
 
 ## When to use something else
 

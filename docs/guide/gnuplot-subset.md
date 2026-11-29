@@ -42,7 +42,8 @@ that runs is a script that did what it says. The commands that act on gnuplot's 
 ## Not supported
 
 `fit` beyond [its subset](/guide/gnuplot/commands#fit), log bases other than 10; the `rtics` placement options; in `set xtics`, positions and a list together
-(`set xtics 0,1 ("a" 2)`), `rotate` of the color box labels, `out` of the color box ticks, `axis` of the
+(`set xtics 0,1 ("a" 2)`), `rotate` of the color box labels, `out` of the color box ticks but on a vector device's
+default box, `axis` of the
 x2 and y2 ticks; the complex forms of the special functions (gnuplot's `Ai`, `BesselJ`, ...) and those of libcerf
 (`VP`, `erfi`, `FresnelC`, ...);
 in [enhanced text](/guide/gnuplot/text#enhanced-text), the fonts and the super and subscripts of the text devices; in `set format`,

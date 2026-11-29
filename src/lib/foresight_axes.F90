@@ -10859,6 +10859,9 @@ contains
                                                           3.0_R8P * b%h, backend%rotates_text())
    ! the y2 ticks, labels and label, as the y ones; half a line more for the label without y2 ticks
    b%y2ticmode = self%y2_active .and. ticks_set(self%y2axis)
+   ! outward y2 ticks, or the outward mirror of the y ones (boundary.c: y2tic_width either way)
+   if (self%y2axis%tics%out .and. .not. b%y2ticmode .and. ticks_set(self%yaxis) .and. self%yaxis%tics%mirror) &
+      b%y2tic_width = b%htic * self%y2axis%tics%scale(1)
    if (b%y2ticmode) then
       if (self%y2axis%tics%out) b%y2tic_width = b%htic * self%y2axis%tics%scale(1)
       if (self%y2axis%tics%rotate /= 0.0_R8P .and. backend%rotates_text()) then
@@ -11052,8 +11055,11 @@ contains
       ! right: 2 h_char, the y2 ticks, tick labels and label, one more h_char; the color box; listed x tick labels
       ! sticking out of the right border
       margins(2) = 3.0_R8P * b%h + b%y2tic_width + b%y2tic_textwidth + b%y2label_textwidth
+      ! the color box (boundary.c): the tentative plot (2 h_char from the right) narrowed by 0.1 of its width and 3
+      ! h_char, then the y2 room and one h_char
       if (self%colorbox .and. self%has_image(palette=.true.) .and. .not. (self%cbox%user .or. self%cbox%horizontal)) &
-         margins(2) = margins(2) + self%colorbox_width(backend, font_size)
+         margins(2) = 6.0_R8P * b%h + 0.1_R8P * (width - 2.0_R8P * b%h - margins(1)) + b%y2tic_width + &
+                      b%y2tic_textwidth + b%y2label_textwidth
       if (self%xaxis%tics%has_list() .and. .not. rotated) then
          do t = 1_I4P, size(self%xaxis%ticks, kind=I4P)
             if (.not. self%xaxis%ticks(t)%major) cycle
@@ -11214,6 +11220,9 @@ contains
    logical                              :: labelled  !< Any tick label.
    real(R8P)                            :: cb_major  !< Major tick length [px].
    real(R8P)                            :: cb_minor  !< Minor tick length [px].
+   real(R8P)                            :: cb_out    !< Outward tick length the labels clear [px].
+   real(R8P)                            :: cell(5)   !< The device's character cell (v, h, v_tic, h_tic, drop).
+   logical                              :: gnu       !< gnuplot's box geometry (a map, 3D or 2D default box).
    integer(I4P)                         :: n         !< Gradient steps.
    integer(I4P)                         :: k         !< Counter.
 
@@ -11232,6 +11241,29 @@ contains
    if (present(geo)) mapped = .not. (self%cbox%user .or. self%cbox%horizontal)
    label_gap = GAP
    label_dy = 0.35_R8P * font_size
+   ! a 2D panel's default box on a vector device (color.c): from 1.025 to 1.075 of the plot width, the plot height,
+   ! moved right by outward mirrored cb or y ticks; ticks h_tic long on both sides, labels h_char right of the box
+   cell = backend%char_cell(font_size)
+   gnu = mapped
+   if (.not. (mapped .or. self%cbox%user .or. self%cbox%horizontal .or. backend%row_height() > 0.0_R8P)) then
+      gnu = .true.
+      box = [area(1) + 1.025_R8P * (area(2) - area(1)), area(3), 0.05_R8P * (area(2) - area(1)), area(4) - area(3)]
+      ! beyond the room of the y2 ticks, tick labels and label (boundary.c's color_box.xoffset), with an auto margin
+      if (self%margin_user(2) < 0.0_R8P) then
+         block
+            type(boundary_object) :: b !< gnuplot's boundary.
+
+            b = panel_boundary(self, backend, font_size)
+            box(1) = box(1) + b%y2tic_width + b%y2tic_textwidth + b%y2label_textwidth
+         endblock
+      endif
+      if (self%cbaxis%tics%out .and. self%cbaxis%tics%mirror) &
+         box(1) = box(1) + cell(4) * self%cbaxis%tics%scale(1)
+      if (self%yaxis%tics%out .and. self%yaxis%tics%mirror) box(1) = box(1) + cell(4) * self%yaxis%tics%scale(1)
+      label_gap = cell(2)
+      ! centred on the tick: the baseline 0.35 font sizes lower (the y tick labels' rule; cairolatex's centre)
+      label_dy = 0.35_R8P * font_size
+   endif
    if (mapped) then
       box = [area(2) + 0.025_R8P * (area(2) - area(1)) + geo%hchar, area(3), 0.05_R8P * (area(2) - area(1)), &
              area(4) - area(3)]
@@ -11267,6 +11299,16 @@ contains
    if (mapped) then
       cb_major = geo%vtic * self%cbaxis%tics%scale(1)
       cb_minor = geo%vtic * self%cbaxis%tics%scale(2)
+   elseif (gnu) then
+      cb_major = cell(4) * self%cbaxis%tics%scale(1)
+      cb_minor = cell(4) * self%cbaxis%tics%scale(2)
+   endif
+   ! outward ticks: the labels beyond them (gnuplot's len > 0)
+   cb_out = 0.0_R8P
+   if (gnu .and. self%cbaxis%tics%out) then
+      cb_out = cb_major
+      cb_major = -cb_major
+      cb_minor = -cb_minor
    endif
    call backend%begin_group('fs-colorbox')
    associate(left => box(1), top => box(2), bw => box(3), bh => box(4))
@@ -11300,7 +11342,7 @@ contains
                pos = self%cbaxis%to_unit(self%cbaxis%ticks(k)%value) * bh
                pos = merge(top + pos, top + bh - pos, self%cbox%invert)
                call backend%polyline([left + bw, left + bw - cb_minor], [pos, pos], FRAME_COLOR, 1.0_R8P, '')
-               if (mapped) call backend%polyline([left, left + cb_minor], [pos, pos], FRAME_COLOR, 1.0_R8P, '')
+               if (gnu) call backend%polyline([left, left + cb_minor], [pos, pos], FRAME_COLOR, 1.0_R8P, '')
             endif
             cycle
          endif
@@ -11316,9 +11358,9 @@ contains
             pos = self%cbaxis%to_unit(self%cbaxis%ticks(k)%value) * bh
             pos = merge(top + pos, top + bh - pos, self%cbox%invert)
             call backend%polyline([left + bw, left + bw - cb_major], [pos, pos], FRAME_COLOR, 1.0_R8P, '')
-            if (mapped) call backend%polyline([left, left + cb_major], [pos, pos], FRAME_COLOR, 1.0_R8P, '')
+            if (gnu) call backend%polyline([left, left + cb_major], [pos, pos], FRAME_COLOR, 1.0_R8P, '')
             backend%font = self%cbaxis%tics%font
-            call backend%text(left + bw + label_gap, pos + label_dy, self%cbaxis%ticks(k)%label, 'start', &
+            call backend%text(left + bw + label_gap + cb_out, pos + label_dy, self%cbaxis%ticks(k)%label, 'start', &
                               sup=self%cbaxis%ticks(k)%sup)
             backend%font = font_object()
          endif
@@ -11341,12 +11383,22 @@ contains
             if (self%cbox%horizontal) then
                lx = left + 0.5_R8P * bw
                ly = top + bh + GAP + font_size + merge(GAP + LINE_HEIGHT * font_size, 0.0_R8P, labelled)
+            elseif (gnu .and. .not. backend%row_height() > 0.0_R8P) then
+               ! color.c: centred (widest + 1.5) h_char right of the box (the widest tick label measured, #5 D7), beyond
+               ! outward ticks; its baseline 0.35 font sizes below the centre along the text's up direction
+               lx = left + bw + widest + 1.5_R8P * cell(2) + cb_out + 0.35_R8P * font_size
+               ly = top + 0.5_R8P * bh
             else
                lx = left + bw + 3.0_R8P * GAP + widest + (LINE_HEIGHT - 0.25_R8P) * font_size
                ly = top + 0.5_R8P * bh
             endif
-            lx = lx + self%label_offset(1, 7) * 0.7_R8P * font_size
-            ly = ly - self%label_offset(2, 7) * 1.5_R8P * font_size
+            if (gnu .and. .not. backend%row_height() > 0.0_R8P) then
+               lx = lx + self%label_offset(1, 7) * cell(2)
+               ly = ly - self%label_offset(2, 7) * cell(1)
+            else
+               lx = lx + self%label_offset(1, 7) * 0.7_R8P * font_size
+               ly = ly - self%label_offset(2, 7) * 1.5_R8P * font_size
+            endif
             if (self%cblabel_norotate .and. .not. self%cbox%horizontal) then
                ! about the centre of the vertical one (gnuplot's svg: 0.325 font sizes each way)
                lx = lx - 0.325_R8P * font_size

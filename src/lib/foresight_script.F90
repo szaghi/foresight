@@ -18109,11 +18109,14 @@ contains
                panel%yaxis%tics%mirror = toks(i)%text == 'mirror'
                panel%x2axis%tics%mirror = toks(i)%text == 'mirror'
                panel%y2axis%tics%mirror = toks(i)%text == 'mirror'
+               panel%cbaxis%tics%mirror = toks(i)%text == 'mirror'
             elseif (toks(i)%kind == TOKEN_WORD .and. is_word(toks(i)%text, 'in out')) then
+               ! every axis, the color box's too (drawn outward on a vector device's default box)
                panel%xaxis%tics%out = toks(i)%text == 'out'
                panel%yaxis%tics%out = toks(i)%text == 'out'
                panel%x2axis%tics%out = toks(i)%text == 'out'
                panel%y2axis%tics%out = toks(i)%text == 'out'
+               panel%cbaxis%tics%out = toks(i)%text == 'out'
             elseif (toks(i)%kind == TOKEN_WORD .and. is_word(toks(i)%text, 'axis border')) then
                ! on the zero axes, or on the border
                panel%xaxis%tics%on_axis = toks(i)%text == 'axis'
@@ -18421,12 +18424,12 @@ contains
                          iostat, iomsg)
                return
             endif
-            ! cbtics: `in` is the color box's own direction (read), `out` not supported
+            ! cbtics: in and out (outward ticks drawn on a vector device's default box, gnuplot's color.c)
             if (.not. any([keyword(option, 'xtics', 3_I4P), keyword(option, 'ytics', 3_I4P), keyword(option, 'y2tics', 4_I4P), &
-                           keyword(option, 'x2tics', 4_I4P), keyword(option, 'ztics', 3_I4P)]) &
-                .and. (toks(i)%text == 'out' .or. (toks(i)%text == 'in' .and. .not. keyword(option, 'cbtics', 4_I4P)))) then
-               call fail('set '//option//': in and out are supported on xtics, ytics, y2tics, x2tics and ztics only', iostat, &
-                         iomsg)
+                           keyword(option, 'x2tics', 4_I4P), keyword(option, 'ztics', 3_I4P), keyword(option, 'cbtics', 4_I4P)]) &
+                .and. is_word(toks(i)%text, 'in out')) then
+               call fail('set '//option//': in and out are supported on xtics, ytics, y2tics, x2tics, ztics and cbtics '// &
+                         'only', iostat, iomsg)
                return
             endif
             select case (toks(i)%text)
