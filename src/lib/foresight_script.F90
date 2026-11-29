@@ -141,6 +141,7 @@ use foresight_contour, only : CONTOUR_BSPLINE, CONTOUR_CUBIC, CONTOUR_LINEAR, LE
                               LEVELS_INCREMENTAL
 use foresight_pm3d, only : pm3d_object, CORNERS_C1, CORNERS_GEOMEAN, CORNERS_HARMEAN, CORNERS_MAX, CORNERS_MEAN, &
                             CORNERS_MEDIAN, CORNERS_MIN, CORNERS_RMS
+use foresight_markdown, only : markdown_builder
 use foresight_format, only : c_real, decimal_of, decimal_str, fixed, format_check, format_decimal, gnuplot_real, int_str, &
                              real_from_decimal
 use foresight_readout, only : readout_check
@@ -11577,6 +11578,7 @@ contains
    integer(I4P)                                 :: j      !< Scan counter.
    integer(I4P)                                 :: q      !< Scan.
    integer(I4P)                                 :: curve  !< Iso-curve number within its surface.
+   type(markdown_builder)                       :: md     !< The Markdown tables (`set table ... markdown`).
    character(len=1)                             :: sp     !< Field separator of a row: a blank, a Markdown table's
                                                           !< unit separator (its fields may hold blanks).
 
@@ -11697,28 +11699,14 @@ contains
                if (series%style%with == WITH_FILLEDCURVES .and. allocated(series%ylow)) names = 'x y1 y2 type'
             endselect
             if (self%table_markdown) then
-               ! a Markdown table: the title a paragraph, the header the names but `type`, numbers right aligned
-               if (len_trim(series%title) > 0) text = text//trim(series%title)//new_line('a')//new_line('a')
+               ! a Markdown table, through BARUCH: the title a paragraph, the header the names but `type`, numbers
+               ! right aligned; titles and cells are text, escaped by BARUCH where Markdown would read them otherwise
+               if (len_trim(series%title) > 0) call md%paragraph(trim(series%title))
                block
-                  character(len=:), allocatable :: rest !< Names left.
-                  character(len=:), allocatable :: rule !< Delimiter row.
-                  integer(I4P)                  :: b    !< Blank position.
+                  character(len=:), allocatable :: head(:) !< The header's cells.
 
-                  rest = names(1:len(names) - 5)
-                  row = ''
-                  rule = ''
-                  do while (len(rest) > 0)
-                     b = index(rest, ' ')
-                     if (b == 0_I4P) b = len(rest, kind=I4P) + 1_I4P
-                     row = row//'| '//rest(1:b - 1_I4P)//' '
-                     if (rest(1:b - 1_I4P) == 'label') then
-                        rule = rule//'| --- '
-                     else
-                        rule = rule//'| --: '
-                     endif
-                     rest = rest(min(b + 1_I4P, len(rest, kind=I4P) + 1_I4P):)
-                  enddo
-                  text = text//row//'|'//new_line('a')//rule//'|'//new_line('a')
+                  call split_fields(names(1:len(names) - 5), ' ', head)
+                  call md%begin_table(head, head /= 'label')
                endblock
             else
                if (k > 1_I4P) text = text//new_line('a')//new_line('a')
@@ -11775,13 +11763,22 @@ contains
                   endif
                   if (.not. self%table_markdown) row = row//'  '//flag
                endif
-               if (self%table_markdown) row = markdown_row(row)
-               text = text//row//new_line('a')
+               if (self%table_markdown) then
+                  block
+                     character(len=:), allocatable :: cells(:) !< The row's cells.
+
+                     call split_fields(row, sp, cells)
+                     call md%row(cells)
+                  endblock
+               else
+                  text = text//row//new_line('a')
+               endif
             enddo
-            if (self%table_markdown) text = text//new_line('a')
          endassociate
       enddo
    endassociate
+   ! the Markdown tables end with a blank line (BARUCH's writer, then foresight_markdown's)
+   if (self%table_markdown) text = md%markdown()
    ! a blank line before and after the plot, two between its curves (a Markdown table ends with one)
    if (n > 0_I4P .and. .not. self%table_markdown) text = new_line('a')//text//new_line('a')
    if (is_datablock(self%table_file)) then
@@ -11802,37 +11799,39 @@ contains
       close(unit)
    endif
    contains
-      pure function markdown_row(fields) result(md)
-      !< A row's fields, separated by `sp`, as a Markdown table row: trimmed, `|` escaped.
-      character(len=*), intent(in)  :: fields !< Fields separated by `sp`.
-      character(len=:), allocatable :: md     !< Markdown row.
-      integer(I4P)                  :: from   !< First character of a field.
-      integer(I4P)                  :: c      !< Character counter.
+      pure subroutine split_fields(fields, separator, cells)
+      !< A row's fields, separated by `separator`, as an array of cells (trimmed by the Markdown builder).
+      character(len=*),              intent(in)  :: fields    !< Fields.
+      character(len=1),              intent(in)  :: separator !< Their separator.
+      character(len=:), allocatable, intent(out) :: cells(:)  !< Cells.
+      integer(I4P)                               :: n, w      !< Cells, the widest.
+      integer(I4P)                               :: from, c   !< First character of a field, a character.
+      integer(I4P)                               :: k         !< Cell counter.
 
-      md = ''
+      ! two passes: the count and width, then the cells (no growing of a character array: nvfortran 26.9)
+      n = 0_I4P
+      w = 0_I4P
       from = 1_I4P
       do c = 1_I4P, len(fields, kind=I4P) + 1_I4P
          if (c <= len(fields, kind=I4P)) then
-            if (fields(c:c) /= sp) cycle
+            if (fields(c:c) /= separator) cycle
          endif
-         md = md//'| '//escaped(trim(adjustl(fields(from:c - 1_I4P))))//' '
+         n = n + 1_I4P
+         w = max(w, c - from)
          from = c + 1_I4P
       enddo
-      md = md//'|'
-      endfunction markdown_row
-
-      pure function escaped(t) result(e)
-      !< `t` with its `|` escaped.
-      character(len=*), intent(in)  :: t !< Text.
-      character(len=:), allocatable :: e !< Escaped text.
-      integer(I4P)                  :: c !< Character counter.
-
-      e = ''
-      do c = 1_I4P, len(t, kind=I4P)
-         if (t(c:c) == '|') e = e//achar(92)
-         e = e//t(c:c)
+      allocate(character(len=w) :: cells(n))
+      k = 0_I4P
+      from = 1_I4P
+      do c = 1_I4P, len(fields, kind=I4P) + 1_I4P
+         if (c <= len(fields, kind=I4P)) then
+            if (fields(c:c) /= separator) cycle
+         endif
+         k = k + 1_I4P
+         cells(k) = fields(from:c - 1_I4P)
+         from = c + 1_I4P
       enddo
-      endfunction escaped
+      endsubroutine split_fields
 
       pure function quoted(t) result(q)
       !< A label's text: quoted as gnuplot writes it, as it is in a Markdown table.

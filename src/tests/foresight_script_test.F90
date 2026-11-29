@@ -7,6 +7,8 @@ program foresight_script_test
 !< Run from the repository root; `FORESIGHT_UPDATE_GOLDEN=1` rewrites the reference file.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_is_nan
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
+use baruch, only : markdown_document, markdown_options, gfm_table_extension, NODE_GFM_TABLE, NODE_PARAGRAPH, &
+                   NODE_TEXT, NODE_CODE, SLOT_GFM_TABLE_COLUMNS, BARUCH_OK
 use foresight, only : figure_object, fit, fit_result, I4P, I8P, R8P, script_object, stats, stats_result
 use foresight_backend, only : arrow_head, sized_head
 use foresight_expression, only : value_object
@@ -42,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(311)                           !< Per-check outcome.
+logical                       :: test_passed(312)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8318,6 +8320,7 @@ endblock
 ! check 302 in a procedure of its own, as the golden test's later checks (the main program is large)
 call check_math_labels
 call check_markdown_tables
+call check_markdown_hazards
 call check_terminal_unknown
 call check_call_loop
 call check_libcerf
@@ -8759,6 +8762,118 @@ contains
    test_passed(303) = test_passed(303) .and. iostat /= 0_I4P
    call interpreter%run_text("unset table", iostat, iomsg)
    endsubroutine check_markdown_tables
+
+   subroutine check_markdown_hazards
+   !< Check 312: `set table ... markdown` writes titles and label texts as text (szaghi/foresight#8 D2): seven hazard
+   !< texts (Markdown syntax, a `|`) as the series titles of seven curves and as the texts of a `with labels` item,
+   !< read back by BARUCH (GFM tables) as the same texts: the paragraph before each table, the label column's cells.
+   character(len=1),  parameter  :: nl = new_line('a') !< New line.
+   character(len=16), parameter  :: HAZARD(7) = [character(16) :: '*fast* run', '# 1', '1. coarse', '`x`', '<b>b</b>', &
+                                                 '[a](b)', 'a|b'] !< The hazard texts.
+   character(len=*),  parameter  :: md = 'foresight_script_test_md6.md' !< The tables.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: script !< The script.
+   character(len=:), allocatable :: got    !< A text read back.
+   type(markdown_document)       :: doc    !< The tables read back.
+   type(markdown_options)        :: options !< CommonMark and GFM tables.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: k      !< Counter.
+   integer(I4P)                  :: b      !< A block.
+   integer(I4P)                  :: before !< The block before it.
+   integer(I4P)                  :: tables !< Tables read back.
+   integer(I4P)                  :: good   !< Titles read back as written.
+   integer(I4P)                  :: cells  !< Label cells read back as written.
+   integer(I4P)                  :: r      !< A row of the labels' table.
+   character(len=1)              :: digit  !< A row number (no achar(k) in a concatenation: nvfortran 26.9, #3).
+
+   script = "set datafile commentschars ''"//nl//"$H << EOD"//nl
+   do k = 1_I4P, size(HAZARD, kind=I4P)
+      write(digit, '(I1)') k
+      script = script//digit//' '//digit//' "'//trim(HAZARD(k))//'"'//nl
+   enddo
+   script = script//"EOD"//nl//"set table '"//md//"' markdown"//nl//"set samples 2"//nl//"plot [0:1] "
+   do k = 1_I4P, size(HAZARD, kind=I4P)
+      script = script//"1 title '"//trim(HAZARD(k))//"' with lines, "
+   enddo
+   script = script//"$H using 1:2:3 title 'labels' with labels"//nl//"unset table"//nl//"set datafile commentschars"
+   call interpreter%init(scratch)
+   call interpreter%run_text(script, iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 312: '//iomsg//nl//script
+   test_passed(312) = iostat == 0_I4P
+   if (.not. test_passed(312)) return
+   call options%register(gfm_table_extension())
+   call doc%load_file(md, stat=iostat)
+   test_passed(312) = iostat == BARUCH_OK
+   if (.not. test_passed(312)) return
+   call options%parse(doc)
+   tables = 0_I4P
+   good = 0_I4P
+   cells = 0_I4P
+   before = 0_I4P
+   b = doc%first_child(doc%root())
+   do while (b /= 0_I4P)
+      if (doc%node_kind(b) == NODE_GFM_TABLE) then
+         tables = tables + 1_I4P
+         got = ''
+         if (before /= 0_I4P) then
+            if (doc%node_kind(before) == NODE_PARAGRAPH) got = md_text(doc, before)
+         endif
+         if (tables <= size(HAZARD, kind=I4P)) then
+            if (got == trim(HAZARD(tables))) then
+               good = good + 1_I4P
+            else
+               write(error_unit, '(A)') 'check 312: title "'//trim(HAZARD(tables))//'" read back as "'//got//'"'
+            endif
+         elseif (doc%int_slot(b, SLOT_GFM_TABLE_COLUMNS) == 3_I4P) then
+            ! the labels: the third cell of each body row
+            r = doc%next_sibling(doc%first_child(b))
+            k = 0_I4P
+            do while (r /= 0_I4P)
+               k = k + 1_I4P
+               got = md_text(doc, doc%next_sibling(doc%next_sibling(doc%first_child(r))))
+               if (k <= size(HAZARD, kind=I4P)) then
+                  if (got == trim(HAZARD(k))) then
+                     cells = cells + 1_I4P
+                  else
+                     write(error_unit, '(A)') 'check 312: label "'//trim(HAZARD(k))//'" read back as "'//got//'"'
+                  endif
+               endif
+               r = doc%next_sibling(r)
+            enddo
+         endif
+      endif
+      before = b
+      b = doc%next_sibling(b)
+   enddo
+   write(output_unit, '(A,I0,A,I0,A,I0,A)') 'check 312: ', tables, ' tables, ', good, '/7 titles, ', cells, &
+                                            '/7 labels read back as written'
+   test_passed(312) = tables == 8_I4P .and. good == 7_I4P .and. cells == 7_I4P
+   endsubroutine check_markdown_hazards
+
+   function md_text(doc, node) result(s)
+   !< The text of a Markdown block or cell read by BARUCH: its text nodes and code spans in order, emphasis and links
+   !< walked through (raw HTML left out: a tag read as HTML is not the text written).
+   type(markdown_document), intent(in) :: doc  !< Document.
+   integer(I4P),            intent(in) :: node !< Block or cell.
+   character(len=:), allocatable       :: s    !< Its text.
+   integer(I4P)                        :: n    !< A node inside it.
+
+   s = ''
+   n = doc%first_child(node)
+   do while (n /= 0_I4P)
+      if (doc%node_kind(n) == NODE_TEXT .or. doc%node_kind(n) == NODE_CODE) s = s//doc%literal(n)
+      if (doc%first_child(n) /= 0_I4P) then
+         n = doc%first_child(n)
+         cycle
+      endif
+      do while (n /= node)
+         if (doc%next_sibling(n) /= 0_I4P) exit
+         n = doc%parent(n)
+      enddo
+      if (n == node) exit
+      n = doc%next_sibling(n)
+   enddo
+   endfunction md_text
 
    subroutine check_terminal_unknown
    !< Check 304: gnuplot's `unknown` terminal writes nothing and sets the ranges a plot would draw, GPVAL_X_MIN... as

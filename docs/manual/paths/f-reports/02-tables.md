@@ -49,3 +49,5 @@ and the figure the same script draws from the same file:
   with `sprintf` in the `using` field.
 - A computed field is named as written: put the quantity in the data file, with its name, when the header matters.
 - `splot` tables stay gnuplot's text: `markdown` refuses them.
+- A title or a label is text, not Markdown: `title '**fast**'` is written with its asterisks escaped, and the page
+  shows them. Put emphasis in the document around the table, not in the plot's titles.
