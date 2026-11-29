@@ -53,6 +53,7 @@ A table written by a script into the same page, appended after the program close
 
 - Close the page before a script appends to it, and reopen it with `position='append'` to go on writing.
 - Relative image paths are relative to the page: write the figures where the page is, or adjust the paths.
-- [BARUCH](https://github.com/szaghi/BARUCH), the Markdown reader and writer of this family of libraries, will write
-  such reports with a streaming writer (headings, lists, tables, escapes) when released; foresight does not depend on
-  it, and the `figure_info` above is all it needs.
+- [BARUCH](https://github.com/szaghi/BARUCH), the Markdown reader and writer of this family of libraries, is one of
+  foresight's dependencies (it is fetched with foresight), and its streaming writer `markdown_writer` writes such
+  reports block by block (headings, lists, tables, escapes): `use baruch` in the program that writes the page. The
+  `figure_info` above is all foresight gives it.

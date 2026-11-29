@@ -28,6 +28,7 @@ BeFoR64 = { git = "https://github.com/szaghi/BeFoR64", branch = "master" }
 FACE = { git = "https://github.com/szaghi/FACE", branch = "master" }
 PENF = { git = "https://github.com/szaghi/PENF", branch = "master" }
 StringiFor = { git = "https://github.com/szaghi/StringiFor", branch = "master" }
+BARUCH = { git = "https://github.com/szaghi/BARUCH", branch = "main" }
 
 [[test]]
 name = "foresight_datafile_test"
@@ -93,3 +94,8 @@ main = "foresight_info_test.F90"
 name = "foresight_cell_test"
 source-dir = "src/tests"
 main = "foresight_cell_test.F90"
+
+[[test]]
+name = "foresight_markdown_test"
+source-dir = "src/tests"
+main = "foresight_markdown_test.F90"

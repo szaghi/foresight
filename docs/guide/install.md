@@ -21,7 +21,7 @@ After installing, [check the install](#check-the-install) and [use the library](
 | **Operating system** | Linux, or another POSIX system | Tested in CI on Linux. foresight calls three POSIX functions through `bind(C)`: `rename`, `nanosleep`, `popen`. macOS is POSIX but not tested in CI. |
 | **Windows** | through [WSL 2](https://learn.microsoft.com/windows/wsl/) | WSL runs Linux, and foresight with it. Native Windows (MSVC or MinGW toolchains) is not supported: `nanosleep` and `popen` are not standard there. A page or PDF written in WSL opens in any Windows browser or viewer. |
 | **Build system** | one of [FoBiS](https://github.com/szaghi/FoBiS) 3.8+ or [fpm](https://fpm.fortran-lang.org) | The one-line installer installs FoBiS itself when it is missing (in a private environment, with Python 3.11+). No CMake or make build is shipped. |
-| **Dependencies** | none to install | PENF, BeFoR64, FACE and StringiFor are fetched by FoBiS or fpm, and bundled in the release tarball. |
+| **Dependencies** | none to install | PENF, BeFoR64, FACE, StringiFor and BARUCH are fetched by FoBiS or fpm, and bundled in the release tarball. |
 
 What foresight's outputs need:
 
@@ -72,7 +72,7 @@ gfortran $(pkg-config --cflags foresight) my_program.f90 $(pkg-config --libs for
 ```bash
 git clone https://github.com/szaghi/foresight
 cd foresight
-fobis fetch                                  # PENF, BeFoR64, FACE, StringiFor into src/third_party
+fobis fetch                                  # PENF, BeFoR64, FACE, StringiFor, BARUCH into src/third_party
 fobis build --mode foresight-static-gnu      # the library: lib/libforesight.a, its modules in lib/mod
 fobis build --mode foresight-gnu             # the command line tool: bin/foresight
 ```
@@ -94,13 +94,19 @@ gfortran -I foresight/lib/mod my_program.f90 foresight/lib/libforesight.a -o my_
 
 ### As a FoBiS dependency
 
-Declare foresight and PENF, its only dependency at compile time, in your project's `fobos`:
+Declare foresight and its dependencies at compile time in your project's `fobos` (`fobis fetch` is not transitive):
+PENF (kinds), BeFoR64 (base64 for the HTML pages), BARUCH (Markdown tables) and StringiFor with FACE, which BARUCH
+uses.
 
 ```ini
 [dependencies]
-deps_dir  = src/third_party
-PENF      = https://github.com/szaghi/PENF
-foresight = https://github.com/szaghi/foresight :: tag=v0.20.0
+deps_dir   = src/third_party
+PENF       = https://github.com/szaghi/PENF
+BeFoR64    = https://github.com/szaghi/BeFoR64
+FACE       = https://github.com/szaghi/FACE
+StringiFor = https://github.com/szaghi/StringiFor
+BARUCH     = https://github.com/szaghi/BARUCH :: branch=main
+foresight  = https://github.com/szaghi/foresight :: tag=v0.22.0
 ```
 
 ```bash

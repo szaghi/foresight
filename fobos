@@ -24,6 +24,8 @@ PENF       = https://github.com/szaghi/PENF :: branch=master
 BeFoR64    = https://github.com/szaghi/BeFoR64 :: branch=master
 FACE       = https://github.com/szaghi/FACE :: branch=master
 StringiFor = https://github.com/szaghi/StringiFor :: branch=master
+# the Markdown parser and writer (szaghi/foresight#8); its default branch is main
+BARUCH     = https://github.com/szaghi/BARUCH :: branch=main
 
 [modes]
 modes = tests-gnu tests-gnu-debug
@@ -36,7 +38,10 @@ modes = tests-gnu tests-gnu-debug
 $CSTATIC_GNU = -c -frealloc-lhs -std=f2018 -fall-intrinsics
 $CSTATIC_INT = -c -assume realloc_lhs -standard-semantics -std18
 $DEBUG_GNU   = -Og -g3 -Warray-bounds -Wcharacter-truncation -Wline-truncation -Wimplicit-interface -Wimplicit-procedure -Wunderflow -fcheck=all -fmodule-private -ffree-line-length-132 -fimplicit-none -fbacktrace -fdump-core -finit-real=nan -ffpe-trap=invalid,zero,overflow
-$DEBUG_INT   = -O0 -check all -debug all -warn all -extend-source 132 -traceback
+# ifx: every runtime check but bounds: ifx 2025.3 and 2026.2 report a false out-of-bounds on len() of a substring of a
+# deferred-length allocatable component (StringiFor's start_with, reached by BARUCH's parse: szaghi/BARUCH#3 B1);
+# back to -check all when the reproducer there prints 9 under -check bounds. gfortran and nvfortran check bounds.
+$DEBUG_INT   = -O0 -check all,nobounds -debug all -warn all -extend-source 132 -traceback
 # nvfortran, FIGURE's flags (szaghi/figure#15, K9): -Munixlogical at compile and link (.true. is C's 1, as ifx's
 # -fpscomp logicals); mixing it between compile and link breaks select type
 $CSTATIC_NVF = -c -Mstandard -Mfree -Munixlogical
@@ -46,7 +51,7 @@ $DEBUG_NVF   = -O0 -g -Mbounds -Ktrap=fp -traceback
 # rounding tie, 95.625 -> 95.62 in circles.svg)
 $NOFMA_NVF   = -Mnofma
 $OPTIMIZE    = -O2
-$EXDIRS      = PENF/src/tests/ PENF/src/third_party/ PENF/scripts/ PENF/docs/ BeFoR64/src/tests/ BeFoR64/src/third_party/ BeFoR64/scripts/ BeFoR64/docs/ FACE/src/tests/ FACE/src/third_party/ FACE/scripts/ FACE/docs/ StringiFor/src/tests/ StringiFor/src/third_party/ StringiFor/scripts/ StringiFor/docs/
+$EXDIRS      = PENF/src/tests/ PENF/src/third_party/ PENF/scripts/ PENF/docs/ BeFoR64/src/tests/ BeFoR64/src/third_party/ BeFoR64/scripts/ BeFoR64/docs/ FACE/src/tests/ FACE/src/third_party/ FACE/scripts/ FACE/docs/ StringiFor/src/tests/ StringiFor/src/third_party/ StringiFor/scripts/ StringiFor/docs/ BARUCH/src/tests/ BARUCH/src/third_party/ BARUCH/scripts/ BARUCH/docs/ BARUCH/notes/
 
 # main modes
 [tests-gnu]
@@ -192,7 +197,7 @@ rule_2 = rm -f *.gcov
 help   = Perform coverage analysis
 rule_1 = fobis build --mode tests-gnu-debug --coverage --force-compile
 rule_2 = bash scripts/run_tests.sh
-rule_3 = bash -c 'rm -f exe/obj/penf*.gcda exe/obj/befor64*.gcda exe/obj/face*.gcda exe/obj/stringifor*.gcda'
+rule_3 = bash -c 'rm -f exe/obj/penf*.gcda exe/obj/befor64*.gcda exe/obj/face*.gcda exe/obj/stringifor*.gcda exe/obj/baruch*.gcda'
 rule_4 = ./scripts/compute-coverage.sh
 
 [rule-makecoverage-analysis]
