@@ -22,7 +22,8 @@ title: E3. What foresight adds
 
 - `theme washi` and `theme night`: the light and dark colors of these pages.
 - `with gauge` instead of `with readout`: a dial.
-- `set table 'p.md' markdown` and `plot $P with table`: the data as a Markdown table ([F2](../f-reports/02-tables)).
+- `set table 'p.md' markdown` and `plot $P with table`: the data as a Markdown table ([F2](../f-reports/02-tables));
+  `plot 'p.md' using 1:2` reads it back (a `.md` file is read as its tables, a foresight extension gnuplot lacks).
 
 ## Pitfalls
 

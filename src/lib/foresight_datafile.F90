@@ -28,7 +28,7 @@ use, intrinsic :: ieee_arithmetic, only : ieee_is_nan, ieee_positive_inf, ieee_q
 use, intrinsic :: iso_fortran_env, only : iostat_end, iostat_eor
 use foresight_expression, only : expression_object, text_object => name_object
 use foresight_format, only : real_from_decimal
-use foresight_markdown, only : markdown_builder
+use foresight_markdown, only : markdown_builder, markdown_rows
 use penf, only : I4P, R8P
 
 implicit none
@@ -65,6 +65,8 @@ type :: datafile_object
    integer(I4P)                  :: nvalues = 0_I4P   !< Number of stored values.
    integer(I4P), allocatable     :: missing_cells(:)  !< Indexes in `values` of the cells holding the missing data
                                                       !< string (gnuplot `set datafile missing`), ascending.
+   logical                       :: header_row = .false. !< The first row of each dataset names the columns whatever
+                                                         !< `set datafile columnheaders` says (a Markdown table's).
    integer(I4P), allocatable     :: invalid_cells(:)  !< Indexes in `values` of the cells holding no number (empty,
                                                       !< `?`, words; not `NaN`, `inf`), ascending.
    contains
@@ -74,6 +76,7 @@ type :: datafile_object
       procedure, pass(self) :: default_using !< gnuplot default columns.
       procedure, pass(self) :: header_names  !< Header names of a dataset.
       procedure, pass(self) :: load          !< Read a file.
+      procedure, pass(self), private :: load_lines !< Read a file of lines.
       procedure, pass(self) :: matrix        !< Values as a matrix (gnuplot `matrix`).
       procedure, pass(self) :: missing_name  !< A header name of the fields found nowhere.
       procedure, pass(self) :: table         !< Evaluate `using` fields.
@@ -81,7 +84,45 @@ type :: datafile_object
 endtype datafile_object
 
 contains
-   subroutine load(self, file, iostat, iomsg, separator, label_column, missing, comments, keep_text, content, skip)
+   subroutine load(self, file, iostat, iomsg, separator, label_column, missing, comments, keep_text, content, skip, &
+                   markdown)
+   !< Read `file` (or `content`), replacing the current content, as `load_lines` does; with `markdown` the source is
+   !< Markdown (foresight's `set datafile markdown`, a `.md` file): each GFM table, read by BARUCH, is a dataset (two
+   !< blank lines between them, gnuplot's `index`), its header row the column names (`header_row`), its cells the
+   !< fields (their text: escapes removed, emphasis read through); the text around the tables is not data.
+   class(datafile_object),        intent(inout)        :: self      !< Data.
+   character(len=*),              intent(in)           :: file      !< File name.
+   integer(I4P),                  intent(out)          :: iostat    !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg     !< Error message.
+   character(len=*),              intent(in), optional :: separator !< Cell separator characters.
+   integer(I4P),                  intent(in), optional :: label_column !< Column kept as text, 0 for none.
+   character(len=*),              intent(in), optional :: missing   !< Missing data string, empty for none.
+   character(len=*),              intent(in), optional :: comments  !< Comment characters.
+   logical,                       intent(in), optional :: keep_text !< Keep the text of every cell.
+   character(len=*),              intent(in), optional :: content   !< Lines to read instead of the file's.
+   integer(I4P),                  intent(in), optional :: skip      !< First lines not read.
+   logical,                       intent(in), optional :: markdown  !< The source is Markdown: its tables are the data.
+   character(len=:), allocatable                       :: rows      !< The tables' rows, cells joined by a unit
+                                                                    !< separator.
+   logical                                             :: md        !< Markdown.
+
+   md = .false.
+   if (present(markdown)) md = markdown
+   if (md) then
+      call markdown_rows(file, rows, iostat, iomsg, content=content)
+      if (iostat /= 0_I4P) return
+      call self%load_lines(file, iostat, iomsg, separator=achar(31), label_column=label_column, missing=missing, &
+                           comments='', keep_text=keep_text, content=rows, skip=skip)
+      self%header_row = .true.
+   else
+      call self%load_lines(file, iostat, iomsg, separator=separator, label_column=label_column, missing=missing, &
+                           comments=comments, keep_text=keep_text, content=content, skip=skip)
+      self%header_row = .false.
+   endif
+   endsubroutine load
+
+   subroutine load_lines(self, file, iostat, iomsg, separator, label_column, missing, comments, keep_text, content, &
+                         skip)
    !< Read `file`, replacing the current content; cells are separated by whitespace, or by any of the `separator`
    !< characters when given and not empty; with `label_column` > 0 the text of that column of each row is kept. The
    !< cells equal to `missing` (blanks and double quotes around them removed; none if empty) are missing data, the
@@ -353,7 +394,7 @@ contains
       self%values(self%nvalues) = v
       self%first(self%nrows + 1_I4P) = self%nvalues + 1_I4P
       endsubroutine add_value
-   endsubroutine load
+   endsubroutine load_lines
 
    pure subroutine default_using(self, ux, uy)
    !< gnuplot default columns: `1:2`, or `0:1` for single-column data.

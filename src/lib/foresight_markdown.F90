@@ -9,7 +9,8 @@ module foresight_markdown
 !< (szaghi/foresight#8 D1, D2), so `*fast* run` reads back as those characters and `1. coarse` stays a paragraph. The
 !< Markdown ends with a blank line: a paragraph appended right after a table would otherwise be read as its row.
 !< Internal to the library: `use foresight` does not export it (#8 D7).
-use baruch, only : markdown_document, markdown_options, gfm_table_extension, NODE_PARAGRAPH, NODE_TEXT,           &
+use baruch, only : markdown_document, markdown_options, gfm_table_extension, NODE_PARAGRAPH, NODE_TEXT, NODE_CODE, &
+                   NODE_HTML_INLINE, NODE_SOFTBREAK, NODE_LINEBREAK,                                             &
                    NODE_GFM_TABLE, NODE_GFM_TABLE_ROW, NODE_GFM_TABLE_CELL, SLOT_GFM_TABLE_COLUMNS,              &
                    SLOT_GFM_ROW_HEADER, SLOT_GFM_CELL_ALIGN, GFM_ALIGN_NONE, GFM_ALIGN_RIGHT, BARUCH_OK
 use penf, only : I4P
@@ -17,6 +18,7 @@ use penf, only : I4P
 implicit none
 private
 public :: markdown_builder
+public :: markdown_rows
 
 character, parameter :: LF = achar(10) !< Line feed.
 
@@ -125,6 +127,113 @@ contains
    if (stat /= BARUCH_OK) return
    if (len(md) > 0) md = md//LF
    endfunction markdown
+
+   subroutine markdown_rows(file, rows, iostat, iomsg, content)
+   !< The GFM tables of a Markdown file (or of `content`, a datablock's text), read by BARUCH, as data lines: a line
+   !< per row (the header row first), its cells' texts joined by a unit separator (`achar(31)`: a cell may hold
+   !< blanks), two blank lines between two tables (gnuplot's datasets). The text around the tables is left out. No
+   !< table, or a file BARUCH cannot read, is an error naming the file.
+   character(*),              intent(in)           :: file    !< File name.
+   character(:), allocatable, intent(out)          :: rows    !< Data lines.
+   integer(I4P),              intent(out)          :: iostat  !< 0 on success.
+   character(:), allocatable, intent(out)          :: iomsg   !< Error message.
+   character(*),              intent(in), optional :: content !< The Markdown, instead of the file's.
+   type(markdown_document)                         :: doc     !< The source.
+   type(markdown_options)                          :: options !< CommonMark and GFM tables.
+   character(:), allocatable                       :: errmsg  !< BARUCH's message.
+   integer(I4P)                                    :: sweep   !< 1: the length, 2: the bytes.
+   integer(I4P)                                    :: n       !< Bytes so far.
+   integer(I4P)                                    :: t, r, c !< A table, a row, a cell.
+   integer(I4P)                                    :: tables  !< Tables met.
+   integer(I4P)                                    :: stat    !< BARUCH's status.
+
+   iostat = 0_I4P
+   iomsg = ''
+   rows = ''
+   if (present(content)) then
+      call doc%load(content)
+      stat = BARUCH_OK
+   else
+      call doc%load_file(file, stat=stat, errmsg=errmsg)
+   endif
+   if (stat /= BARUCH_OK) then
+      iostat = 1_I4P
+      iomsg = 'cannot read the Markdown file "'//file//'"'
+      return
+   endif
+   call options%register(gfm_table_extension())
+   call options%parse(doc)
+   ! two passes, the length then the bytes: a table of 10^5 rows is not grown by concatenation
+   do sweep = 1_I4P, 2_I4P
+      if (sweep == 2_I4P) then
+         deallocate(rows)
+         allocate(character(n) :: rows)
+      endif
+      n = 0_I4P
+      tables = 0_I4P
+      t = doc%first_child(doc%root())
+      do while (t /= 0_I4P)
+         if (doc%node_kind(t) == NODE_GFM_TABLE) then
+            tables = tables + 1_I4P
+            if (tables > 1_I4P) call put(achar(10)//achar(10))
+            r = doc%first_child(t)
+            do while (r /= 0_I4P)
+               c = doc%first_child(r)
+               do while (c /= 0_I4P)
+                  if (c /= doc%first_child(r)) call put(achar(31))
+                  call put(cell_text(doc, c))
+                  c = doc%next_sibling(c)
+               enddo
+               call put(achar(10))
+               r = doc%next_sibling(r)
+            enddo
+         endif
+         t = doc%next_sibling(t)
+      enddo
+   enddo
+   if (tables == 0_I4P) then
+      iostat = 1_I4P
+      iomsg = 'no Markdown table in "'//file//'"'
+   endif
+   contains
+      subroutine put(bytes)
+      !< Count, or write, bytes.
+      character(*), intent(in) :: bytes !< Bytes.
+
+      if (sweep == 2_I4P) rows(n + 1_I4P:n + len(bytes, kind=I4P)) = bytes
+      n = n + len(bytes, kind=I4P)
+      endsubroutine put
+   endsubroutine markdown_rows
+
+   function cell_text(doc, cell) result(text)
+   !< The text of a table cell: its text, code and raw HTML in order, emphasis and links read through, a line break a
+   !< blank.
+   type(markdown_document), intent(in) :: doc  !< Document.
+   integer(I4P),            intent(in) :: cell !< Cell.
+   character(:), allocatable           :: text !< Its text.
+   integer(I4P)                        :: n    !< A node inside it.
+
+   text = ''
+   n = doc%first_child(cell)
+   do while (n /= 0_I4P)
+      select case (doc%node_kind(n))
+      case (NODE_TEXT, NODE_CODE, NODE_HTML_INLINE)
+         text = text//doc%literal(n)
+      case (NODE_SOFTBREAK, NODE_LINEBREAK)
+         text = text//' '
+      endselect
+      if (doc%first_child(n) /= 0_I4P) then
+         n = doc%first_child(n)
+         cycle
+      endif
+      do while (n /= cell)
+         if (doc%next_sibling(n) /= 0_I4P) exit
+         n = doc%parent(n)
+      enddo
+      if (n == cell) exit
+      n = doc%next_sibling(n)
+   enddo
+   endfunction cell_text
 
    ! private
    subroutine prepare(self)

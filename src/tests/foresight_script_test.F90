@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(313)                           !< Per-check outcome.
+logical                       :: test_passed(314)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8322,6 +8322,7 @@ call check_math_labels
 call check_markdown_tables
 call check_markdown_hazards
 call check_markdown_cells
+call check_markdown_read
 call check_terminal_unknown
 call check_call_loop
 call check_libcerf
@@ -8926,6 +8927,72 @@ contains
    write(output_unit, '(A,I0,A,I0,A)') 'check 313: ', nheads, '/7 header names, ', good, '/7 cells read back as written'
    test_passed(313) = nheads == 7_I4P .and. good == 7_I4P
    endsubroutine check_markdown_cells
+
+   subroutine check_markdown_read
+   !< Check 314: Markdown tables read as data (szaghi/foresight#8 D4 A, D5 C): the goldens plotted back `with table`
+   !< (a `.md` file is read as its GFM tables, its header row the column names): every numeric cell equal to the written
+   !< one, `index 1` the second table, a column by name, `strcol` with the `\|` escape removed; a datablock written by
+   !< `set table $T markdown` read back with `set datafile markdown`.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: gold = 'src/tests/goldens/table_markdown_' !< The goldens, but their number.
+   character(len=*), parameter   :: out = 'foresight_script_test_md8_' !< The tables written back, but their number.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: good   !< Tables read back as expected.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set table '"//out//"1.txt'"//nl//"plot '"//gold//"1.md' index 0 using 1:2 with table"// &
+                             nl//"set table '"//out//"2.txt'"//nl//"plot '"//gold//"1.md' index 1 using 1:2 with table"// &
+                             nl//"set table '"//out//"3.txt'"//nl//"plot '"//gold//"3.md' using ""error"" with table"// &
+                             nl//"set table '"//out//"4.txt'"//nl//"plot '"//gold//"3.md' using (strcol(3)) with table"// &
+                             nl//"set table $T markdown"//nl//"set samples 3"//nl// &
+                             "plot [0:1] 2*x title 'line' with lines"//nl//"unset table"//nl// &
+                             "set datafile markdown"//nl//"set table '"//out//"5.txt'"//nl// &
+                             "plot $T using 1:2 with table"//nl//"unset table"//nl//"unset datafile markdown"//nl// &
+                             "set table '"//out//"6.txt'"//nl//"plot '"//gold//"4.md' using ""y"":(strcol(3)) with table"// &
+                             nl//"unset table", iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 314: '//iomsg
+   test_passed(314) = iostat == 0_I4P
+   if (.not. test_passed(314)) return
+   good = 0_I4P
+   if (same_words(1_I4P, '0 0 0.5 0.25 1 1')) good = good + 1_I4P
+   if (same_words(2_I4P, '0 1 0.5 0.5 1 0')) good = good + 1_I4P
+   if (same_words(3_I4P, '0.012 0.0031 0.00079')) good = good + 1_I4P
+   if (same_words(4_I4P, '32|64 64|128 128|256')) good = good + 1_I4P
+   if (same_words(5_I4P, '0 0 0.5 1 1 2')) good = good + 1_I4P
+   if (same_words(6_I4P, '0.012 coarse 0.0031 medium 0.00079 fine')) good = good + 1_I4P
+   write(output_unit, '(A,I0,A)') 'check 314: ', good, '/6 Markdown tables read back as data'
+   test_passed(314) = good == 6_I4P
+   endsubroutine check_markdown_read
+
+   function same_words(k, expected) result(same)
+   !< Check 314: the words of its table `k` written back equal `expected` (blanks and line ends not compared).
+   integer(I4P),     intent(in)  :: k        !< Table number.
+   character(len=*), intent(in)  :: expected !< Expected words, one blank between two.
+   logical                       :: same     !< Equal.
+   character(len=1)              :: digit    !< The table's number.
+   character(len=:), allocatable :: words    !< The words read, one blank between two.
+   character(len=:), allocatable :: text     !< The file.
+   integer(I4P)                  :: c        !< A character.
+   logical                       :: blank    !< The previous character was a blank.
+
+   write(digit, '(I1)') k
+   text = read_text('foresight_script_test_md8_'//digit//'.txt')
+   words = ''
+   blank = .true.
+   do c = 1_I4P, len(text, kind=I4P)
+      if (text(c:c) == ' ' .or. text(c:c) == new_line('a') .or. text(c:c) == achar(9)) then
+         blank = .true.
+      else
+         if (blank .and. len(words) > 0) words = words//' '
+         words = words//text(c:c)
+         blank = .false.
+      endif
+   enddo
+   same = words == expected
+   if (.not. same) write(error_unit, '(A)') 'check 314: table '//digit//' read back as "'//words//'", not "'// &
+                                            expected//'"'
+   endfunction same_words
 
    function md_text(doc, node) result(s)
    !< The text of a Markdown block or cell read by BARUCH: its text nodes and code spans in order, emphasis and links

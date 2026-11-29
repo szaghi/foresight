@@ -43,6 +43,8 @@ and the figure the same script draws from the same file:
 - `using 'cells':(sprintf('%.1f s', $4))`: a formatted column, its header the field as written.
 - `set table $T markdown` writes into a datablock: `print $T` shows it.
 - Append to an open report: `set table 'report.md' append markdown` ([F3](03-the-report)).
+- Read the table back: `plot 'pf02_runs.md' using 'cells':'error' with linespoints`: a `.md` file is read as its
+  tables, the header row the column names ([Reading Markdown tables](../../../guide/gnuplot/data#reading-markdown-tables)).
 
 ## Pitfalls
 

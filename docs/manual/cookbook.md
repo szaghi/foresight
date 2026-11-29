@@ -2258,6 +2258,17 @@ the paper's fonts, its math included. The texts are LaTeX source (`'$\zeta = 0.1
 column names, numbers right aligned: a report's table from the data of its figure. See
 [F2. Tables](/manual/paths/f-reports/02-tables).
 
+### A Markdown table as data
+
+<<< @/examples/snippets/cb_markdown_read.gp{gnuplot}
+
+<Plot name="cb_markdown_read" svg :width="560" :height="320" />
+
+A `.md` file is read as its GFM tables (foresight reads them with BARUCH): each table a dataset (`index 1` the
+second), its header row the column names, the text around the tables left out; `runs.md` is a report's page. A
+datablock written by `set table $T markdown` is read back with `set datafile markdown`. See
+[Data files](/guide/gnuplot/data#reading-markdown-tables).
+
 ### A figure's alternative text and caption
 
 <<< @/examples/snippets/pf01_figure.f90{fortran}

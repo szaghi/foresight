@@ -157,6 +157,22 @@ Markdown library, which escapes what Markdown would read otherwise: a title `*fa
 characters, `1. coarse` stays a paragraph, not a list, and a `|` in a cell does not split it. `splot` tables stay text: `markdown` refuses them. [F2. Tables](../../manual/paths/f-reports/02-tables)
 and [F3. The report](../../manual/paths/f-reports/03-the-report) use them in a report.
 
+### Reading Markdown tables
+
+```gnuplot
+plot 'runs.md' using 'cells':'error' with linespoints   # the GFM table of a Markdown page, by column name
+set datafile markdown                                  # datablocks (and any file) read as Markdown tables
+plot $T using 1:2 with lines                           # $T written by `set table $T markdown`
+unset datafile markdown
+```
+
+A foresight extension, the round trip of the tables above: a file whose name ends in `.md` or `.markdown`, and any
+file or datablock after `set datafile markdown` (until `unset datafile markdown`), is read as Markdown by BARUCH. Each
+GFM table is a dataset (two blank lines between them, so `index 1` is the second table), its header row the column
+names (no `set datafile columnheaders` needed: `using 'error'`, `columnheader`, `strcol('case')`), each cell a field
+whose text is the cell's (escapes removed: `32\|64` reads `32|64`; emphasis read through). The paragraphs, headings
+and lists around the tables are not data. A page with no table is an error naming it.
+
 ## Time data
 
 ```gnuplot

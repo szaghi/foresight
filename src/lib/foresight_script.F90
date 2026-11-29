@@ -285,6 +285,8 @@ type :: script_object
    logical                         :: textbox_drawn(0:3) = .true. !< `set style textbox [N]`: the boxed texts of style N
                                                                !< have their box (opaque, or a border: gnuplot's svg
                                                                !< draws the background then).
+   logical                         :: datafile_markdown = .false. !< `set datafile markdown` (foresight): files and
+                                                                   !< datablocks read as Markdown tables.
    logical                         :: column_headers = .false. !< `set datafile columnheaders`: the first row of each
                                                                !< dataset is a header.
    integer(I4P)                    :: samples = 100_I4P        !< Function samples, `set samples`.
@@ -454,6 +456,7 @@ contains
    self%missing = ''
    self%comments = '#'
    self%column_headers = .false.
+   self%datafile_markdown = .false.
    self%samples = 100_I4P
    self%isosamples = 10_I4P
    self%isosamples1 = 10_I4P
@@ -2195,7 +2198,7 @@ contains
       endblock
    else
       call data%table(fields, set_index, every, values, header=any(fields%name_count() > 0_I4P) .or. &
-                      self%column_headers)
+                      self%column_headers .or. data%header_row)
    endif
    ! the variables of an earlier stats with this prefix are forgotten first, as gnuplot
    do k = 1_I4P, size(BASES, kind=I4P)
@@ -2828,7 +2831,8 @@ contains
       iomsg = 'fit: '//iomsg
       return
    endif
-   call data%table(fields, set_index, every, values, header=any(fields%name_count() > 0_I4P) .or. self%column_headers)
+   call data%table(fields, set_index, every, values, header=any(fields%name_count() > 0_I4P) .or. self%column_headers &
+                   .or. data%header_row)
    allocate(use(size(values, 1)))
    use = .true.
    do k = 1_I4P, nvar + 1_I4P + merge(1_I4P, 0_I4P, weighted)
@@ -7349,7 +7353,7 @@ contains
       endif
       ! the first row of each dataset is a header as soon as one is used, as gnuplot
       headed = title_column >= 0_I4P .or. self%autotitle == 'columnhead' .or. any(fields%name_count() > 0_I4P) .or. &
-               self%column_headers .or. head_skipped
+               self%column_headers .or. head_skipped .or. data%header_row
       if (headed) then
          missing = data%missing_name(fields, set_index)
          if (len(missing) > 0) then
@@ -8504,6 +8508,7 @@ contains
       header = any(used%name_count() > 0_I4P)
       if (markdown) header = header .or. title_column >= 0_I4P .or. self%autotitle == 'columnhead' .or. &
                              self%column_headers .or. head_skipped
+      header = header .or. data%header_row
       if (has_table_if) then
          call data%table_lines(used, set_index, every, header, self%table_sep, is_datablock(self%table_file), lines, &
                                condition=table_if, markdown=markdown, titles=heads)
@@ -11081,6 +11086,7 @@ contains
    to%missing = from%missing
    to%comments = from%comments
    to%column_headers = from%column_headers
+   to%datafile_markdown = from%datafile_markdown
    to%samples = from%samples
    to%isosamples = from%isosamples
    to%isosamples1 = from%isosamples1
@@ -11513,6 +11519,7 @@ contains
    self%missing = ''
    self%comments = '#'
    self%column_headers = .false.
+   self%datafile_markdown = .false.
    self%samples = 100_I4P
    self%isosamples = 10_I4P
    self%isosamples1 = 10_I4P
@@ -13161,6 +13168,7 @@ contains
    character(len=*),              intent(in), optional :: content   !< Rows of a pseudo-file.
    character(len=:), allocatable                       :: lines     !< Datablock lines.
    logical                                             :: found     !< Datablock found.
+   logical                                             :: md        !< Read as Markdown tables.
 
    if (present(content)) then
       call data%load(file, iostat, iomsg, separator='', missing='', comments='#', keep_text=keep_text, content=content)
@@ -13175,10 +13183,14 @@ contains
          return
       endif
       call data%load(file, iostat, iomsg, separator=self%separator, missing=self%missing, comments=self%comments, &
-                     keep_text=keep_text, content=lines, skip=skip)
+                     keep_text=keep_text, content=lines, skip=skip, markdown=self%datafile_markdown)
    else
+      ! a Markdown file by its extension, or any file with `set datafile markdown` (foresight)
+      md = self%datafile_markdown
+      if (len(file) > 3) md = md .or. file(len(file) - 2:) == '.md' .or. file(len(file) - 2:) == '.MD'
+      if (len(file) > 9) md = md .or. file(len(file) - 8:) == '.markdown'
       call data%load(file, iostat, iomsg, separator=self%separator, missing=self%missing, comments=self%comments, &
-                     keep_text=keep_text, skip=skip)
+                     keep_text=keep_text, skip=skip, markdown=md)
    endif
    endsubroutine load_data
 
@@ -14079,6 +14091,12 @@ contains
          if (keyword(tokens(2)%text, 'columnheaders', 7_I4P) .or. keyword(tokens(2)%text, 'nocolumnheaders', 9_I4P)) &
             then
             self%column_headers = tokens(2)%text(1:2) /= 'no'
+            if (size(tokens) > 2) call self%set_command([tokens(1), tokens(3:)], iostat, iomsg)
+            return
+         endif
+         ! `markdown` (foresight): files and datablocks read as Markdown tables, whatever their names
+         if (tokens(2)%text == 'markdown' .or. tokens(2)%text == 'nomarkdown') then
+            self%datafile_markdown = tokens(2)%text == 'markdown'
             if (size(tokens) > 2) call self%set_command([tokens(1), tokens(3:)], iostat, iomsg)
             return
          endif
@@ -19573,9 +19591,11 @@ contains
             self%comments = '#'
          elseif (keyword(tokens(2)%text, 'columnheaders', 7_I4P)) then
             self%column_headers = .false.
+         elseif (tokens(2)%text == 'markdown') then
+            self%datafile_markdown = .false.
          else
             call fail('unset datafile: unsupported option "'//tokens(2)%text//'" (separator, missing, '// &
-                      'commentschars and columnheaders are)', iostat, iomsg)
+                      'commentschars, columnheaders and markdown are)', iostat, iomsg)
             return
          endif
          if (.not. no_more(tokens, 3_I4P, iostat, iomsg)) return
@@ -19585,6 +19605,7 @@ contains
       self%missing = ''
       self%comments = '#'
       self%column_headers = .false.
+      self%datafile_markdown = .false.
       return
    endif
    ! labels, arrows, objects take a tag (handled below)
