@@ -4,6 +4,39 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.22.0] — 2026-11-29
+### Added
+- **script**: Set terminal unknown
+
+- **math**: The libcerf functions
+
+- **script**: Test palette and test terminal
+
+- **script**: Watchpoints
+
+- **data**: PNG images read as data
+
+- **data**: Binary data of several records, EDF files, inline binary data
+
+- **math**: Gnuplot's complex functions
+
+
+### Documentation
+- **about**: The three paths drawn around foresight's icon
+
+- V0.22.0's demos
+
+
+### Fixed
+- **script**: Break and continue at the top level of a called script
+
+- **cli**: Report the page of a test palette
+
+- **image**: Infinite values at the palette's ends; smooth images on request
+
+- **axes**: The color box at gnuplot's place
+
+
 ## [0.21.0] — 2026-11-28
 ### Changed
 - **backend**: Gnuplot's character cell per device
