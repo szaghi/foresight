@@ -7,6 +7,6 @@ character(len=12)             :: number !< Figure number.
 figures = figures + 1_I4P
 write(number, '(I0)') figures
 name = info%file(index(info%file, '/', back=.true.) + 1:)
-write(md, '(A)') '!['//info%alt//']('//name//')', '', &
-                 '*Figure '//trim(number)//'. '//info%caption//'*', ''
+call md%paragraph('!'//md%md_link(info%alt, name), raw=.true.)
+call md%paragraph(md%md_emph('Figure '//trim(number)//'. '//info%caption), raw=.true.)
 endsubroutine add_figure

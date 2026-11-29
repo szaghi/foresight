@@ -1,10 +1,12 @@
 !run pf_report pf_report && ls report
 !run pf_report-head head -n 16 report/report.md
 program pf_report
-!< A run report in Markdown, written by the program that has the results: three figures with their alternative texts
-!< and captions (`save(file, info=meta)`), a table of statistics written with `write`, and a table of the history
-!< written by a script (`set table ... append markdown`) into the same page. It reads the logs of solver.f90.
+!< A run report in Markdown, written by the program that has the results with BARUCH's streaming writer: three
+!< figures with their alternative texts and captions (`save(file, info=meta)`), a table of statistics, and a table of
+!< the history written by a script (`set table ... append markdown`) into the same page. It reads the logs of
+!< solver.f90.
 use foresight, only : figure_info, figure_object, script_object, stats, stats_result, I4P, R8P
+use baruch, only : markdown_writer, GFM_ALIGN_NONE, GFM_ALIGN_RIGHT
 implicit none
 character(len=*), parameter   :: page = 'report/report.md' !< The report.
 character(len=1), parameter   :: nl = new_line('a')        !< New line.
@@ -14,16 +16,18 @@ type(figure_info)             :: meta                      !< What the page need
 type(stats_result)            :: r                         !< Statistics of a column.
 character(len=:), allocatable :: iomsg                     !< Error message.
 integer(I4P)                  :: iostat                    !< Error status.
-integer(I4P)                  :: md                        !< The report's unit.
+type(markdown_writer)         :: md                        !< The report.
+character(len=32)             :: row(5)                    !< A row of the statistics table.
+integer(I4P)                  :: unit                      !< The report, reopened.
 integer(I4P)                  :: figures = 0_I4P           !< Figures written.
 real(R8P)                     :: it(120), rho(120), mom(120), energy(120), cd(120), dcd(120) !< The log.
 
 call read_log
 call execute_command_line('mkdir -p report')
-open(newunit=md, file=page, status='replace', action='write')
-write(md, '(A)') '# Run report', '', &
-                 'The pretend flow solver of path A: 120 iterations, a restart at iteration 60. This page, its '// &
-                 'figures and its tables were written by `pf_report.f90`.', ''
+call md%open(page)
+call md%heading(1, 'Run report')
+call md%paragraph('The pretend flow solver of path A: 120 iterations, a restart at iteration 60. This page, its '// &
+                  'figures and its tables were written by '//md%md_code('pf_report.f90')//'.', raw=.true.)
 
 !region script-figure
 ! a figure drawn by a script: its caption set there, its information from the figure the script built
@@ -69,18 +73,29 @@ call add_figure(meta)
 !region stats-table
 ! a table written by the program: statistics of the last 60 iterations
 r = stats(cd(61:))
-write(md, '(A)') '## Statistics', '', 'The last 60 iterations, after the restart.', '', &
-                 '| quantity | mean | standard deviation | min | max |', '| --- | --: | --: | --: | --: |'
-write(md, '(A,4(" | ",F8.5)," |")') '| drag coefficient', r%y%mean, r%y%stddev, r%y%min, r%y%max
+call md%heading(2, 'Statistics')
+call md%paragraph('The last 60 iterations, after the restart.')
+row = [character(len=32) :: 'quantity', 'mean', 'standard deviation', 'min', 'max']
+call md%begin_table(row, align=[GFM_ALIGN_NONE, GFM_ALIGN_RIGHT, GFM_ALIGN_RIGHT, GFM_ALIGN_RIGHT, GFM_ALIGN_RIGHT])
+row(1) = 'drag coefficient'
+write(row(2:5), '(F8.5)') r%y%mean, r%y%stddev, r%y%min, r%y%max
+call md%table_row(row)
 r = stats(log10(rho(61:)))
-write(md, '(A,4(" | ",F8.3)," |")') '| log10 continuity residual', r%y%mean, r%y%stddev, r%y%min, r%y%max
-write(md, '(A)') ''
+row(1) = 'log10 continuity residual'
+write(row(2:5), '(F8.3)') r%y%mean, r%y%stddev, r%y%min, r%y%max
+call md%table_row(row)
+call md%end_table
 !endregion stats-table
 
 !region script-table
 ! a table written by a script into the page: the history every 20 iterations, its header from the CSV's
-write(md, '(A)') '## History', '', 'Every 20 iterations, from `run.csv`.', ''
-close(md)
+call md%heading(2, 'History')
+call md%paragraph('Every 20 iterations, from '//md%md_code('run.csv')//'.', raw=.true.)
+call md%finish
+! the blank line that ends the paragraph before the script's table (a table right after it would be read as its text)
+open(newunit=unit, file=page, position='append', action='write')
+write(unit, '(A)') ''
+close(unit)
 call gp%run_text("set datafile separator comma; set datafile columnheaders"//nl// &
                  "set table '"//page//"' append markdown"//nl// &
                  "plot 'run.csv' every 20 using 1:""continuity"":""momentum"":""cd"" with table"//nl// &
@@ -99,8 +114,8 @@ contains
    figures = figures + 1_I4P
    write(number, '(I0)') figures
    name = info%file(index(info%file, '/', back=.true.) + 1:)
-   write(md, '(A)') '!['//info%alt//']('//name//')', '', &
-                    '*Figure '//trim(number)//'. '//info%caption//'*', ''
+   call md%paragraph('!'//md%md_link(info%alt, name), raw=.true.)
+   call md%paragraph(md%md_emph('Figure '//trim(number)//'. '//info%caption), raw=.true.)
    endsubroutine add_figure
    !endregion add-figure
 

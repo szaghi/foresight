@@ -37,9 +37,10 @@ A table written by a script into the same page, appended after the program close
 
 ## Why it works
 
-- The report is plain Markdown written with `write`: no dependency, the program decides what is said. The figures and
-  tables are files next to it, referenced relatively, so the directory moves as a whole (to a wiki, a repository, a
-  web page).
+- The report is written block by block by BARUCH's streaming writer (`markdown_writer`, `use baruch`: foresight
+  fetches it as a dependency): headings, paragraphs, images, a table with its numbers right aligned (`align=`), each
+  text escaped as Markdown needs and the file flushed after each block. The figures and tables are files next to it,
+  referenced relatively, so the directory moves as a whole (to a wiki, a repository, a web page).
 - Scripts and library meet in the same program: `gp%figure` is the figure a script built, saved again with `info` to
   read its alternative text and caption.
 - The numbers in the text come from the run, not from a copy: a new run writes a new report.
@@ -51,9 +52,8 @@ A table written by a script into the same page, appended after the program close
 
 ## Pitfalls
 
-- Close the page before a script appends to it, and reopen it with `position='append'` to go on writing.
+- `finish` the writer before a script appends to the page, and end the last paragraph with a blank line first: a table
+  written right after a paragraph is read as its text.
 - Relative image paths are relative to the page: write the figures where the page is, or adjust the paths.
-- [BARUCH](https://github.com/szaghi/BARUCH), the Markdown reader and writer of this family of libraries, is one of
-  foresight's dependencies (it is fetched with foresight), and its streaming writer `markdown_writer` writes such
-  reports block by block (headings, lists, tables, escapes): `use baruch` in the program that writes the page. The
-  `figure_info` above is all foresight gives it.
+- `markdown_writer` trims table cells: format the numbers (`write(row(2:5), '(F8.5)')`) and let `align=` line them up
+  in the rendered page.

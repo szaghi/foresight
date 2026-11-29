@@ -1,9 +1,13 @@
 program pf01_figure
-!< A figure and what a report needs of it: `save(file, info=meta)`, then the Markdown of the figure.
+!< A figure and what a report needs of it: `save(file, info=meta)`, then the Markdown of the figure, written by
+!< BARUCH's streaming writer (the alternative text and the caption escaped as Markdown needs).
+use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight, only : figure_info, figure_object, I4P, R8P
+use baruch, only : markdown_writer
 implicit none
-type(figure_object) :: fig     !< Figure.
-type(figure_info)   :: meta    !< What the report needs of it.
+type(figure_object)   :: fig     !< Figure.
+type(figure_info)     :: meta    !< What the report needs of it.
+type(markdown_writer) :: md      !< The Markdown, on the standard output.
 real(R8P)           :: t(50)   !< Time.
 integer(I4P)        :: k       !< Counter.
 
@@ -24,7 +28,8 @@ print '(A,F0.1,A,F0.1,A,F0.2,A,F0.2,A)', 'size:    ', meta%width_px, ' x ', meta
 print '(A)', 'alt:     '//meta%alt
 print '(A)', 'caption: '//meta%caption
 print '(A)', ''
-print '(A)', '!['//meta%alt//']('//meta%file//')'
-print '(A)', ''
-print '(A)', '*Figure 1. '//meta%caption//'*'
+call md%open(output_unit)
+call md%paragraph('!'//md%md_link(meta%alt, meta%file), raw=.true.)
+call md%paragraph(md%md_emph('Figure 1. '//meta%caption), raw=.true.)
+call md%finish
 endprogram pf01_figure

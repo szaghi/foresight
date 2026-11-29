@@ -20,8 +20,8 @@ The last 60 iterations, after the restart.
 
 | quantity | mean | standard deviation | min | max |
 | --- | --: | --: | --: | --: |
-| drag coefficient |  0.30105 |  0.00627 |  0.28394 |  0.31261 |
-| log10 continuity residual |   -4.079 |    0.781 |   -5.299 |   -2.615 |
+| drag coefficient | 0.30105 | 0.00627 | 0.28394 | 0.31261 |
+| log10 continuity residual | -4.079 | 0.781 | -5.299 | -2.615 |
 
 ## History
 

@@ -15,7 +15,8 @@ program that draws it.
 
 `save('pf01.svg', info=meta)` writes the figure and returns a `figure_info`: the file and its format, the size in
 pixels and in centimetres, an alternative text and the caption. The last three lines are the figure in a Markdown
-report: an image whose alternative text describes it, its caption in italics below.
+report, written by [BARUCH](https://github.com/szaghi/BARUCH)'s streaming writer (foresight's Markdown library): an
+image whose alternative text describes it, its caption in italics below.
 
 ## Why it works
 
@@ -25,6 +26,9 @@ report: an image whose alternative text describes it, its caption in italics bel
   3D plot says `Surface plot`.
 - `set_caption` (in scripts `set caption "..."`, a foresight extension) is not drawn: a caption belongs to the
   document, below the image or in LaTeX's `\caption`, where the document numbers it.
+- `md_link` and `md_emph` escape the texts as Markdown needs: the `[s]` of the alternative text is written `\[s\]`,
+  so the brackets stay text and do not end the image's description early; a `*` in a caption would not end the
+  emphasis.
 - The size in centimetres is the page size at 96 px to the inch, the size of the PDF page: what a converter needs to
   print the figure at its size ([F4](04-print-and-web)).
 
