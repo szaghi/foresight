@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.22.1] — 2026-11-29
+### Added
+- **markdown**: Tables and paragraphs written through BARUCH's tree writer
+
+- **datafile**: Markdown tables read as data through BARUCH
+
+
+### Changed
+- **table**: Set table markdown written by BARUCH
+
+- **datafile**: With table markdown written by BARUCH
+
+
 ## [0.22.0] — 2026-11-29
 ### Added
 - **script**: Set terminal unknown
