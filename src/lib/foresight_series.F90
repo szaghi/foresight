@@ -66,6 +66,10 @@ type :: series_object
                                                           !< the box width; 0 for none.
    real(R8P), allocatable        :: tips(:,:)  !< Second number pair per point (2, point): the tips of `vectors`, the
                                                !< length and angle [deg] of `arrows`.
+   real(R8P), allocatable        :: ztips(:)   !< Heights of the tips of 3D `vectors` (splot's z + dz), one per point.
+   real(R8P), allocatable        :: depth(:)   !< View depths of 3D circles and vectors once projected (the nearest
+                                               !< largest; a vector's farther end, gnuplot's zmin), for the hidden3d
+                                               !< painter.
    real(R8P), allocatable        :: shape(:,:) !< Ellipse major, minor diameter and angle [deg] (3, point); NaN
                                                !< diameters for the default size.
    integer(I4P)                  :: head = 1_I4P     !< Arrowheads: 0 none, 1 end, 2 start, 3 both.

@@ -293,6 +293,7 @@ splot: surfaces, views, hidden lines, pm3d, lighting, contours, voxels, maps.
   <Plot name="cb_view3d_arrows" svg :width="560" :height="400" caption="arrows and labels in 3D" />
   <Plot name="cb_view3d_sphere" svg :width="560" :height="420" caption="points on a sphere (set mapping)" />
   <Plot name="cb_view3d_hidden" svg :width="560" :height="400" caption="hidden lines (set hidden3d)" />
+  <Plot name="cb_view3d_molecule" svg :width="560" :height="400" caption="balls and sticks (circles and vectors)" />
   <Plot name="cb_view3d_label_colors" svg :width="560" :height="400" caption="labels in palette colors" />
   <Plot name="cb_view3d_contours" svg :width="560" :height="400" caption="contours and their values in 3D" />
   <Plot name="cb_view3d_pm3d" svg :width="560" :height="400" caption="a colored surface in 3D (pm3d)" />

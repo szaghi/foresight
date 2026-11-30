@@ -3104,8 +3104,9 @@ contains
    subroutine view3d_scene(self, f)
    !< The scene of a 3D view (foresight_scene3d), for the HTML viewer's mouse rotation: the base of the box and the z
    !< axis, the major ticks' labels and the axis labels, then each series' lines (its scans and, on a grid, the
-   !< crossing curves; contours on the base at its height) and points. pm3d surfaces are added as they are colored
-   !< (scene_quads). A sketch of the view: the static page stays foresight's drawing of the script's view.
+   !< crossing curves; contours on the base at its height), points, circles and vectors. pm3d surfaces are added as
+   !< they are colored (scene_quads). A sketch of the view: the static page stays foresight's drawing of the script's
+   !< view.
    class(axes_object), intent(inout) :: self  !< Panel.
    type(view3d_frame), intent(in)    :: f     !< The view.
    real(R8P)                         :: xa(2), ya(2) !< The x and y ends (axis values).
@@ -3115,6 +3116,7 @@ contains
    character(len=:), allocatable     :: color    !< A series' color.
    integer(I4P)                      :: s, k, j  !< Counters.
    integer(I4P)                      :: g, n     !< Grid scans, points per scan.
+   real(R8P)                         :: r        !< A circle's radius [px].
 
    xa = merge(10.0_R8P**f%x, f%x, f%log(1))
    ya = merge(10.0_R8P**f%y, f%y, f%log(2))
@@ -3191,6 +3193,31 @@ contains
                do k = 1_I4P, size(one%x, kind=I4P)
                   call sc%add_point(f, one%x(k), one%y(k), zs(k), color, &
                                     max(1.0_R8P, 0.5_R8P * one%style%point_diameter()))
+               enddo
+            endif
+            ! circles: round points of their radius in the script's view [px] (2% of the plot width by default)
+            if (one%style%with == WITH_CIRCLES .and. self%view3d%surface .and. allocated(one%radius)) then
+               do k = 1_I4P, size(one%x, kind=I4P)
+                  r = 0.0002_R8P * (f%bounds(2) - f%bounds(1))
+                  if (ieee_is_finite(one%radius(k))) &
+                     r = abs(one%radius(k)) * f%scale3d(1) * norm2(f%mat(1, 1:3)) * f%xscaler * 0.01_R8P
+                  if (allocated(one%colors)) then
+                     call sc%add_point(f, one%x(k), one%y(k), zs(k), trim(one%colors(k)), max(1.0_R8P, r))
+                  else
+                     call sc%add_point(f, one%x(k), one%y(k), zs(k), color, max(1.0_R8P, r))
+                  endif
+               enddo
+            endif
+            ! vectors: segments from the point to the tip
+            if (one%style%with == WITH_VECTORS .and. self%view3d%surface .and. allocated(one%tips)) then
+               do k = 1_I4P, size(one%x, kind=I4P)
+                  if (allocated(one%ztips)) then
+                     call sc%add_line(f, [one%x(k), one%tips(1, k)], [one%y(k), one%tips(2, k)], [zs(k), one%ztips(k)], &
+                                      color, one%style%linewidth, '')
+                  else
+                     call sc%add_line(f, [one%x(k), one%tips(1, k)], [one%y(k), one%tips(2, k)], [zs(k), zs(k)], &
+                                      color, one%style%linewidth, '')
+                  endif
                enddo
             endif
          endassociate
@@ -5258,7 +5285,7 @@ contains
    enddo
    ! the series as they are before their projection (one to one with those projected: pm3d and contours inserted)
    hraw = self%series
-   call view3d_project(self%series, f, self%view3d%surface)
+   call view3d_project(self%series, f, self%view3d%surface, self%view3d%hidden3d)
    ! set hidden3d: the grid surfaces as opaque quadrangles, painted back to front (their own lines not drawn)
    if (self%view3d%hidden3d .and. self%view3d%surface) call hidden_quads(hraw, f, self%series, qx, qy, qdepth, qcolor, &
                                                                          qlw)
@@ -5366,10 +5393,13 @@ contains
    call backend%begin_plot_area(area(1), area(3), area(2) - area(1), area(4) - area(3))
    do s = 1_I4P, size(self%series, kind=I4P)
       if (self%is_readout(s)) cycle
+      ! hidden3d: circles and vectors drawn below, far to near
+      if (self%view3d%hidden3d .and. allocated(self%series(s)%depth)) cycle
       call backend%begin_group('fs-series', series=s)
       call self%draw_series(backend, s, self%page_x, self%page_y, area, font_size)
       call backend%end_group
    enddo
+   if (self%view3d%hidden3d) call paint_depths
    call backend%end_plot_area
    call self%draw_view3d_frame(backend, f, .true., font_size, raw)
    call draw_titles_at3d(self, backend, f, raw, font_size)
@@ -5472,6 +5502,44 @@ contains
       if (allocated(self%arrows)) call draw_note_arrows(self%arrows, layer == 'front', backend, area, self%canvas, &
                                                         font_size, self%xaxis, self%yaxis, self%x2axis, self%y2axis)
       endsubroutine annotate3d
+
+      subroutine paint_depths
+      !< The circles and vectors of every series in one far-to-near order of their depths (gnuplot's hidden3d sorts its
+      !< edges by zmin, a circle a zero-length edge; equal depths in the order of the series), each in its series' group.
+      real(R8P),    allocatable :: keys(:)  !< Depths.
+      integer(I4P), allocatable :: owner(:,:) !< Series and point of each.
+      integer(I4P), allocatable :: by(:)    !< Far-to-near order.
+      integer(I4P)              :: m        !< Elements.
+      integer(I4P)              :: j        !< Point counter.
+      integer(I4P)              :: e        !< Element counter.
+      integer(I4P)              :: k        !< Series counter (not the host's).
+
+      m = 0_I4P
+      do k = 1_I4P, size(self%series, kind=I4P)
+         if (allocated(self%series(k)%depth)) m = m + size(self%series(k)%depth, kind=I4P)
+      enddo
+      if (m == 0_I4P) return
+      allocate(keys(m), owner(2, m))
+      m = 0_I4P
+      do k = 1_I4P, size(self%series, kind=I4P)
+         if (self%is_readout(k) .or. .not. allocated(self%series(k)%depth)) cycle
+         do j = 1_I4P, size(self%series(k)%depth, kind=I4P)
+            if (.not. (ieee_is_finite(self%series(k)%x(j)) .and. ieee_is_finite(self%series(k)%y(j)))) cycle
+            m = m + 1_I4P
+            ! equal depths (a bond's end at its atom, equal but for rounding) keep the order of the series and points
+            ! (gnuplot's sort keeps the order the edges were stored in): the depths rounded to 1e-9, the sort stable
+            keys(m) = anint(self%series(k)%depth(j) * 1.0e9_R8P)
+            owner(:, m) = [k, j]
+         enddo
+      enddo
+      if (m == 0_I4P) return
+      by = sorted(keys(1:m))
+      do e = 1_I4P, m
+         call backend%begin_group('fs-series', series=owner(1, by(e)))
+         call self%draw_series(backend, owner(1, by(e)), self%page_x, self%page_y, area, font_size, only=owner(2, by(e)))
+         call backend%end_group
+      enddo
+      endsubroutine paint_depths
    endsubroutine render_view3d
 
    subroutine draw_view3d_frame(self, backend, f, front, font_size, raw)
@@ -7441,9 +7509,9 @@ contains
    endassociate
    endfunction last_drawable
 
-   subroutine draw_series(self, backend, s, xaxis, yaxis, area, font_size)
+   subroutine draw_series(self, backend, s, xaxis, yaxis, area, font_size, only)
    !< Draw the `s`-th series in the plot area against its axes `xaxis` and `yaxis`; unplaceable points (NaN, non-positive
-   !< on log axes) break the line.
+   !< on log axes) break the line. `only`: that point alone (the circles and vectors of the hidden3d painter).
    class(axes_object),    intent(in)    :: self     !< Panel.
    class(backend_object), intent(inout) :: backend  !< Output device.
    integer(I4P),          intent(in)    :: s        !< Series index.
@@ -7451,6 +7519,7 @@ contains
    type(axis_object),     intent(in)    :: yaxis    !< Vertical axis of the series.
    real(R8P),             intent(in)    :: area(4)  !< Plot area: left, right, top, bottom [px].
    real(R8P),             intent(in)    :: font_size !< Font size [px], for the label offsets.
+   integer(I4P), optional, intent(in)   :: only     !< The one point drawn.
    logical, allocatable                 :: valid(:) !< Placeable points.
    logical, allocatable                 :: marked(:) !< Points marked (`pointinterval`).
    real(R8P), allocatable               :: u(:)     !< Unit abscissae.
@@ -7464,6 +7533,11 @@ contains
    associate(series => self%series(s))
       n = size(series%x, kind=I4P)
       valid = series%valid(xaxis, yaxis)
+      if (present(only)) then
+         do i = 1_I4P, n
+            if (i /= only) valid(i) = .false.
+         enddo
+      endif
       allocate(u(n), v(n))
       u = 0.0_R8P
       v = 0.0_R8P
@@ -12846,6 +12920,16 @@ contains
          zr(2) = max(zr(2), series(s)%z(i))
          found = .true.
       enddo
+      ! the tips of 3D vectors (gnuplot's autoscale over both ends)
+      if (allocated(series(s)%ztips)) then
+         do i = 1_I4P, size(series(s)%ztips, kind=I4P)
+            if (.not. ieee_is_finite(series(s)%ztips(i))) cycle
+            if (logarithmic .and. series(s)%ztips(i) <= 0.0_R8P) cycle
+            zr(1) = min(zr(1), series(s)%ztips(i))
+            zr(2) = max(zr(2), series(s)%ztips(i))
+            found = .true.
+         enddo
+      endif
       ! the ends of zerrorfill's errors (gnuplot's zlow, zhigh autoscale z)
       if (allocated(series(s)%zlow) .and. allocated(series(s)%zhigh)) then
          do i = 1_I4P, min(size(series(s)%zlow, kind=I4P), size(series(s)%zhigh, kind=I4P))
@@ -12967,11 +13051,12 @@ contains
    enddo
    endsubroutine corner_heights
 
-   subroutine view3d_project(series, f, surface)
+   subroutine view3d_project(series, f, surface, hidden)
    !< The 3D `series` projected on the page by the view `f` (project_series).
    type(series_object), intent(inout) :: series(:) !< Series.
    type(view3d_frame),  intent(in)    :: f         !< The view.
    logical,             intent(in)    :: surface   !< Surfaces drawn.
+   logical,             intent(in)    :: hidden    !< `set hidden3d`.
    real(R8P)                          :: lo(3)     !< Box start (linear spaces).
    real(R8P)                          :: hi(3)     !< Box end.
    integer(I4P)                       :: s         !< Series counter.
@@ -12983,26 +13068,28 @@ contains
       if (series(s)%contour_base) then
          ! the base plane may lie out of the z range (gnuplot's base_z below it by default): its contours kept
          call project_series(series(s), f, surface, [lo(1), lo(2), min(lo(3), f%base_z)], &
-                             [hi(1), hi(2), max(hi(3), f%base_z)])
+                             [hi(1), hi(2), max(hi(3), f%base_z)], hidden)
       else
-         call project_series(series(s), f, surface, lo, hi)
+         call project_series(series(s), f, surface, lo, hi, hidden)
       endif
    enddo
    endsubroutine view3d_project
 
-   subroutine project_series(one, f, surface, lo, hi)
+   subroutine project_series(one, f, surface, lo, hi, hidden)
    !< A 3D series projected on the page by the view `f` (gnuplot's map3d_xy, truncated to its terminal units): its x
    !< and y become page coordinates [px] (y negated, for the page axes of render_view3d). Points, dots and labels keep
    !< their points (out of the box `lo`-`hi`: undefined); lines and linespoints are their scans, then the crossing
    !< curves of a data grid (gnuplot's iso-curves), each segment clipped to the box (a segment from inside to outside
    !< ends on the box, one outside altogether is dropped); impulses are segments from z = 0 (clipped to the z range) to
-   !< the point. The per point arrays follow their points. `surface` false (`unset surface`) leaves the lines and
-   !< points undrawn.
+   !< the point. Circles are their centres in the box, the radius made pixels; vectors run from the point to the tip,
+   !< clipped to the box (`hidden`, `set hidden3d`: one with an end out of it is dropped, gnuplot's hidden3d edges). The
+   !< per point arrays follow their points. `surface` false (`unset surface`) leaves the lines and points undrawn.
    type(series_object), intent(inout) :: one       !< Series.
    type(view3d_frame),  intent(in)    :: f         !< The view.
    logical,             intent(in)    :: surface   !< Surfaces drawn.
    real(R8P),           intent(in)    :: lo(3)     !< Box start (linear spaces).
    real(R8P),           intent(in)    :: hi(3)     !< Box end.
+   logical,             intent(in)    :: hidden    !< `set hidden3d`.
    real(R8P), allocatable             :: px(:)     !< Projected abscissae.
    real(R8P), allocatable             :: py(:)     !< Projected ordinates.
    integer(I4P), allocatable          :: origin(:) !< The point each projected one comes from (0: a break).
@@ -13010,6 +13097,7 @@ contains
    real(R8P)                          :: b(3)      !< Segment end.
    real(R8P)                          :: t(2)      !< Clipped parameter range.
    real(R8P)                          :: q(2)      !< A page position [px].
+   real(R8P)                          :: v(3)      !< A view position.
    real(R8P)                          :: zb        !< Impulse base.
    integer(I4P)                       :: n         !< Points.
    integer(I4P)                       :: m         !< Projected points.
@@ -13081,6 +13169,65 @@ contains
          q = view3d_page(f, view3d_xyz(f, a(1), a(2), a(3), linear=.true.), truncate=.true.)
          px(i) = q(1)
          py(i) = -q(2)
+      enddo
+      call move_alloc(px, one%x)
+      call move_alloc(py, one%y)
+   case (WITH_CIRCLES)
+      ! the centres as points; the radius in x units made page pixels by the x scale of the view (gnuplot's
+      ! radius_scaler: the x axis normalized to -1..1, times the view's scale and xscaler), the circles round on the page
+      allocate(px(n), py(n), one%depth(n))
+      one%depth = 0.0_R8P
+      do i = 1_I4P, n
+         a = point(i)
+         px(i) = ieee_value(1.0_R8P, ieee_quiet_nan)
+         py(i) = px(i)
+         if (.not. (surface .and. .not. one%no_surface)) cycle
+         if (.not. all(ieee_is_finite(a))) cycle
+         if (.not. inbox(a)) cycle
+         v = view3d_xyz(f, a(1), a(2), a(3), linear=.true.)
+         q = view3d_page(f, v, truncate=.true.)
+         px(i) = q(1)
+         py(i) = -q(2)
+         one%depth(i) = v(3)
+      enddo
+      if (allocated(one%radius)) then
+         where (ieee_is_finite(one%radius)) &
+            one%radius = abs(one%radius) * f%scale3d(1) * norm2(f%mat(1, 1:3)) * f%xscaler * 0.01_R8P
+      endif
+      call move_alloc(px, one%x)
+      call move_alloc(py, one%y)
+   case (WITH_VECTORS)
+      ! each vector from its point to its tip (x + dx, y + dy, z + dz), clipped to the box, both ends projected
+      allocate(px(n), py(n), one%depth(n))
+      one%depth = 0.0_R8P
+      do i = 1_I4P, n
+         px(i) = ieee_value(1.0_R8P, ieee_quiet_nan)
+         py(i) = px(i)
+         if (.not. (surface .and. .not. one%no_surface)) cycle
+         if (.not. allocated(one%tips)) cycle
+         a = point(i)
+         if (allocated(one%ztips)) then
+            b = [view3d_lin(one%tips(1, i), f%log(1)), view3d_lin(one%tips(2, i), f%log(2)), &
+                 view3d_lin(one%ztips(i), f%log(3))]
+         else
+            b = [view3d_lin(one%tips(1, i), f%log(1)), view3d_lin(one%tips(2, i), f%log(2)), a(3)]
+         endif
+         if (.not. (all(ieee_is_finite(a)) .and. all(ieee_is_finite(b)))) cycle
+         if (hidden .and. .not. (inbox(a) .and. inbox(b))) cycle
+         t = [0.0_R8P, 1.0_R8P]
+         if (.not. clipped(a, b, t)) cycle
+         v = view3d_xyz(f, a(1) + t(1) * (b(1) - a(1)), a(2) + t(1) * (b(2) - a(2)), a(3) + t(1) * (b(3) - a(3)), &
+                        linear=.true.)
+         q = view3d_page(f, v)
+         px(i) = q(1)
+         py(i) = -q(2)
+         one%depth(i) = v(3)
+         v = view3d_xyz(f, a(1) + t(2) * (b(1) - a(1)), a(2) + t(2) * (b(2) - a(2)), a(3) + t(2) * (b(3) - a(3)), &
+                        linear=.true.)
+         q = view3d_page(f, v)
+         one%tips(1, i) = q(1)
+         one%tips(2, i) = -q(2)
+         one%depth(i) = min(one%depth(i), v(3))
       enddo
       call move_alloc(px, one%x)
       call move_alloc(py, one%y)

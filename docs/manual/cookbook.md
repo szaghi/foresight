@@ -1765,6 +1765,17 @@ points; `set view equal xyz` keeps it round. See [3D views](/guide/gnuplot/3d#_3
 takes the next linetype, so the Moebius strip shows its single side in two colors where it twists. See
 [3D views](/guide/gnuplot/3d#_3d-views).
 
+### Balls and sticks
+
+<<< @/examples/snippets/cb_view3d_molecule.gp{gnuplot}
+
+<Plot name="cb_view3d_molecule" svg :width="560" :height="400" />
+
+`splot ... with circles` draws a circle round on the page at each point, its radius (the fourth field) in x units;
+`with vectors` (x:y:z:dx:dy:dz) a segment to the tip, here a bond without a head. Under `set hidden3d` the atoms and
+bonds are drawn from the farthest to the nearest, as gnuplot's ball-and-stick molecules. See
+[3D views](/guide/gnuplot/3d#_3d-plots).
+
 ### Smoothed profiles in 3D
 
 <<< @/examples/snippets/cb_view3d_smooth.gp{gnuplot}

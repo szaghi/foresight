@@ -5268,7 +5268,9 @@ contains
    type(expression_object)                      :: zfield    !< The z field of a splot item.
    type(expression_object)                      :: wfield    !< The weight field of a splot item smoothed by acsplines.
    character(len=:), allocatable                :: smooth3d  !< splot's smoothing of the item's scans, empty for none.
-   real(R8P),        allocatable                :: w3(:)     !< Weights of the splot item's points (acsplines).
+   real(R8P),        allocatable                :: w3(:)     !< Weights of the splot item's points (acsplines), or the
+                                                                 !< z deltas of its vectors (`dz_read`).
+   logical                                      :: dz_read   !< The z deltas of splot's vectors read in `wfield`.
    logical                                      :: z_read    !< `zfield` read as the last column of the values.
    logical                                      :: one_column3d !< A splot of one data column: z, x and y the point
                                                                 !< and scan numbers.
@@ -6998,6 +7000,7 @@ contains
       endif
       ! data
       z_read = .false.
+      dz_read = .false.
       one_column3d = .false.
       shown_spec = spec
       if (splot_mode) then
@@ -7371,7 +7374,7 @@ contains
             call data%table(fields, set_index, every, values, header=headed, labels=labels2, label=label_field2)
          if (tic_col > 0_I4P) &
             call data%table(fields, set_index, every, values, header=headed, labels=ticlabels, label=tic_field)
-         if (z_read .and. smooth3d_on()) then
+         if (z_read .and. (smooth3d_on() .or. dz_read)) then
             call data%table([fields, wfield, zfield], set_index, every, values, header=headed, labels=xlabels, &
                             label=label_field, sets=row_sets)
          elseif (z_read) then
@@ -7381,7 +7384,7 @@ contains
             call data%table(fields, set_index, every, values, header=headed, labels=xlabels, label=label_field)
          endif
       else
-         if (z_read .and. smooth3d_on()) then
+         if (z_read .and. (smooth3d_on() .or. dz_read)) then
             call data%table([fields, wfield, zfield], set_index, every, values, header=headed, sets=row_sets)
          elseif (z_read) then
             call data%table([fields, zfield], set_index, every, values, header=headed, sets=row_sets)
@@ -7410,7 +7413,7 @@ contains
             endif
             values = values(:, 1:2)
          endif
-         if (smooth3d_on()) then
+         if (smooth3d_on() .or. dz_read) then
             w3 = values(:, size(values, 2))
             values = values(:, 1:size(values, 2) - 1)
          endif
@@ -7918,6 +7921,25 @@ contains
       call mark_last
       call fill_last
       if (z_read) call attach_z(z3, row_sets)
+      ! splot's circles: the radius does not widen the x autoscale (gnuplot's 3D autoscale takes the centres)
+      if (z_read .and. with == 'circles') then
+         associate(panel => self%figure%panels(self%figure%current))
+            if (size(panel%series) > 0) then
+               if (allocated(panel%series(size(panel%series))%xlow)) deallocate(panel%series(size(panel%series))%xlow)
+               if (allocated(panel%series(size(panel%series))%xhigh)) &
+                  deallocate(panel%series(size(panel%series))%xhigh)
+            endif
+         endassociate
+      endif
+      ! the tips of splot's vectors: z + dz (a 3D view projects them; a map view ignores them)
+      if (z_read .and. dz_read .and. with == 'vectors') then
+         associate(panel => self%figure%panels(self%figure%current))
+            if (size(panel%series) > 0) then
+               if (size(w3) == size(panel%series(size(panel%series))%x) .and. size(z3) == size(w3)) &
+                  panel%series(size(panel%series))%ztips = z3 + w3
+            endif
+         endassociate
+      endif
       if (zerr .and. z_read) then
          associate(panel => self%figure%panels(self%figure%current))
             if (size(zerr_lo) == size(panel%series(size(panel%series))%x)) then
@@ -8099,7 +8121,7 @@ contains
       !< `z_read`), the others the style's plot fields in their order, `spec` rewritten so (labels read their text field
       !< from it). gnuplot's defaults: 1:2:3 (1:2:3:4 labels, 1:2:3:4:5:6 vectors); a single data column is z, x and y the
       !< point and scan numbers (`scan_numbers`); `with image` takes x:y:value (z 0) or x:y:z:value; the z delta of
-      !< vectors is read and ignored (a map view). A matrix becomes rows x y z (`matrix_rows`), but a `matrix with image`
+      !< vectors is read apart in `wfield` (`dz_read`), as the acsplines weights. A matrix becomes rows x y z (`matrix_rows`), but a `matrix with image`
       !< without using stays plot's image of a matrix. `lc palette` colors by z unless a column follows the plot fields.
       character(len=:), allocatable        :: parts(:) !< The fields as written.
       character(len=:), allocatable        :: zspec    !< The z field as written.
@@ -8236,6 +8258,20 @@ contains
             return
          endif
          wfield = zfields(1)
+      elseif (with == 'vectors' .and. n >= 6_I4P) then
+         if (len(sampled) > 0 .and. pseudo /= 4_I4P) then
+            call parse_using(trim(parts(6)), zfields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, &
+                             self%symbols, sampled=sampled)
+         else
+            call parse_using(trim(parts(6)), zfields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, &
+                             self%symbols)
+         endif
+         if (iostat /= 0_I4P) then
+            iomsg = 'splot: '//iomsg
+            return
+         endif
+         wfield = zfields(1)
+         dz_read = .true.
       endif
       endsubroutine splot_columns
 

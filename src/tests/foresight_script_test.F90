@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(314)                           !< Per-check outcome.
+logical                       :: test_passed(315)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8331,6 +8331,7 @@ call check_watchpoints
 call check_binary_records
 call check_complex_functions
 call check_infinite_pixels
+call check_splot_circles
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9366,6 +9367,117 @@ contains
    open(newunit=unit, file=pdf)
    close(unit, status='delete')
    endsubroutine check_infinite_pixels
+
+   subroutine check_splot_circles
+   !< Check 315: splot `with circles` and `with vectors` in a 3D view (szaghi/foresight#10 triage, molecule.dem), as
+   !< gnuplot 6.0 draws them: the circle round on the page, its radius in x units by the view's x scale (31.33 px at
+   !< 600x480, view 60,30, x on [0:10]); the vector from z to z + dz; under hidden3d, a vector with an end out of the box
+   !< dropped and the circles and vectors drawn far to near; the circles' radius does not widen the x autoscale.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_c3d.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   character(len=:), allocatable :: rest   !< Page after a mark.
+   character(len=:), allocatable :: order  !< The series of the groups, in drawing order.
+   real(R8P)                     :: v(400) !< Numbers of a path.
+   integer(I4P)                  :: n      !< Numbers read.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+   integer(I4P)                  :: k      !< Position.
+   real(R8P)                     :: r      !< Radius [px].
+   real(R8P)                     :: cx     !< Centre [px].
+   real(R8P)                     :: cy     !< Centre [px].
+
+   call interpreter%init(scratch)
+   call interpreter%run_text('$A << EOD'//nl//'5 5 5'//nl//'2 8 9'//nl//'EOD'//nl// &
+                             "set terminal svg size 600,480"//nl//"set output '"//svg//"'"//nl//'unset key'//nl// &
+                             'set xrange [0:10]; set yrange [0:10]; set zrange [0:10]; set hidden3d'//nl// &
+                             'splot $A using 1:2:3:(1) with circles, $A using 1:2:3:(0):(0):(3) with vectors nohead'// &
+                             nl//'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 315: '//iomsg
+   test_passed(315) = iostat == 0_I4P
+   if (.not. test_passed(315)) return
+   page = read_text(svg)
+   ! the groups: the far circle (2,8,9), the near one (5,5,5), then the vector of the near one (the far one's tip at
+   ! z 12 is out of the box)
+   order = ''
+   rest = page
+   do
+      k = index(rest, 'class="fs-series" data-series="')
+      if (k == 0) exit
+      rest = rest(k + 31:)
+      order = order//rest(1:1)
+   enddo
+   test_passed(315) = order == '112'
+   if (.not. test_passed(315)) write(error_unit, '(A)') 'check 315: the groups drawn in the order '//order
+   ! the near circle: centre (300.00, 197.36) px, radius 31.33 px (gnuplot's)
+   rest = page(index(page, 'data-series="1"') + 15:)
+   rest = rest(index(rest, 'data-series="1"'):)
+   call path_numbers(rest(index(rest, ' d="') + 4:), v, n)
+   if (n >= 8) then
+      r = (maxval(v(1:n:2)) - minval(v(1:n:2))) * 300.0_R8P
+      cx = (maxval(v(1:n:2)) + minval(v(1:n:2))) * 300.0_R8P
+      cy = (maxval(v(2:n:2)) + minval(v(2:n:2))) * 240.0_R8P
+   else
+      r = 0.0_R8P
+      cx = 0.0_R8P
+      cy = 0.0_R8P
+   endif
+   if (abs(r - 31.33_R8P) > 0.05_R8P .or. abs(cx - 300.0_R8P) > 0.05_R8P .or. abs(cy - 197.36_R8P) > 0.05_R8P) then
+      write(error_unit, '(A,3F9.3)') 'check 315: the circle (radius, centre) ', r, cx, cy
+      test_passed(315) = .false.
+   endif
+   ! the vector: (300.00, 197.36) to (300.00, 156.97) px
+   rest = page(index(page, 'class="fs-vectors"'):)
+   call path_numbers(rest(index(rest, ' d="') + 4:), v, n)
+   if (n /= 4) then
+      write(error_unit, '(A,I0)') 'check 315: numbers in the vector path ', n
+      test_passed(315) = .false.
+   elseif (abs(v(1) * 600.0_R8P - 300.0_R8P) > 0.05_R8P .or. abs(v(2) * 480.0_R8P - 197.36_R8P) > 0.05_R8P .or. &
+           abs(v(4) * 480.0_R8P - 156.97_R8P) > 0.05_R8P) then
+      write(error_unit, '(A,4F9.3)') 'check 315: the vector ', v(1:4)
+      test_passed(315) = .false.
+   endif
+   ! the autoscale: the centres, 2 to 5 (2D circles widen it to 1 to 6)
+   call interpreter%run_text('set autoscale'//nl//"set output '"//svg//"'"//nl// &
+                             'splot $A using 1:2:3:(1) with circles'//nl// &
+                             'if (GPVAL_X_MIN != 2 || GPVAL_X_MAX != 5) { no_such_command }'//nl// &
+                             'plot $A using 1:2:(1) with circles'//nl// &
+                             'if (GPVAL_X_MIN != 1 || GPVAL_X_MAX != 6) { no_such_command }'//nl//'set output', &
+                             iostat, iomsg)
+   if (iostat /= 0_I4P) then
+      write(error_unit, '(A)') 'check 315: the autoscale of circles: '//iomsg
+      test_passed(315) = .false.
+   endif
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_splot_circles
+
+   subroutine path_numbers(d, v, n)
+   !< The numbers of an SVG path `d` (up to its closing quote), its commands, commas and line breaks read as blanks.
+   character(len=*), intent(in)  :: d    !< Path data and what follows.
+   real(R8P),        intent(out) :: v(:) !< Numbers.
+   integer(I4P),     intent(out) :: n    !< Numbers read.
+   character(len=:), allocatable :: t    !< The path data.
+   integer(I4P)                  :: i    !< Character.
+   integer(I4P)                  :: ios  !< Read status.
+
+   t = d(1:max(0, index(d, '"') - 1))
+   do i = 1_I4P, len(t, kind=I4P)
+      if (scan(t(i:i), 'MLZz,') > 0 .or. iachar(t(i:i)) < 32) t(i:i) = ' '
+   enddo
+   n = 0_I4P
+   do
+      if (len_trim(t) == 0 .or. n >= size(v, kind=I4P)) exit
+      read(t, *, iostat=ios) v(n + 1_I4P)
+      if (ios /= 0_I4P) exit
+      n = n + 1_I4P
+      t = adjustl(t)
+      i = index(t, ' ')
+      if (i == 0) exit
+      t = t(i:)
+   enddo
+   endsubroutine path_numbers
 
    function table_rows(file) result(rows)
    !< The data rows of a table file, `|` after each (comments and blank lines dropped, trailing blanks too).
