@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(316)                           !< Per-check outcome.
+logical                       :: test_passed(317)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8334,6 +8334,7 @@ call check_complex_functions
 call check_infinite_pixels
 call check_splot_circles
 call check_default_columns
+call check_label_points
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9486,6 +9487,38 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_default_columns
+
+   subroutine check_label_points
+   !< Check 317: the point of `with labels point` is gnuplot 6.0's pt 1 whatever the item, `pt variable` takes its
+   !< column (pt_variable.dem's labels page), each drawn as a marker.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_lpt.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text('$D << EOD'//nl//'1 1 A 2 5'//nl//'2 2 B 3 6'//nl//'EOD'//nl// &
+                             "set terminal svg"//nl//"set output '"//svg//"'"//nl// &
+                             'plot $D using 1:2:3 with labels point, $D using 1:2:3 with labels point, '// &
+                             '$D using 1:2:3:5 with labels point pt variable'//nl//'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 317: '//iomsg
+   test_passed(317) = iostat == 0_I4P
+   if (.not. test_passed(317)) return
+   associate(series => interpreter%figure%panels(1)%series)
+      test_passed(317) = series(1)%style%pointtype == 1_I4P .and. series(2)%style%pointtype == 1_I4P
+      if (test_passed(317)) test_passed(317) = allocated(series(3)%point_types)
+      if (test_passed(317)) test_passed(317) = same(real(series(3)%point_types, R8P), [5, 6])
+   endassociate
+   page = read_text(svg)
+   ! markers, not round dots
+   test_passed(317) = test_passed(317) .and. index(page, 'class="fs-pts"') > 0 .and. &
+                      index(page, 'stroke-linecap="round"') == 0
+   if (.not. test_passed(317)) write(error_unit, '(A)') 'check 317: the points of labels differ'
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_label_points
 
    subroutine path_numbers(d, v, n)
    !< The numbers of an SVG path `d` (up to its closing quote), its commands, commas and line breaks read as blanks.

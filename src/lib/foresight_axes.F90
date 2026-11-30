@@ -8179,11 +8179,12 @@ contains
       integer(I4P)                  :: i     !< Point counter.
 
       associate(series => self%series(s))
-         ! the points in the item's lc, black without one (gnuplot), each its own size with `ps variable`
+         ! the points in the item's lc, black without one (gnuplot), each its own size and type with `ps variable` and
+         ! `pt variable`
          color = FRAME_COLOR
          if (allocated(series%point_color)) color = series%point_color
          if (series%text_point .and. any(valid)) then
-            if (allocated(series%point_sizes)) then
+            if (allocated(series%point_sizes) .or. allocated(series%point_types)) then
                call sized_dots(color, valid)
             else
                call backend%data_dots(pack(u, valid), pack(v, valid), color, series%style%point_diameter(), &

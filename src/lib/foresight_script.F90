@@ -9191,6 +9191,9 @@ contains
                kpt = last + panel%color_shift
                if (line%ptdef > 0_I4P) kpt = line%ptdef
                panel%series(last)%style%pointtype = modulo(kpt - 1_I4P, 15_I4P) + 1_I4P
+            case (WITH_LABELS)
+               ! the point of labels (`with labels point`): pt 1 whatever the item's linetype, as gnuplot 6.0
+               panel%series(last)%style%pointtype = 1_I4P
             endselect
          endif
          if (allocated(line%pi)) panel%series(last)%pointinterval = line%pi
