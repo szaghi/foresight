@@ -107,6 +107,9 @@ bash scripts/fidelity/corpus.sh bin/foresight mine --check   # which demos fores
 - A page gnuplot leaves blank, an output opened at a `pause` with nothing plotted after it (an empty file, or a page
   of one color), is no page when foresight writes nothing there either: it is listed as `gp blank`, not scored, and
   counted apart (most demos end with one).
+- A page of gnuplot's that is not well-formed XML draws nothing in a browser (Chrome shows a broken image): a bare `&`
+  or a control character in a text is repaired into `<page>.fixed.svg` and scored; a file of several documents (an
+  animation's frames written into one page) is listed as `gp broken`, not scored, and counted apart.
 - `compare.py BASE NEW` prints the totals over the pages both runs drew, the blank pages, the pages drawn or lost, and
   the pages worse by more than 0.005 (`--worse`); it exits 1 on a lost or a worse page. A layout change lists the
   reason of every worse page in its commit. `--tol 1e-4 --volatile scripts/fidelity/volatile.txt` checks a reproduction (the

@@ -9,7 +9,9 @@ weigh little, a moved axis, a missing key or a wrong range weighs a lot.
 Only the demos listed in $W/fs_TAG/demos.txt (written by run.sh) are scored. A page drawn by one program only scores
 1.0 and is flagged `gp only` or `fs only`. A page gnuplot leaves blank (an output opened at a `pause` with nothing
 plotted after it: an empty file, or a page of one color) that foresight does not write is no page: it is listed as
-`0.0000 page gp blank`, not scored, and counted apart.
+`0.0000 page gp blank`, not scored, and counted apart. A page of gnuplot's that is not well-formed XML draws nothing in
+a browser: a bare `&` or a control character in a text is repaired (`<page>.fixed.svg`, then scored); a file of several
+documents (an animation's frames) is `0.0000 page gp broken`, not scored, and counted apart.
 Writes $W/scores_TAG.txt, worst first: `score page [flag]`.
 
 $W is $FORESIGHT_FIDELITY (default ~/.cache/foresight-fidelity). Chrome is $FORESIGHT_CHROME, else Playwright's headless
@@ -20,8 +22,10 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET  # noqa: S405 - gnuplot's own local pages
 from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
@@ -61,6 +65,30 @@ def png(exe: str, svg: str) -> str:
     return out
 
 
+def readable(svg: str) -> str | None:
+    """The SVG a browser can draw for a page of gnuplot's: itself when it is well-formed XML; else a repaired copy
+    (``<page>.fixed.svg``) when gnuplot only left a bare ``&`` or a control character in a text; else None: a file
+    holding several documents (an animation's frames) draws nothing in a browser and matches no single page."""
+    with open(svg, "rb") as f:
+        data = f.read()
+    try:
+        ET.fromstring(data)
+        return svg
+    except ET.ParseError:
+        pass
+    fixed = re.sub(rb"&(?!(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9A-Fa-f]+);)", b"&amp;", data)
+    fixed = re.sub(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]", b"", fixed)
+    try:
+        ET.fromstring(fixed)
+    except ET.ParseError:
+        return None
+    out = svg[:-4] + ".fixed.svg"
+    if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(svg):
+        with open(out, "wb") as f:
+            f.write(fixed)
+    return out
+
+
 def small(path: str) -> Image.Image:
     """The page as a blurred 120x80 grayscale image."""
     return Image.open(path).convert("L").filter(ImageFilter.GaussianBlur(2)).resize((120, 80))
@@ -88,8 +116,12 @@ def score(exe: str, gp: str, fs: str, page: str) -> tuple[float, str, str]:
             return (0.0, page, "gp blank")
     if not (has_a and has_b):
         return (1.0, page, "gp only" if has_a else "fs only")
+    # gnuplot's page as a browser can draw it: repaired when possible, else not scored (counted apart)
+    drawable = readable(a)
+    if drawable is None:
+        return (0.0, page, "gp broken")
     try:
-        d = ImageStat.Stat(ImageChops.difference(small(png(exe, a)), small(png(exe, b)))).mean[0] / 255
+        d = ImageStat.Stat(ImageChops.difference(small(png(exe, drawable)), small(png(exe, b)))).mean[0] / 255
     except Exception as e:  # noqa: BLE001 - a page that does not rasterize is a score of 1, not a stop
         return (1.0, page, "error " + str(e)[:40])
     return (d, page, "")
@@ -118,8 +150,10 @@ def main() -> None:
             f.write(f"{d:.4f} {p} {n}\n")
     both = [r for r in rows if not r[2]]
     skipped = [r for r in rows if r[2] == "gp blank"]
+    broken = [r for r in rows if r[2] == "gp broken"]
     print(
-        f"score.py: {len(rows)} pages, {len(both)} drawn by both, {len(skipped)} blank in gnuplot (not scored); "
+        f"score.py: {len(rows)} pages, {len(both)} drawn by both, {len(skipped)} blank in gnuplot and {len(broken)} "
+        f"broken in gnuplot (not scored); "
         f"total {sum(r[0] for r in rows):.4f}, "
         f"mean of the drawn {sum(r[0] for r in both) / max(1, len(both)):.4f} -> {W}/scores_{tag}.txt"
     )
