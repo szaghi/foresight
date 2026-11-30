@@ -67,6 +67,8 @@ type :: series_object
    real(R8P), allocatable        :: tips(:,:)  !< Second number pair per point (2, point): the tips of `vectors`, the
                                                !< length and angle [deg] of `arrows`.
    real(R8P), allocatable        :: ztips(:)   !< Heights of the tips of 3D `vectors` (splot's z + dz), one per point.
+   integer(I4P)                  :: linetype = 0_I4P !< Default linetype of the series when added (0: unknown): its
+                                                     !< contour levels the next ones, as gnuplot.
    real(R8P), allocatable        :: depth(:)   !< View depths of 3D circles and vectors once projected (the nearest
                                                !< largest; a vector's farther end, gnuplot's zmin), for the hidden3d
                                                !< painter.

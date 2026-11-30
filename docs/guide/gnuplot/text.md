@@ -37,7 +37,7 @@ high, the cell of the label offsets too); a label with a point has its text move
 | `set style arrow N [default]` | the arrow options above but the position: the look of the arrows `as N`; `unset style arrow` forgets them |
 | `set object [N] rectangle from POS to\|rto POS` \| `rectangle center\|at POS size W,H` | `fc`/`fillcolor`, `fs`/`fillstyle` (as `set style fill`, `border lc C` included), `lw`, `dt` (a dashed border), `back`\|`front`\|`behind`, `clip`\|`noclip`, `default`; a rectangle in the page color (`fc bgnd`) with a black border, as gnuplot, or in the look of `set style rectangle` |
 | `set style rectangle` | `fc`, `fs`, `lw`, `dt`: the look of the rectangles set next (their layer is not taken, as gnuplot 6.0) |
-| `set object [N] circle [at POS] size R [arc [A:B]]` | as rectangle; empty with a black border; `R` in x axis values (round on the page), `radius R` the same, an arc a wedge from the centre |
+| `set object [N] circle [at POS] size R [arc [A:B]]` | as rectangle; empty with a black border; `R` in x axis values unless written (`radius graph 0.1`: of the plot's width), round on the page, `radius R` the same, an arc a wedge from the centre |
 | `set object [N] ellipse [at POS] size W,H [angle A]` | as circle; the axes in the units of x and y, turned by `A` in those units (gnuplot's `units xy`) |
 | `set object [N] polygon from POS to POS to POS ...` | as circle; in a [3D view](/guide/gnuplot/3d#_3d-views) `depthorder` sorts it with the pm3d quadrangles (`set pm3d depthorder`), `fc ls N` colors its back in line style N+1's; options without vertices change an existing one (or are accepted, nothing drawn) |
 | `set pixmap N "file.png"\|colormap NAME [at POS] [size W,H \| width W \| height H] [center]` | a PNG image, gnuplot 6.0's (`colormap NAME`: a column of the 256 colors of a `set colormap new NAME`, the first on top, a row from the left when more than twice as wide as high, gnuplot's colorbox of a named palette): `at` its lower left corner (`center` its centre), its own pixels without a size, `width` or `height` alone the other side by its aspect; W, H in any system (`first` by default, `char` cells); `behind`, `back`, `front` (the default) its layer; `unset pixmap N`, `unset pixmaps`. PNG only (gnuplot also reads JPEG and GIF); the SVG holds the file, text devices draw nothing |
@@ -45,7 +45,9 @@ high, the cell of the label offsets too); a label with a point has its text move
 `N` is a tag: an existing one is replaced, or changed when no position is given (`set object 3 fc rgb "red"`), as
 gnuplot; without it the next free tag. `rto` is relative to the previous point. Layers: `back` behind the data,
 `front` over the frame and the data, `behind` (objects) behind the grid too. Labels and arrows are not clipped, as
-gnuplot's; objects are clipped by the plot area (`noclip` lets them out), as gnuplot's. Objects whose points are all
+gnuplot's; objects are clipped by the plot area unless a coordinate is a screen or character one (`noclip` lets them
+out), as gnuplot's. A size (`size W,H`, `radius R`) is in `first` units unless written, whatever the centre's system,
+its second number in the first's system unless written (gnuplot 6.0). Objects whose points are all
 axis values are data geometry: the HTML page zooms them with the data; labels and arrows at axis values are hidden
 while zoomed, shown again by `a`, those in graph and screen coordinates stay in place. Text devices draw labels upright
 and fill objects with characters.

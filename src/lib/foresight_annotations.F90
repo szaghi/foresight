@@ -7,9 +7,9 @@ module foresight_annotations
 !< (character cells from the page's bottom left: 0.6 of the font size wide, the font size high, as the label offsets),
 !< as gnuplot.
 !<
-!< Labels and arrows are not clipped, as gnuplot's; objects are clipped by the plot area when both coordinates of
-!< every point are axis values (gnuplot's default `clip`), drawn in data space then (the interactive viewer zooms
-!< them with the data); else on the page. Layers: `back` (the default) behind the data, `front` over the frame,
+!< Labels and arrows are not clipped, as gnuplot's; objects are clipped by the plot area (gnuplot's default `clip`)
+!< unless a coordinate is a screen or character one: when both coordinates of every point are axis values they are
+!< drawn in data space (the interactive viewer zooms them with the data), else on the page, their outline cut there. Layers: `back` (the default) behind the data, `front` over the frame,
 !< `behind` (objects) behind the grid too.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use foresight_axis, only : axis_object
@@ -583,6 +583,108 @@ contains
    enddo
    endfunction in_space
 
+   pure function page_clipped(shape) result(yes)
+   !< Whether `shape`, drawn on the page, is clipped by the plot area: `clip`, and no point nor size in screen or
+   !< character coordinates (gnuplot: "clipped to the graph boundaries unless one or more vertices are given in screen
+   !< coordinates").
+   type(shape_object), intent(in) :: shape !< Object.
+   logical                        :: yes   !< Clipped.
+   integer(I4P)                   :: i     !< Point counter.
+
+   yes = shape%clip .and. allocated(shape%points)
+   if (.not. yes) return
+   do i = 1_I4P, size(shape%points, kind=I4P)
+      yes = yes .and. .not. on_page(shape%points(i))
+   enddo
+   if (shape%sized .or. trim(shape%kind) == 'circle' .or. trim(shape%kind) == 'ellipse') &
+      yes = yes .and. .not. on_page(shape%size)
+   contains
+      pure function on_page(p) result(page)
+      !< A coordinate of `p` in screen or character units.
+      type(place_object), intent(in) :: p    !< Position.
+      logical                        :: page !< On the page.
+
+      page = p%sx == 'screen' .or. p%sy == 'screen' .or. p%sx == 'character' .or. p%sy == 'character'
+      endfunction on_page
+   endfunction page_clipped
+
+   pure subroutine clip_to_area(px, py, area)
+   !< The polygon `px`, `py` [px, y down] cut by the plot area `area` (left, right, top, bottom), Sutherland-Hodgman:
+   !< empty when outside it.
+   real(R8P), allocatable, intent(inout) :: px(:)   !< Abscissae.
+   real(R8P), allocatable, intent(inout) :: py(:)   !< Ordinates.
+   real(R8P),              intent(in)    :: area(4) !< Plot area [px].
+   integer(I4P)                          :: e       !< Edge of the area.
+   real(R8P), parameter                  :: TOL = 1.0e-6_R8P !< Rounding allowance at the edges [px].
+
+   ! a polygon within the area (its edges on the area's included) as it is
+   if (all(px >= area(1) - TOL .and. px <= area(2) + TOL .and. py >= area(3) - TOL .and. py <= area(4) + TOL)) return
+   do e = 1_I4P, 4_I4P
+      if (size(px) == 0) return
+      call cut(e, px, py)
+   enddo
+   contains
+      pure function inside(x, y, edge) result(yes)
+      !< Whether (`x`, `y`) lies inside the area's `edge`.
+      real(R8P),    intent(in) :: x, y !< Point.
+      integer(I4P), intent(in) :: edge !< Edge: left, right, top, bottom.
+      logical                  :: yes  !< Inside.
+
+      select case (edge)
+      case (1_I4P)
+         yes = x >= area(1)
+      case (2_I4P)
+         yes = x <= area(2)
+      case (3_I4P)
+         yes = y >= area(3)
+      case default
+         yes = y <= area(4)
+      endselect
+      endfunction inside
+
+      pure subroutine cut(edge, px, py)
+      !< The polygon cut by one edge of the area.
+      integer(I4P),           intent(in)    :: edge  !< Edge.
+      real(R8P), allocatable, intent(inout) :: px(:) !< Abscissae.
+      real(R8P), allocatable, intent(inout) :: py(:) !< Ordinates.
+      real(R8P), allocatable   :: qx(:) !< Cut abscissae.
+      real(R8P), allocatable   :: qy(:) !< Cut ordinates.
+      real(R8P)                :: t     !< Crossing parameter.
+      integer(I4P)             :: n     !< Points.
+      integer(I4P)             :: m     !< Cut points.
+      integer(I4P)             :: i     !< Point.
+      integer(I4P)             :: j     !< Previous point.
+      logical                  :: a, b  !< The previous and the point inside.
+
+      n = size(px, kind=I4P)
+      allocate(qx(2_I4P * n), qy(2_I4P * n))
+      m = 0_I4P
+      do i = 1_I4P, n
+         j = merge(n, i - 1_I4P, i == 1_I4P)
+         a = inside(px(j), py(j), edge)
+         b = inside(px(i), py(i), edge)
+         if (a .neqv. b) then
+            ! the crossing of the edge
+            if (edge <= 2_I4P) then
+               t = (area(edge) - px(j)) / (px(i) - px(j))
+            else
+               t = (area(edge) - py(j)) / (py(i) - py(j))
+            endif
+            m = m + 1_I4P
+            qx(m) = px(j) + t * (px(i) - px(j))
+            qy(m) = py(j) + t * (py(i) - py(j))
+         endif
+         if (b) then
+            m = m + 1_I4P
+            qx(m) = px(i)
+            qy(m) = py(i)
+         endif
+      enddo
+      px = qx(1:m)
+      py = qy(1:m)
+      endsubroutine cut
+   endsubroutine clip_to_area
+
    pure function has_shapes(shapes, layer, data_space) result(yes)
    !< Whether any of `shapes` is of `layer` and in data space (`data_space`), or on the page.
    type(shape_object), intent(in) :: shapes(:)  !< Objects.
@@ -634,6 +736,8 @@ contains
       endif
       if (in_space(shapes(k)) .neqv. data_space) cycle
       call outline(shapes(k), px, py)
+      ! on the page, clipped (graph coordinates, no screen one): the outline cut by the plot area, as gnuplot
+      if (.not. data_space .and. page_clipped(shapes(k))) call clip_to_area(px, py, area)
       if (size(px) < 2) cycle
       if (trim(shapes(k)%layer) == 'fb' .and. size(px) >= 3) then
          ! gnuplot's do_polygon: the cross product of the first edge and of the corner before the last (y up)
@@ -722,9 +826,25 @@ contains
             py = [c(2), py]
          endif
       case ('ellipse')
-         ! the axes in the units of the size (x then y), rotated in those units, as gnuplot's `units xy`
+         ! the axes in the units of the size (x then y), rotated in those units, as gnuplot's `units xy`; a size in
+         ! other systems than the centre's (`at graph 1,0 size first 0.8, first 0.5`): its page size, rotated there
          deallocate(px, py)
          allocate(px(65), py(65))
+         if (shape%size%sx /= shape%points(1)%sx .or. shape%size%sy /= shape%points(1)%sy) then
+            ! the page pixels per unit of the size's systems, the rotation in those units
+            half = extent(shape%points(1), shape%size)
+            if (shape%size%x /= 0.0_R8P) half(1) = half(1) / abs(shape%size%x)
+            if (shape%size%y /= 0.0_R8P) half(2) = half(2) / abs(shape%size%y)
+            do i = 0_I4P, 64_I4P
+               t = 2.0_R8P * PI * real(i, R8P) / 64.0_R8P
+               associate(a => 0.5_R8P * shape%size%x, b => 0.5_R8P * shape%size%y, s => sin(shape%angle * PI / 180.0_R8P), &
+                         q => cos(shape%angle * PI / 180.0_R8P))
+                  px(i + 1_I4P) = c(1) + half(1) * (a * cos(t) * q - b * sin(t) * s)
+                  py(i + 1_I4P) = c(2) - half(2) * (a * cos(t) * s + b * sin(t) * q)
+               endassociate
+            enddo
+            return
+         endif
          do i = 0_I4P, 64_I4P
             t = 2.0_R8P * PI * real(i, R8P) / 64.0_R8P
             corner = shape%points(1)

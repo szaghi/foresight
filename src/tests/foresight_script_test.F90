@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(318)                           !< Per-check outcome.
+logical                       :: test_passed(321)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8336,6 +8336,9 @@ call check_splot_circles
 call check_default_columns
 call check_label_points
 call check_key_rows
+call check_object_clip
+call check_map_zclip
+call check_contour_linetypes
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9460,7 +9463,8 @@ contains
    subroutine check_default_columns
    !< Check 316: data plotted without `using` read as many columns as the style takes, as gnuplot 6.0 (circles.dem's
    !< radii): circles x:y:radius, boxes x:y:width, yerrorbars x:y:low:high, filledcurves x:y1:y2; the ranges with
-   !< `set autoscale fix` are gnuplot's (0.5..2.5, 0.75..2.25, 0..5, 1..4; two columns 1..2).
+   !< `set autoscale fix` are gnuplot's (0.5..2.5, 0.75..2.25, 0..5, 1..4; two columns 1..2); a hull or a smoothing
+   !< of filledcurves reads x:y (convex_hull.dem).
    character(len=1), parameter   :: nl = new_line('a') !< New line.
    character(len=*), parameter   :: svg = 'foresight_script_test_cols.svg' !< Output.
    character(len=:), allocatable :: iomsg  !< Error message.
@@ -9482,6 +9486,7 @@ contains
                              'if (GPVAL_Y_MIN != 1 || GPVAL_Y_MAX != 4) { print "filledcurves"; no_such_command }'//nl// &
                              'plot $E using 1:2 with circles'//nl// &
                              'if (GPVAL_X_MIN != 1 || GPVAL_X_MAX != 2) { print "two columns"; no_such_command }'//nl// &
+                             'plot $F convexhull with filledcurves, $F smooth unique with filledcurves'//nl// &
                              'set output', iostat, iomsg)
    if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 316: '//iomsg
    test_passed(316) = iostat == 0_I4P
@@ -9555,6 +9560,131 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_key_rows
+
+   subroutine check_object_clip
+   !< Check 319: objects as gnuplot 6.0 (clipobject.dem): a size or radius in `first` units unless written, the second
+   !< number in the first's system (an ellipse at graph 0.5,0.5 size 0.8, 0.5 is 144x60 px on a 360x240 px plot of
+   !< [-1:1]); an object in graph coordinates clipped by the plot area (a circle at graph 0,1 radius graph 0.1 its
+   !< quarter inside), one with a screen coordinate not.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_oclip.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   character(len=:), allocatable :: rest   !< Page after a mark.
+   real(R8P)                     :: v(400) !< Numbers of a path.
+   real(R8P)                     :: box(4, 3) !< Bounding boxes: x min, x max, y min, y max [px].
+   integer(I4P)                  :: n      !< Numbers read.
+   integer(I4P)                  :: k      !< Object.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set terminal svg size 600,400"//nl//"set output '"//svg//"'"//nl// &
+                             'set xrange [-1:1]; set yrange [-1:1]; unset key'//nl// &
+                             'set lmargin at screen 0.2; set rmargin at screen 0.8; set tmargin at screen 0.8; '// &
+                             'set bmargin at screen 0.2'//nl// &
+                             "set object 1 ellipse at graph 0.5, graph 0.5 size 0.8, 0.5 noclip fs solid fc 'red'"//nl// &
+                             "set object 2 circle at graph 0, graph 1 radius graph 0.1 fs solid fc 'green'"//nl// &
+                             "set object 3 circle at screen 0.2, screen 0.8 radius screen 0.1 fs solid fc 'blue'"//nl// &
+                             'plot 0'//nl//'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 319: '//iomsg
+   test_passed(319) = iostat == 0_I4P
+   if (.not. test_passed(319)) return
+   page = read_text(svg)
+   rest = page(index(page, 'class="fs-objects"'):)
+   box = 0.0_R8P
+   do k = 1_I4P, 3_I4P
+      rest = rest(index(rest, ' d="') + 4:)
+      call path_numbers(rest, v, n)
+      if (n >= 4) box(:, k) = [minval(v(1:n:2)), maxval(v(1:n:2)), minval(v(2:n:2)), maxval(v(2:n:2))]
+   enddo
+   ! the ellipse 144x60; the graph circle (radius 0.1 of the plot's width, 36 px) cut at the plot's left (120 px) and
+   ! top (80 px), a quarter 36x36; the screen one whole
+   test_passed(319) = abs(box(2, 1) - box(1, 1) - 144.0_R8P) < 0.5_R8P .and. abs(box(4, 1) - box(3, 1) - 60.0_R8P) < 0.5_R8P &
+                      .and. abs(box(1, 2) - 120.0_R8P) < 0.01_R8P .and. abs(box(3, 2) - 80.0_R8P) < 0.01_R8P .and. &
+                      abs(box(2, 2) - 156.0_R8P) < 0.5_R8P .and. abs(box(4, 2) - 116.0_R8P) < 0.5_R8P .and. &
+                      abs(box(2, 3) - box(1, 3) - 120.0_R8P) < 0.5_R8P
+   if (.not. test_passed(319)) write(error_unit, '(A,12F8.1)') 'check 319: the objects at ', box
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_object_clip
+
+   subroutine check_map_zclip
+   !< Check 320: a map view draws a surface's lines where its height lies on the z axis, as gnuplot 6.0 (clipobject.dem
+   !< p03): `splot 0` on `set log z` nothing, `splot x` on `set zrange [0:5]` only for x in 0..5.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_zclip.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   character(len=:), allocatable :: rest   !< The series.
+   real(R8P)                     :: v(4000) !< Numbers of a path.
+   integer(I4P)                  :: n      !< Numbers read.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set terminal svg size 600,400"//nl//"set output '"//svg//"'"//nl//'set view map; unset key'// &
+                             nl//'set xrange [-10:10]; set yrange [-10:10]; set log z; set zrange [.1:100]'//nl// &
+                             'splot 0'//nl//'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 320: '//iomsg
+   test_passed(320) = iostat == 0_I4P
+   if (.not. test_passed(320)) return
+   page = read_text(svg)
+   rest = page(index(page, 'data-series="1"'):)
+   rest = rest(:index(rest, '</g>'))
+   test_passed(320) = index(rest, ' d="') == 0 .and. index(rest, ' points="') == 0
+   if (.not. test_passed(320)) write(error_unit, '(A)') 'check 320: splot 0 drawn on a log z axis'
+   call interpreter%run_text("set output '"//svg//"'"//nl//'unset log z; set zrange [0:5]'//nl//'splot x'//nl// &
+                             'set output', iostat, iomsg)
+   test_passed(320) = test_passed(320) .and. iostat == 0_I4P
+   if (.not. test_passed(320)) return
+   page = read_text(svg)
+   rest = page(index(page, 'data-series="1"'):)
+   rest = rest(index(rest, ' points="') + 9:)
+   call path_numbers(rest, v, n)
+   ! the unit abscissae of x in 0..5 on [-10:10]: 0.5 to 0.75
+   test_passed(320) = n > 0 .and. minval(v(1:n:2)) >= 0.5_R8P - 1.0e-9_R8P .and. maxval(v(1:n:2)) <= 0.75_R8P + 1.0e-9_R8P
+   if (.not. test_passed(320)) write(error_unit, '(A,2F9.4)') 'check 320: splot x drawn over x ', minval(v(1:max(n,1):2)), &
+                                                             maxval(v(1:max(n,1):2))
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_map_zclip
+
+   subroutine check_contour_linetypes
+   !< Check 321: contour levels in their linetypes as gnuplot 6.0 (custom_contours.dem): `set cntrparam firstlinetype`
+   !< levels take the linetype's dash and its width times the surface's (lw 0.5 dt '.' on lw 2: width 1, dots 1,2.5);
+   !< under `set hidden3d offset -1` the underside is linetype 0, gray, and the levels keep the surface's next
+   !< linetypes (the second's color, #009e73, drawn).
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_cntlt.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set terminal svg"//nl//"set output '"//svg//"'"//nl// &
+                             'set contours; set view 67, 180, 1.42, 1.05; set xrange [1:7.6]; set yrange [1:7.6]'//nl// &
+                             "set linetype 101 lc 'black'"//nl//"set linetype 102 lc 'black' lw 0.5 dt '.'"//nl// &
+                             'set cntrparam first 101 sort'//nl//'splot x*y lw 2'//nl//'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 321: '//iomsg
+   test_passed(321) = iostat == 0_I4P
+   if (.not. test_passed(321)) return
+   page = read_text(svg)
+   test_passed(321) = index(page, 'stroke="#000000" stroke-width="1" stroke-linejoin="round" vector-effect="non-scaling'// &
+                                  '-stroke" stroke-dasharray="1,2.5"') > 0 .or. &
+                      index(page, 'stroke-width="1" stroke-dasharray="1,2.5"') > 0
+   if (.not. test_passed(321)) write(error_unit, '(A)') 'check 321: the dotted level differs'
+   call interpreter%run_text("set output '"//svg//"'"//nl//'set cntrparam firstlinetype 0; set hidden3d offset -1'//nl// &
+                             'splot x*y lw 2'//nl//'set output', iostat, iomsg)
+   test_passed(321) = test_passed(321) .and. iostat == 0_I4P
+   if (.not. test_passed(321)) return
+   page = read_text(svg)
+   test_passed(321) = index(page, '#808080') > 0 .and. index(page, '#009e73') > 0
+   if (.not. test_passed(321)) write(error_unit, '(A)') 'check 321: the hidden3d underside or the levels differ'
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_contour_linetypes
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.

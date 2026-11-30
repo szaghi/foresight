@@ -720,6 +720,7 @@ contains
    series%style%pointsize = self%point_scale
    ! gnuplot `set linetype`: the defaults of the series' linetype
    k = size(self%series, kind=I4P) + 1_I4P + self%color_shift
+   series%linetype = k
    if (k >= 1_I4P .and. k <= MAX_LINETYPES) then
       if (self%lt_lw(k) >= 0.0_R8P) series%style%linewidth = self%lt_lw(k)
       if (self%lt_dt(k) > 0_I4P) series%style%dashtype = self%lt_dt(k)
@@ -2880,7 +2881,16 @@ contains
       endif
       if (.not. pm3d .and. .not. (allocated(self%series(s)%z) .and. .not. self%view3d%surface) .and. &
           .not. self%series(s)%no_surface) then
-         call push(drawn, self%series(s))
+         if (allocated(self%series(s)%z) .and. (self%series(s)%style%draws_lines() .or. &
+                                                 self%series(s)%style%draws_points())) then
+            ! the lines and points of a surface where its height lies on the z axis, as gnuplot's map: a height the
+            ! log axis cannot place, or out of the z range set, breaks the line (`splot 0` on `set log z` draws nothing)
+            quads = self%series(s)
+            call z_clip(quads)
+            call push(drawn, quads)
+         else
+            call push(drawn, self%series(s))
+         endif
       elseif (allocated(self%series(s)%title) .and. .not. (pm3d .and. self%view3d%surface .and. &
                                                            .not. self%series(s)%no_surface)) then
          ! a surface not drawn keeps its key entry, a text alone (gnuplot's)
@@ -2910,6 +2920,38 @@ contains
       endif
    enddo
    call move_alloc(drawn, self%series)
+   contains
+      subroutine z_clip(one)
+      !< The points of `one` whose height is undefined, not placeable on a log z axis or out of the z range set made
+      !< undefined (NaN).
+      type(series_object), intent(inout) :: one  !< Series.
+      real(R8P)                          :: zlo  !< Lowest height kept.
+      real(R8P)                          :: zhi  !< Highest height kept.
+      logical                            :: bad  !< Point dropped.
+      integer(I4P)                       :: i    !< Point counter.
+
+      zlo = -huge(1.0_R8P)
+      zhi = huge(1.0_R8P)
+      associate(z => self%zaxis)
+         if (z%min_fixed .and. z%max_fixed) then
+            zlo = min(z%min_user, z%max_user)
+            zhi = max(z%min_user, z%max_user)
+         endif
+         if (z%plot_min_fixed .and. z%plot_max_fixed) then
+            zlo = min(z%plot_min, z%plot_max)
+            zhi = max(z%plot_min, z%plot_max)
+         endif
+         do i = 1_I4P, min(size(one%z, kind=I4P), size(one%x, kind=I4P))
+            bad = .not. ieee_is_finite(one%z(i))
+            if (.not. bad .and. z%log) bad = one%z(i) <= 0.0_R8P
+            if (.not. bad) bad = one%z(i) < zlo .or. one%z(i) > zhi
+            if (bad) then
+               one%x(i) = ieee_value(1.0_R8P, ieee_quiet_nan)
+               one%y(i) = one%x(i)
+            endif
+         enddo
+      endassociate
+      endsubroutine z_clip
    endsubroutine map_surfaces
 
    subroutine mask_polygons(self, mx, my)
@@ -4667,14 +4709,20 @@ contains
          lines%title = ''
       elseif (len(self%series(s)%title) == 0) then
          ! an untitled surface (`notitle`): its levels have no key entries either (gnuplot's title_is_suppressed)
+         ! the levels from the surface's own linetype (a linetype reserved later, hidden3d's underside, not counted)
          lt = s + self%color_shift + ic
+         if (self%series(s)%linetype > 0_I4P) lt = self%series(s)%linetype + ic
          if (self%contour%firstlinetype > 0_I4P) lt = self%contour%firstlinetype + ic - 1_I4P
          lines%style%color = default_color(lt, self%linecolors)
+         call level_dash(lt)
          lines%title = ''
       else
+         ! the levels from the surface's own linetype (a linetype reserved later, hidden3d's underside, not counted)
          lt = s + self%color_shift + ic
+         if (self%series(s)%linetype > 0_I4P) lt = self%series(s)%linetype + ic
          if (self%contour%firstlinetype > 0_I4P) lt = self%contour%firstlinetype + ic - 1_I4P
          lines%style%color = default_color(lt, self%linecolors)
+         call level_dash(lt)
          lines%title = contour_label(self%contour%format, level(c))
          lines%title_plain = .true.
       endif
@@ -4682,6 +4730,17 @@ contains
       r0 = r + 1_I4P
    enddo
    enddo
+   contains
+      subroutine level_dash(k)
+      !< The dash type and width of linetype `k` (`set linetype k lw W dt D`) on the level's lines, the width times the
+      !< surface's, as gnuplot's contour lines (probed: `lw 0.5` on an `lw 2` surface draws 1.0, its dots 1.0,2.5).
+      integer(I4P), intent(in) :: k !< Linetype.
+
+      if (k >= 1_I4P .and. k <= MAX_LINETYPES) then
+         if (self%lt_dt(k) > 0_I4P) lines%style%dashtype = self%lt_dt(k)
+         if (self%lt_lw(k) >= 0.0_R8P) lines%style%linewidth = lines%style%linewidth * self%lt_lw(k)
+      endif
+      endsubroutine level_dash
    endsubroutine contour_series
 
    subroutine surface_contours(self, series, dataset, cx, cy, cz, level, first)

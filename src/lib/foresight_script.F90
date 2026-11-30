@@ -7168,8 +7168,10 @@ contains
             elseif (with == 'boxes' .and. ncols >= 3_I4P) then
                ! x:y:width
                fields = plain_columns(first_columns(3_I4P))
-            elseif (with == 'filledcurves' .and. ncols >= 3_I4P .and. len(curve) == 0 .and. .not. allocated(base)) then
-               ! x:y1:y2, a band (gnuplot's x1 keeps x:y; its y1=V takes the band, which foresight refuses: both 1:2)
+            elseif (with == 'filledcurves' .and. ncols >= 3_I4P .and. len(curve) == 0 .and. .not. allocated(base) &
+                    .and. hull == 0_I4P .and. len(filter) == 0 .and. .not. binned) then
+               ! x:y1:y2, a band (gnuplot's x1 keeps x:y; its y1=V takes the band, which foresight refuses: both 1:2;
+               ! a hull or a smoothing of the points x:y, convex_hull.dem)
                fields = plain_columns(first_columns(3_I4P))
             else
                call data%default_using(ux, uy)
@@ -8497,6 +8499,7 @@ contains
       integer(I4P)              :: last  !< The item's series.
       integer(I4P)              :: n     !< Scans.
       integer(I4P)              :: r     !< Row.
+      integer(I4P)              :: under !< Linetype of the underside (hidden3d).
       integer(I4P), allocatable :: bounds(:,:) !< Scans: first and last point.
       integer(I4P), allocatable :: sets(:)     !< Their datasets.
       logical                   :: explicit    !< The item's color given (`lc ...`).
@@ -8530,9 +8533,17 @@ contains
          if (panel%view3d%hidden3d .and. panel%view3d%hidden_offset /= 0_I4P) then
             explicit = .false.
             if (allocated(line%lc)) explicit = len_trim(line%lc) > 0
-            if (.not. explicit) &
-               panel%series(last)%back_color = default_color(last + panel%color_shift + panel%view3d%hidden_offset, &
-                                                             panel%linecolors)
+            if (.not. explicit) then
+               under = last + panel%color_shift + panel%view3d%hidden_offset
+               if (under > 0_I4P) then
+                  panel%series(last)%back_color = default_color(under, panel%linecolors)
+               elseif (under == 0_I4P) then
+                  ! linetype 0 (`offset -1` of the first item): gnuplot's LT_AXIS, gray
+                  panel%series(last)%back_color = '#808080'
+               else
+                  panel%series(last)%back_color = '#000000'
+               endif
+            endif
             panel%color_shift = panel%color_shift + 1_I4P
          endif
          panel%series(last)%no_contours = item_nocontours
@@ -12865,7 +12876,7 @@ contains
       !< The words of `set object`.
       real(R8P)                     :: size2(2) !< Width and height.
       character(len=9)              :: system   !< System of a size.
-      character(len=9)              :: second_system !< System of a size's second number (ignored).
+      character(len=9)              :: second_system !< System of a size's second number.
       character(len=:), allocatable :: bad      !< Unknown fill word.
       character(len=:), allocatable :: fill     !< Fill words.
       type(place_object)            :: corner   !< A corner.
@@ -12919,18 +12930,18 @@ contains
             object%points(1) = p
             if (trim(object%kind) == 'rectangle') object%sized = .true.
          elseif (word == 'size' .or. (word == 'radius' .and. trim(object%kind) == 'circle')) then
-            ! `radius R` names a circle's size, as gnuplot
+            ! `radius R` names a circle's size, as gnuplot; in `first` units unless written (not the centre's system),
+            ! the second number in the first's unless written (gnuplot 6.0, probed)
             system = 'first'
-            if (allocated(object%points)) system = object%points(1)%sx
             ! the two numbers inline: nvfortran 26.9 -O2 read a stale `i` in an internal subroutine (pair) right after
             ! its sibling (coordinate) advanced it, and missed the comma
             call coordinate(size2(1), system)
             if (iostat /= 0_I4P) return
             size2(2) = 0.0_R8P
+            second_system = system
             if (i < size(tokens, kind=I4P)) then
                if (tokens(i + 1_I4P)%kind == TOKEN_COMMA) then
                   i = i + 1_I4P
-                  second_system = system
                   call coordinate(size2(2), second_system)
                   if (iostat /= 0_I4P) return
                endif
@@ -12938,8 +12949,7 @@ contains
             object%size%x = size2(1)
             object%size%y = size2(2)
             object%size%sx = system
-            object%size%sy = system
-            if (allocated(object%points)) object%size%sy = object%points(1)%sy
+            object%size%sy = second_system
             if (trim(object%kind) == 'rectangle') object%sized = .true.
          elseif (word == 'arc') then
             i = i + 1_I4P
