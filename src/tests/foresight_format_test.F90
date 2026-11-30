@@ -7,7 +7,7 @@ use foresight_format, only : decimal_of, decimal_str, fixed, format_check, forma
 use penf, only : I4P, I8P, R8P
 
 implicit none
-logical                       :: test_passed(28) !< Per-check outcome.
+logical                       :: test_passed(29) !< Per-check outcome.
 character(len=:), allocatable :: label           !< Formatted label.
 character(len=:), allocatable :: sup             !< Formatted superscript.
 integer(I8P)                  :: n               !< Decimal mantissa.
@@ -24,6 +24,9 @@ test_passed( 7) = fixed(-0.001_R8P, 2_I4P) == '0'
 test_passed( 8) = fixed(123.456789_R8P, 6_I4P) == '123.456789'
 test_passed( 9) = fixed(1.0e30_R8P, 2_I4P) == '100000000000'
 test_passed(10) = xml_escape('a<b & "c">') == 'a&lt;b &amp; &quot;c&quot;&gt;'
+! the control characters XML 1.0 forbids are dropped, tab and carriage return kept (gnuplot's charset.dem)
+test_passed(29) = xml_escape('a'//achar(1)//achar(27)//'b'//achar(9)//'c'//achar(13)//achar(31)) == &
+                  'ab'//achar(9)//'c'//achar(13)
 test_passed(11) = real_str(1.0_R8P) == '1e0'
 test_passed(12) = real_str(-1.23e-4_R8P) == '-1.23e-4'
 test_passed(13) = real_str(6.02214076e23_R8P) == '6.02214076e23'

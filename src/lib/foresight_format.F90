@@ -225,7 +225,9 @@ contains
    endfunction utf8_char
 
    pure function xml_escape(text) result(escaped)
-   !< Escape the XML special characters `&`, `<`, `>` and `"`, and new lines (`&#10;`: an attribute keeps them).
+   !< Escape the XML special characters `&`, `<`, `>` and `"`, and new lines (`&#10;`: an attribute keeps them). The
+   !< control characters XML 1.0 forbids, even as references (all below 32 but tab, line feed and carriage return), are
+   !< dropped: a page holding one is not XML, and a browser draws nothing of it (gnuplot's charset.dem writes them).
    character(len=*), intent(in)  :: text    !< Raw text.
    character(len=:), allocatable :: escaped !< Escaped text.
    integer(I4P)                  :: i       !< Character counter.
@@ -243,6 +245,8 @@ contains
          escaped = escaped//'&quot;'
       case (achar(10))
          escaped = escaped//'&#10;'
+      case (achar(0):achar(8), achar(11):achar(12), achar(14):achar(31))
+         ! not XML 1.0 characters: dropped
       case default
          escaped = escaped//text(i:i)
       endselect
