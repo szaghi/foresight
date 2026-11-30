@@ -138,7 +138,7 @@ def main() -> None:
         {
             os.path.basename(p)
             for p in glob.glob(gp + "/*_p*.svg") + glob.glob(fs + "/*_p*.svg")
-            if os.path.basename(p).rsplit("_p", 1)[0] in demos
+            if os.path.basename(p).rsplit("_p", 1)[0] in demos and not p.endswith(".fixed.svg")
         }
     )
     exe = chrome()

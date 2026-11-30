@@ -6,27 +6,29 @@
 0.1452 parallel_p03.svg 2.4 plot area wider and taller, axis labels higher than gnuplot's
 0.1046 histograms_p05.svg 2.6 stacked bars: layers differ from gnuplot's (data or stacking order), and 2.2's layout
 0.0955 colornames_p01.svg new text columns: the first cut at the page's left edge, columns shifted
+0.0856 pm3dcolors_p13.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
+0.0843 pm3dcolors_p19.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0818 pt_variable_p03.svg new labels with point ps/pt variable drawn as plain filled circles
 0.0813 histograms_p04.svg 2.6 stacked bars: layers differ from gnuplot's (data or stacking order), and 2.2's layout
-0.0799 polargrid_p01.svg 2.5 disc larger, outside key further right than gnuplot's
-0.0750 pm3dcolors_p13.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
+0.0795 polargrid_p01.svg 2.5 disc larger, outside key further right than gnuplot's
 0.0727 pm3d_p14.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0724 boxes3d_p05.svg known gnuplot's svg draws the lit pm3d boxes black; foresight colours them (to confirm on a png terminal)
 0.0714 histogram_colors_p01.svg 2.6 column-stacked layers differ, and 2.2's layout
-0.0712 pm3dcolors_p19.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0709 histograms2_p01.svg 2.2 plot area: room for rotated x tick labels, category x range, key below
+0.0708 pm3dcolors_p15.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0688 boxes3d_p06.svg known gnuplot's svg draws the lit pm3d boxes black; foresight colours them (to confirm on a png terminal)
 0.0686 datastrings_p04.svg floor no visible difference at the page's density
 0.0675 histograms_p08.svg 2.2 plot area: room for rotated x tick labels, category x range, key below
 0.0674 fillcrvs_p01.svg floor no visible difference at the page's density
 0.0667 parallel_p02.svg 2.4 plot area wider and taller, axis labels higher than gnuplot's
 0.0654 histograms2_p03.svg 2.2 plot area: room for rotated x tick labels, category x range, key below
-0.0650 polargrid_p02.svg 2.5 disc larger, outside key further right than gnuplot's
+0.0649 pm3dcolors_p17.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
+0.0647 polargrid_p02.svg 2.5 disc larger, outside key further right than gnuplot's
 0.0640 datastrings_p03.svg floor no visible difference at the page's density
-0.0640 histograms_p01.svg 2.2 plot area: room for rotated x tick labels, category x range, key below
 0.0640 datastrings_p02.svg floor no visible difference at the page's density
-0.0633 pm3dcolors_p15.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
+0.0635 pm3dcolors_p12.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0629 circles_p02.svg new foresight draws none of the transparent variable-radius circles
+0.0626 pm3dcolors_p18.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0621 histograms_p02.svg 2.2 plot area: room for rotated x tick labels, category x range, key below
 0.0616 3Dboxes_p01.svg known gnuplot's svg draws the lit pm3d boxes black; foresight colours them (to confirm on a png terminal)
 0.0615 kdensity2d_p01.svg known default data style lines (foresight scope decision; gnuplot points)
@@ -34,18 +36,16 @@
 0.0607 datastrings_p05.svg floor no visible difference at the page's density
 0.0606 layout_p05.svg 2.2 multiplot panels: x tick labels rotated where gnuplot keeps them flat; xlabel lost
 0.0604 histograms_p07.svg 2.2 plot area: room for rotated x tick labels, category x range, key below
-0.0592 key_p04.svg 2.1 multiplot panels: key text a fraction of gnuplot's, plots not narrowed for outside keys
+0.0585 histograms_p01.svg 2.2 plot area: room for rotated x tick labels, category x range, key below
+0.0582 pm3dcolors_p14.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0577 boxes3d_p04.svg known gnuplot's svg draws the lit pm3d boxes black; foresight colours them (to confirm on a png terminal)
 0.0575 histograms2_p02.svg 2.2 plot area: room for rotated x tick labels, category x range, key below
 0.0574 fillcrvs_p03.svg floor no visible difference at the page's density
 0.0569 clipobject_p03.svg new a stray grid drawn; objects clipped differently in the map view
+0.0554 pm3dcolors_p16.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0550 histograms_p03.svg 2.2 plot area: room for rotated x tick labels, category x range, key below
-0.0548 pm3dcolors_p17.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0540 matrix_index_p01.svg known gnuplot's svg smooths the image (#7 D4: crisp by default)
 0.0534 custom_contours_p01.svg new contour levels and colours, the hidden3d fill (black, gnuplot grey)
-0.0534 pm3dcolors_p12.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
-0.0525 pm3dcolors_p18.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
-0.0525 pm3dcolors_p14.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0523 molecule_p01.svg new foresight draws only the title (the balls and sticks missing)
 0.0517 parallel_p01.svg 2.4 plot area wider and taller, axis labels higher than gnuplot's
 0.0505 boxclusters_p01.svg floor no visible difference at the page's density
