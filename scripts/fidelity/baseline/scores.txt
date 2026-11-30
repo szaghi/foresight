@@ -1,14 +1,12 @@
 1.0000 macros_p04.svg fs only
 1.0000 macros_p03.svg fs only
 0.1586 image2_p20.svg 
-0.1452 parallel_p03.svg 
 0.1046 histograms_p05.svg 
 0.0955 colornames_p01.svg 
 0.0856 pm3dcolors_p13.svg 
 0.0843 pm3dcolors_p19.svg 
 0.0818 pt_variable_p03.svg 
 0.0813 histograms_p04.svg 
-0.0795 polargrid_p01.svg 
 0.0727 pm3d_p14.svg 
 0.0724 boxes3d_p05.svg 
 0.0714 histogram_colors_p01.svg 
@@ -18,10 +16,8 @@
 0.0686 datastrings_p04.svg 
 0.0675 histograms_p08.svg 
 0.0674 fillcrvs_p01.svg 
-0.0667 parallel_p02.svg 
 0.0654 histograms2_p03.svg 
 0.0649 pm3dcolors_p17.svg 
-0.0647 polargrid_p02.svg 
 0.0640 datastrings_p03.svg 
 0.0640 datastrings_p02.svg 
 0.0635 pm3dcolors_p12.svg 
@@ -34,6 +30,7 @@
 0.0607 datastrings_p05.svg 
 0.0606 layout_p05.svg 
 0.0604 histograms_p07.svg 
+0.0601 polargrid_p01.svg 
 0.0585 histograms_p01.svg 
 0.0582 pm3dcolors_p14.svg 
 0.0577 boxes3d_p04.svg 
@@ -45,11 +42,11 @@
 0.0540 matrix_index_p01.svg 
 0.0534 custom_contours_p01.svg 
 0.0523 molecule_p01.svg 
-0.0517 parallel_p01.svg 
 0.0505 boxclusters_p01.svg 
 0.0483 pt_variable_p01.svg 
 0.0481 pm3dcolors_p11.svg 
 0.0474 clipobject_p01.svg 
+0.0474 polargrid_p02.svg 
 0.0466 argb_hexdata_p02.svg 
 0.0462 imageNaN_p01.svg 
 0.0461 key_p03.svg 
@@ -112,7 +109,6 @@
 0.0304 smooth_p02.svg 
 0.0304 imageNaN_p06.svg 
 0.0304 imageNaN_p04.svg 
-0.0304 sectors_p03.svg 
 0.0304 jitter_p02.svg 
 0.0302 imageNaN_p07.svg 
 0.0302 fit_p08.svg 
@@ -288,7 +284,6 @@
 0.0169 watchpoints_p07.svg 
 0.0168 isosurface_p03.svg 
 0.0168 datastrings_p06.svg 
-0.0168 polargrid_p04.svg 
 0.0167 stats_p02.svg 
 0.0167 multiaxis_p01.svg 
 0.0166 spiderplot_p02.svg 
@@ -359,7 +354,6 @@
 0.0138 igamma_p01.svg 
 0.0137 prob_p08.svg 
 0.0137 fit_p20.svg 
-0.0137 polargrid_p03.svg 
 0.0137 ellipses_style_p09.svg 
 0.0137 concave_hull_p01.svg 
 0.0136 prob2_p03.svg 
@@ -465,6 +459,7 @@
 0.0106 errorbars_p06.svg 
 0.0105 prob_p35.svg 
 0.0104 prob_p11.svg 
+0.0104 polargrid_p04.svg 
 0.0104 bivariat_p03.svg 
 0.0103 prob_p19.svg 
 0.0103 prob_p43.svg 
@@ -489,6 +484,7 @@
 0.0099 layout_p06.svg 
 0.0099 prob_p06.svg 
 0.0098 airfoil_p04.svg 
+0.0097 polargrid_p03.svg 
 0.0097 prob_p27.svg 
 0.0096 airfoil_p03.svg 
 0.0096 tics_p04.svg 
@@ -524,9 +520,9 @@
 0.0089 image2_p08.svg 
 0.0089 dashtypes_p02.svg 
 0.0088 bivariat_p06.svg 
+0.0088 poldat_p02.svg 
 0.0087 polar_p03.svg 
 0.0087 watchpoints_p06.svg 
-0.0087 poldat_p02.svg 
 0.0087 airfoil_p02.svg 
 0.0087 finance_p14.svg 
 0.0086 prob_p39.svg 
@@ -554,6 +550,7 @@
 0.0076 orbits_p02.svg 
 0.0075 violinplot_p04.svg 
 0.0075 utf8_p01.svg 
+0.0075 parallel_p01.svg 
 0.0074 rgba_lines_p01.svg 
 0.0073 zeta_p04.svg 
 0.0073 pm3d_p18.svg 
@@ -583,6 +580,7 @@
 0.0059 special_chars_p01.svg 
 0.0059 pm3d_p21.svg 
 0.0059 logscale_clipping_p01.svg 
+0.0059 parallel_p02.svg 
 0.0058 jitter_p07.svg 
 0.0058 random_p03.svg 
 0.0057 pm3d_p16.svg 
@@ -603,6 +601,7 @@
 0.0051 dgrid3d_p08.svg 
 0.0051 dgrid3d_p11.svg 
 0.0050 image2_p10.svg 
+0.0050 sectors_p03.svg 
 0.0050 binary_p03.svg 
 0.0050 dgrid3d_p15.svg 
 0.0049 lambert_p03.svg 
@@ -668,18 +667,18 @@
 0.0033 hypertext_surface_p01.svg 
 0.0032 fillstyle_p01.svg 
 0.0032 contours_p21.svg 
+0.0031 poldat_p01.svg 
 0.0031 fillstyle_p03.svg 
 0.0031 fenceplot_p01.svg 
 0.0030 scatter_p05.svg 
+0.0030 stringvar_p02.svg 
 0.0030 pm3d_p24.svg 
-0.0030 poldat_p01.svg 
 0.0030 lambert_p04.svg 
 0.0030 hidden_p07.svg 
 0.0030 surface1_p18.svg 
 0.0030 fillstyle_p02.svg 
 0.0030 hidden_p05.svg 
 0.0030 finance_p03.svg 
-0.0030 stringvar_p02.svg 
 0.0029 finance_p04.svg 
 0.0029 polygons_p02.svg 
 0.0028 contourfill_p02.svg 
@@ -762,6 +761,7 @@
 0.0009 Fresnel_p02.svg 
 0.0009 named_palettes_p04.svg 
 0.0008 sectors_p12.svg 
+0.0008 parallel_p03.svg 
 0.0007 pm3d_p10.svg 
 0.0007 polygons_p05.svg 
 0.0006 sectors_p11.svg 
