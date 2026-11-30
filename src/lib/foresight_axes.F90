@@ -497,6 +497,7 @@ type :: axes_object
       procedure, pass(self), private :: draw_radar         !< Draw a radar panel.
       procedure, pass(self), private :: draw_rose          !< Draw a rose panel.
       procedure, pass(self), private :: draw_parallel      !< Draw a parallel axis panel.
+      procedure, pass(self), private :: render_parallel    !< A parallel axis panel in gnuplot's 2D layout.
       procedure, pass(self), private :: draw_spider        !< Draw a spider plot panel.
       procedure, pass(self), private :: parallel_axis      !< A parallel axis set up for its values.
       procedure, pass(self), private :: colorbox_width     !< Room of the color box [px].
@@ -1543,6 +1544,12 @@ contains
    if (.not. allocated(self%series)) allocate(self%series(0))
    if (size(self%series) > 0) then
       if (is_panel_chart(self%series(1)%style%with)) then
+         ! a parallel axis plot on a vector device: gnuplot's 2D layout (boundary.c), its axes as x ticks
+         if (self%series(1)%style%with == WITH_PARALLELAXES .and. .not. backend%row_height() > 0.0_R8P .and. &
+             .not. (self%colorbox .and. self%series(1)%palette_mode == 1_I4P)) then
+            call self%render_parallel(backend, x0, y0, width, height, font_size)
+            return
+         endif
          ! a panel chart alone: no axes, the chart and its key fill the panel below the title
          area = [x0 + PAD, x0 + width - PAD, y0 + PAD, y0 + height - PAD]
          if (self%has_title()) then
@@ -10228,7 +10235,65 @@ contains
    endif
    endfunction parallel_axis
 
-   subroutine draw_parallel(self, backend, box, font_size)
+   subroutine render_parallel(self, backend, x0, y0, width, height, font_size)
+   !< A parallel axis plot laid out as gnuplot 6.0 lays it out on a vector device (probed on parallel.dem): a 2D plot,
+   !< boundary.c's margins (2.5 h_char at the left without y tics, 3 at the right, `set bmargin` honoured), the title
+   !< centred on the plot, the border as set; its x axis over the axes' positions one unit beyond them (or `set
+   !< xrange`), its tick labels the explicit titles at the axes (else the x tics as set: `format "axis %g"`); the lines
+   !< and the axes, each with its own scale and ticks, over the plot area.
+   class(axes_object),    intent(inout) :: self      !< Panel.
+   class(backend_object), intent(inout) :: backend   !< Output device.
+   real(R8P),             intent(in)    :: x0        !< Panel box left [px].
+   real(R8P),             intent(in)    :: y0        !< Panel box top [px].
+   real(R8P),             intent(in)    :: width     !< Panel box width [px].
+   real(R8P),             intent(in)    :: height    !< Panel box height [px].
+   real(R8P),             intent(in)    :: font_size !< Font size [px].
+   real(R8P), allocatable               :: pos(:)    !< Axis positions on x.
+   real(R8P)                            :: area(4)   !< Plot area: left, right, top, bottom [px].
+   real(R8P)                            :: xr(2)     !< x range.
+   integer(I4P)                         :: n         !< Axes.
+   integer(I4P)                         :: k, t      !< Axis, tick counters.
+   logical                              :: titled    !< Some axis is named by an explicit title.
+
+   n = size(self%series, kind=I4P)
+   allocate(pos(n))
+   titled = .false.
+   do k = 1_I4P, n
+      pos(k) = real(k, R8P)
+      if (self%series(k)%at_set) pos(k) = self%series(k)%at
+      if (len(self%series(k)%title) > 0 .and. .not. self%series(k)%title_auto) titled = .true.
+   enddo
+   xr = [minval(pos) - 1.0_R8P, maxval(pos) + 1.0_R8P]
+   if (self%xaxis%min_fixed) xr(1) = self%xaxis%min_user
+   if (self%xaxis%max_fixed) xr(2) = self%xaxis%max_user
+   self%xaxis%tight = .true.
+   call self%xaxis%setup(xr(1), xr(2), .true., width)
+   if (titled) then
+      ! the explicit titles at the axes' positions are the x tick labels (gnuplot's parallel axis names)
+      if (allocated(self%xaxis%ticks)) deallocate(self%xaxis%ticks)
+      allocate(self%xaxis%ticks(count([(len(self%series(k)%title) > 0 .and. .not. self%series(k)%title_auto, &
+                                        k = 1_I4P, n)])))
+      t = 0_I4P
+      do k = 1_I4P, n
+         if (len(self%series(k)%title) == 0 .or. self%series(k)%title_auto) cycle
+         t = t + 1_I4P
+         self%xaxis%ticks(t)%value = pos(k)
+         self%xaxis%ticks(t)%major = .true.
+         self%xaxis%ticks(t)%label = self%series(k)%title
+         self%xaxis%ticks(t)%sup = ''
+      enddo
+   endif
+   ! no y, x2, y2 axes: each parallel axis has its own scale and ticks (`set paxis`)
+   if (allocated(self%yaxis%ticks)) deallocate(self%yaxis%ticks)
+   allocate(self%yaxis%ticks(0))
+   self%x2_active = .false.
+   self%y2_active = .false.
+   area = self%place_plot_area(backend, x0, y0, width, height, font_size, 0.0_R8P)
+   call self%draw_frame(backend, area, x0, y0, x0 + width, font_size)
+   call self%draw_parallel(backend, area, font_size, xrange=xr)
+   endsubroutine render_parallel
+
+   subroutine draw_parallel(self, backend, box, font_size, xrange)
    !< A parallel axis plot in the box (left, right, top, bottom) [px], as gnuplot: a vertical axis per series at its
    !< number (or `at`), the x range one unit beyond the first and last, each axis scaled on its own (`set paxis`) and
    !< titled below by its series; a line per row across the axes, in the first series' style; the frame around.
@@ -10236,6 +10301,9 @@ contains
    class(backend_object), intent(inout) :: backend   !< Output device.
    real(R8P),             intent(in)    :: box(4)    !< Box: left, right, top, bottom [px].
    real(R8P),             intent(in)    :: font_size !< Font size [px].
+   real(R8P),             intent(in), optional :: xrange(2) !< x range of gnuplot's 2D layout (render_parallel): the
+                                                            !< box is the plot area, the frame and the axes' names
+                                                            !< are draw_frame's (its border and x tick labels).
    type(axis_object), allocatable       :: axes(:)   !< Axes.
    real(R8P), allocatable               :: pos(:)    !< Axis positions [px].
    real(R8P), allocatable               :: lx(:)     !< Row line abscissae [px].
@@ -10253,8 +10321,12 @@ contains
    real(R8P)                            :: dhi       !< Largest value of an axis.
 
    n = size(self%series, kind=I4P)
-   area = [box(1) + 4.0_R8P * font_size, box(2) - 2.0_R8P * font_size, box(3) + 0.5_R8P * font_size, &
-           box(4) - LINE_HEIGHT * font_size - GAP]
+   if (present(xrange)) then
+      area = box
+   else
+      area = [box(1) + 4.0_R8P * font_size, box(2) - 2.0_R8P * font_size, box(3) + 0.5_R8P * font_size, &
+              box(4) - LINE_HEIGHT * font_size - GAP]
+   endif
    allocate(axes(n), pos(n))
    m = 0_I4P
    do k = 1_I4P, n
@@ -10267,10 +10339,14 @@ contains
    enddo
    xlo = minval(pos) - 1.0_R8P
    xhi = maxval(pos) + 1.0_R8P
+   if (present(xrange)) then
+      xlo = xrange(1)
+      xhi = xrange(2)
+   endif
    pos = area(1) + (pos - xlo) / (xhi - xlo) * (area(2) - area(1))
    call backend%begin_group('fs-parallel')
-   ! the frame, unless `unset border` (`set border 0`), as gnuplot
-   if (iand(self%border, 15_I4P) /= 0_I4P) &
+   ! the frame, unless `unset border` (`set border 0`), as gnuplot (draw_frame's in gnuplot's layout)
+   if (iand(self%border, 15_I4P) /= 0_I4P .and. .not. present(xrange)) &
       call backend%rect(area(1), area(3), area(2) - area(1), area(4) - area(3), FRAME_COLOR, 'none', 1.0_R8P)
    ! a line per row, broken at undefined values
    associate(first => self%series(1))
@@ -10320,8 +10396,9 @@ contains
                                                        'end', sup=axes(k)%ticks(t)%sup)
       enddo
       associate(series => self%series(k))
-         ! named by an explicit title (a script's automatic title names no axis, as gnuplot)
-         if (len(series%title) > 0 .and. .not. series%title_auto) &
+         ! named by an explicit title (a script's automatic title names no axis, as gnuplot); in gnuplot's layout the
+         ! names are the x tick labels
+         if (len(series%title) > 0 .and. .not. series%title_auto .and. .not. present(xrange)) &
             call backend%text(pos(k), area(4) + GAP + font_size, series%title, 'middle')
       endassociate
    enddo
