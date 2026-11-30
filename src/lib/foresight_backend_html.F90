@@ -16,6 +16,8 @@ public :: backend_html
 type, extends(backend_svg) :: backend_html
    !< Interactive HTML output device.
    character(len=:), allocatable :: title           !< Page title, empty for the default.
+   character(len=:), allocatable :: caption         !< Caption under the plot, an HTML fragment (`set terminal html
+                                                    !< caption`), empty for none.
    integer(I4P)                  :: refresh = 0_I4P !< Page reload period [s], 0 for none (live monitoring).
    contains
       procedure, pass(self) :: begin_page
@@ -44,8 +46,23 @@ contains
    call self%put('<head>')
    call self%put('<meta charset="utf-8">')
    call self%put('<title>'//xml_escape(title)//'</title>')
-   call self%put('<style>body{margin:0;background:'//trim(merge('#fff   ', self%theme%background, self%theme%is_classic()))// &
-                 '}svg{display:block;user-select:none}</style>')
+   ! the caption's rule only with a caption: a page without one keeps its bytes
+   if (allocated(self%caption)) then
+      if (len(self%caption) > 0) then
+         call self%put('<style>body{margin:0;background:'// &
+                       trim(merge('#fff   ', self%theme%background, self%theme%is_classic()))// &
+                       '}svg{display:block;user-select:none}.fs-caption{margin:6px 12px;font:14px/1.4 sans-serif;color:'// &
+                       trim(self%theme%frame)//'}</style>')
+      else
+         call self%put('<style>body{margin:0;background:'// &
+                       trim(merge('#fff   ', self%theme%background, self%theme%is_classic()))// &
+                       '}svg{display:block;user-select:none}</style>')
+      endif
+   else
+      call self%put('<style>body{margin:0;background:'// &
+                    trim(merge('#fff   ', self%theme%background, self%theme%is_classic()))// &
+                    '}svg{display:block;user-select:none}</style>')
+   endif
    call self%put('</head>')
    call self%put('<body>')
    call self%open_svg(width, height, font_size, ' data-refresh="'//int_str(int(self%refresh, I8P))//'"')
@@ -75,6 +92,10 @@ contains
    ! the glyphs of the texts drawn from them (TeX math), defined once
    call self%glyph_defs
    call self%put('</svg>')
+   ! the caption under the plot (`set terminal html caption`), BARUCH's rendering of its Markdown, sanitised
+   if (allocated(self%caption)) then
+      if (len(self%caption) > 0) call self%put('<div class="fs-caption">'//self%caption//'</div>')
+   endif
    call self%put('<script>')
    call write_viewer_js(self%output_unit())
    call self%put('</script>')

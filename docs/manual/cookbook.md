@@ -2258,6 +2258,16 @@ the paper's fonts, its math included. The texts are LaTeX source (`'$\zeta = 0.1
 column names, numbers right aligned: a report's table from the data of its figure. See
 [F2. Tables](/manual/paths/f-reports/02-tables).
 
+### A caption under the plot of an html page
+
+<<< @/examples/snippets/cb_caption_html.gp{gnuplot}
+
+<Plot name="cb_caption_html" :width="560" :height="380" />
+
+`set terminal html caption` shows the figure's `set caption` under the plot, its Markdown rendered by BARUCH (raw HTML
+shown as text). Off by default: a document that embeds the page gives the caption itself, as this page's figures do.
+See [the library](/guide/library#what-a-document-needs).
+
 ### A Markdown table as data
 
 <<< @/examples/snippets/cb_markdown_read.gp{gnuplot}

@@ -202,7 +202,10 @@ print '(A)', '*'//meta%caption//'*'
 | `alt` | an alternative text: the multiplot title, then each panel's title, axis labels and key titles, as sentences (`Plot: Residual history. x axis: iteration. y axis: residual. Series: rho, u.`); enhanced markup dropped, TeX math kept; `Plot.` when the figure has none of these texts |
 | `caption` | `set_caption`'s text (`set caption "..."` in scripts), empty if unset |
 
-The caption is not drawn: it belongs to the document (a LaTeX `\caption`, the text under a Markdown image).
+The caption is not drawn: it belongs to the document (a LaTeX `\caption`, the text under a Markdown image). An `html`
+page shows it under the plot on request, `fig%set_html_caption(.true.)` (scripts: `set terminal html caption`), its
+Markdown rendered by BARUCH; raw HTML is shown as text and `javascript:` links lose their destination, so a caption
+from a user cannot inject script into the page. Off by default: a document embedding the page captions it itself.
 [Path F](../manual/paths/f-reports/01-a-figure-in-a-report) writes reports with it.
 
 ## Scripts from Fortran

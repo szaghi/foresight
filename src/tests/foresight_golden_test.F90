@@ -12,7 +12,7 @@ implicit none
 character(len=*), parameter :: GOLDEN_DIR = 'src/tests/goldens/' !< Reference files directory.
 character(len=8)            :: update_flag                      !< FORESIGHT_UPDATE_GOLDEN value.
 logical                     :: update                           !< Rewrite the references.
-logical                     :: test_passed(179)                  !< Per-figure outcome.
+logical                     :: test_passed(180)                  !< Per-figure outcome.
 
 call get_environment_variable('FORESIGHT_UPDATE_GOLDEN', update_flag)
 update = trim(update_flag) == '1'
@@ -238,7 +238,22 @@ contains
    ! an image interpolated by the device (`with image interpolate`), infinite cells at the palette's ends
    test_passed(178) = check('image_smooth.svg', figure_image('', smooth=.true.))
    test_passed(179) = check('image_smooth.pdf', figure_image('', smooth=.true.))
+   ! the caption under the plot of the html page, on request (#10 step 3.1): its Markdown rendered by BARUCH
+   test_passed(180) = check('caption.html', figure_caption())
    endsubroutine later_checks
+
+   function figure_caption() result(fig)
+   !< An html page showing its caption under the plot (`set_html_caption(.true.)`): emphasis and a link.
+   type(figure_object)    :: fig  !< Figure.
+   real(R8P), allocatable :: t(:) !< Times.
+   integer(I4P)           :: i    !< Counter.
+
+   t = [(0.1_R8P * real(i, R8P), i = 0, 60)]
+   call fig%set_title('Decay')
+   call fig%plot(t, exp(-t / 2.0_R8P) * cos(3.0_R8P * t), title='measured')
+   call fig%set_caption('A *damped* oscillation, see [F1](#f1).')
+   call fig%set_html_caption(.true.)
+   endfunction figure_caption
 
    function figure_math() result(fig)
    !< TeX-math labels: the title, the axis labels, the key titles and two labels with fractions, roots, Greek, scripts,

@@ -14,14 +14,14 @@ use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use baruch, only : markdown_document, markdown_options, gfm_table_extension, NODE_GFM_TABLE, NODE_PARAGRAPH, &
                    NODE_TEXT, NODE_CODE, SLOT_GFM_TABLE_COLUMNS, SLOT_GFM_CELL_ALIGN, GFM_ALIGN_NONE,         &
                    GFM_ALIGN_RIGHT, BARUCH_OK
-use foresight_markdown, only : markdown_builder
+use foresight_markdown, only : caption_html, markdown_builder
 use penf, only : I4P
 
 implicit none
 character,    parameter   :: LF = achar(10)                                                !< Line feed.
 character(*), parameter   :: SMOKE = '| a | b |'//LF//'| --- | --: |'//LF//'| 1 | 2 |'//LF !< The smoke table.
 character(*), parameter   :: GOLDENS = 'src/tests/goldens/table_markdown_' !< The goldens, but their number.
-logical                   :: test_passed(7)                                !< Per-check outcome.
+logical                   :: test_passed(8)                                !< Per-check outcome.
 type(markdown_options)    :: options                                       !< CommonMark and GFM tables.
 integer(I4P)              :: tables                                        !< Tables read.
 integer(I4P)              :: columns                                       !< Their columns.
@@ -63,7 +63,8 @@ test_passed(5) = tables == 5_I4P .and. columns == 12_I4P .and. right == 9_I4P .a
                  cells == 48_I4P .and. titles == 2_I4P
 call hazards
 call rebuild
-write(output_unit, '(A,7L2)') 'foresight_markdown checks:', test_passed
+call caption
+write(output_unit, '(A,8L2)') 'foresight_markdown checks:', test_passed
 write(output_unit, '(A,L1)') 'Are all tests passed? ', all(test_passed)
 if (.not. all(test_passed)) error stop 1
 
@@ -354,6 +355,25 @@ contains
    write(output_unit, '(I0,A)') same, '/4 goldens rebuilt byte for byte'
    test_passed(7) = same == 4_I4P
    endsubroutine rebuild
+
+   subroutine caption()
+   !< caption_html (#10 step 3.1): emphasis and a link rendered; raw HTML shown as text; a `javascript:` link without
+   !< its destination.
+   character(:), allocatable :: html !< A caption rendered.
+
+   html = caption_html('A *damped* oscillation, see [F1](#f1).')
+   test_passed(8) = index(html, '<em>damped</em>') > 0 .and. index(html, '<a href="#f1">F1</a>') > 0
+   ! a line opening with <script> is an HTML block: shown as its text
+   html = caption_html('<script>alert(1)</script>')
+   test_passed(8) = test_passed(8) .and. index(html, '<script') == 0 .and. index(html, '&lt;script&gt;') > 0
+   if (.not. test_passed(8)) write(error_unit, '(A)') 'caption_html: '//html
+   ! raw inline HTML shown as its text, a javascript: link without its destination
+   html = caption_html('see [x](javascript:void) and <b>b</b>')
+   test_passed(8) = test_passed(8) .and. index(html, 'href="javascript') == 0 .and. index(html, '>x</a>') > 0 .and. &
+                    index(html, '<b>') == 0 .and. index(html, '&lt;b&gt;') > 0
+   if (.not. test_passed(8)) write(error_unit, '(A)') 'caption_html: '//html
+   test_passed(8) = test_passed(8) .and. len(caption_html('')) == 0
+   endsubroutine caption
 
    function same_as(golden, markdown) result(same)
    !< A golden's bytes equal a Markdown text (the differences printed).

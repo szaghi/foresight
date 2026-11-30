@@ -13752,6 +13752,9 @@ contains
             call self%figure%set_text(colors=tokens(i)%text)
          elseif (text == 'block' .and. is_word(tokens(i)%text, 'half quadrants sextants braille')) then
             call self%figure%set_text(charset=tokens(i)%text)
+         elseif (text == 'html' .and. is_word(tokens(i)%text, 'caption nocaption')) then
+            ! foresight: the caption (`set caption`) under the plot of the html page, its Markdown rendered
+            call self%figure%set_html_caption(tokens(i)%text == 'caption')
          elseif ((text == 'svg' .or. text == 'html') .and. is_word(tokens(i)%text, 'fontglyphs fontnames')) then
             ! the SVG files' texts from the glyphs or by name (the HTML pages keep theirs by name)
             call self%figure%set_fontglyphs(svg=tokens(i)%text == 'fontglyphs')

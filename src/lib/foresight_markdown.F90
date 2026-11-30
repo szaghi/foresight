@@ -10,7 +10,7 @@ module foresight_markdown
 !< Markdown ends with a blank line: a paragraph appended right after a table would otherwise be read as its row.
 !< Internal to the library: `use foresight` does not export it (#8 D7).
 use baruch, only : markdown_document, markdown_options, gfm_table_extension, NODE_PARAGRAPH, NODE_TEXT, NODE_CODE, &
-                   NODE_HTML_INLINE, NODE_SOFTBREAK, NODE_LINEBREAK,                                             &
+                   NODE_HTML_INLINE, NODE_SOFTBREAK, NODE_LINEBREAK, NODE_HTML_BLOCK, NODE_LINK, NODE_IMAGE,      &
                    NODE_GFM_TABLE, NODE_GFM_TABLE_ROW, NODE_GFM_TABLE_CELL, SLOT_GFM_TABLE_COLUMNS,              &
                    SLOT_GFM_ROW_HEADER, SLOT_GFM_CELL_ALIGN, GFM_ALIGN_NONE, GFM_ALIGN_RIGHT, BARUCH_OK
 use penf, only : I4P
@@ -19,6 +19,7 @@ implicit none
 private
 public :: markdown_builder
 public :: markdown_rows
+public :: caption_html
 
 character, parameter :: LF = achar(10) !< Line feed.
 
@@ -234,6 +235,75 @@ contains
       n = doc%next_sibling(n)
    enddo
    endfunction cell_text
+
+   function caption_html(text) result(html)
+   !< A caption's Markdown rendered as an HTML fragment by BARUCH (CommonMark, no extension), safe in a page: raw HTML
+   !< (inline or a block) is shown as its text, escaped, and a link or image whose destination is `javascript:`,
+   !< `vbscript:` or `data:` keeps its text but loses the destination ('' for an empty caption).
+   character(*), intent(in)  :: text !< Caption, Markdown.
+   character(:), allocatable :: html !< HTML fragment.
+   type(markdown_document)   :: doc     !< The caption.
+   type(markdown_options)    :: options !< CommonMark.
+   integer(I4P)              :: n       !< A node.
+   integer(I4P)              :: t       !< A text node replacing raw HTML.
+   integer(I4P)              :: p       !< A paragraph replacing an HTML block.
+   integer(I4P)              :: last    !< The highest node handle before the repairs.
+   character(:), allocatable :: dest    !< A destination, lower case and left-trimmed.
+
+   html = ''
+   if (len_trim(text) == 0) return
+   call doc%load(text)
+   call options%parse(doc)
+   last = doc%last_node()
+   do n = 1_I4P, last
+      if (.not. doc%is_node(n)) cycle
+      select case (doc%node_kind(n))
+      case (NODE_HTML_INLINE)
+         t = doc%new_node(NODE_TEXT)
+         call doc%set_literal(t, doc%literal(n))
+         call doc%insert_before(n, t)
+         call doc%unlink(n)
+      case (NODE_HTML_BLOCK)
+         p = doc%new_node(NODE_PARAGRAPH)
+         t = doc%new_node(NODE_TEXT)
+         call doc%set_literal(t, trim_newlines(doc%literal(n)))
+         call doc%append_child(p, t)
+         call doc%insert_before(n, p)
+         call doc%unlink(n)
+      case (NODE_LINK, NODE_IMAGE)
+         dest = lower(adjustl(doc%destination(n)))
+         if (index(dest, 'javascript:') == 1 .or. index(dest, 'vbscript:') == 1 .or. index(dest, 'data:') == 1) &
+            call doc%set_destination(n, '')
+      endselect
+   enddo
+   call options%render_html(doc, html)
+   contains
+      pure function lower(s) result(l)
+      !< `s` in lower case (ASCII).
+      character(*), intent(in) :: s !< Text.
+      character(len(s))        :: l !< Lower case.
+      integer(I4P)             :: k !< Character.
+
+      l = s
+      do k = 1_I4P, len(s, kind=I4P)
+         if (s(k:k) >= 'A' .and. s(k:k) <= 'Z') l(k:k) = achar(iachar(s(k:k)) + 32)
+      enddo
+      endfunction lower
+
+      pure function trim_newlines(s) result(r)
+      !< `s` without its trailing line feeds.
+      character(*), intent(in)  :: s !< Text.
+      character(:), allocatable :: r !< Trimmed.
+      integer(I4P)              :: k !< Last kept character.
+
+      k = len(s, kind=I4P)
+      do while (k > 0_I4P)
+         if (s(k:k) /= achar(10)) exit
+         k = k - 1_I4P
+      enddo
+      r = s(1:k)
+      endfunction trim_newlines
+   endfunction caption_html
 
    ! private
    subroutine prepare(self)

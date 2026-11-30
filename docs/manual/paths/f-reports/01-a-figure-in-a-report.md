@@ -25,7 +25,8 @@ image whose alternative text describes it, its caption in italics below.
   missing, a search engine indexes it. A multiplot gives one sentence group per panel (`Panel 2, plot: drag. ...`), a
   3D plot says `Surface plot`.
 - `set_caption` (in scripts `set caption "..."`, a foresight extension) is not drawn: a caption belongs to the
-  document, below the image or in LaTeX's `\caption`, where the document numbers it.
+  document, below the image or in LaTeX's `\caption`, where the document numbers it. A standalone `html` page can show
+  it under the plot, `set_html_caption(.true.)` (`set terminal html caption`), its Markdown rendered.
 - `md_link` and `md_emph` escape the texts as Markdown needs: the `[s]` of the alternative text is written `\[s\]`,
   so the brackets stay text and do not end the image's description early; a `*` in a caption would not end the
   emphasis.

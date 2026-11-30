@@ -25,6 +25,7 @@ use foresight_backend_html, only : backend_html
 use foresight_backend_pdf, only : backend_pdf
 use foresight_backend_svg, only : backend_svg
 use foresight_format, only : format_check, real_str
+use foresight_markdown, only : caption_html
 use foresight_time, only : time_format_check
 use foresight_style, only : default_color, fill_style, sequence_colors, style_object, FILL_EMPTY, FILL_SOLID, WITH_HISTOGRAMS
 use foresight_annotations, only : arrow_object, label_object, pixmap_object, place_object, push, shape_object
@@ -97,6 +98,8 @@ type :: figure_object
    character(len=:), allocatable  :: title                    !< Multiplot title, empty for none.
    character(len=:), allocatable  :: caption                  !< Caption for the document (`set caption`, a foresight
                                                               !< extension), not drawn: `save`'s `info` returns it.
+   logical                        :: html_caption = .false.   !< The `html` page shows the caption under the plot
+                                                              !< (`set terminal html caption`).
    type(font_object)              :: title_font               !< Multiplot title font (`set multiplot title ... font`).
    logical                        :: svg_glyphs = .false.     !< SVG texts drawn from the compiled-in glyphs.
    real(R8P)                      :: pdf_line_scale = 1.0_R8P !< PDF line widths times this (`linewidth`).
@@ -154,6 +157,7 @@ type :: figure_object
       procedure, pass(self) :: set_errorbars   !< gnuplot `set errorbars`.
       procedure, pass(self) :: set_boxwidth    !< gnuplot `set boxwidth`.
       procedure, pass(self) :: set_caption     !< The caption a document gives the figure (a foresight extension).
+      procedure, pass(self) :: set_html_caption !< Whether the `html` page shows the caption under the plot.
       procedure, pass(self) :: set_cblabel     !< gnuplot `set cblabel`.
       procedure, pass(self) :: set_cbrange     !< gnuplot `set cbrange`.
       procedure, pass(self) :: set_colorbox    !< gnuplot `set colorbox` / `unset colorbox`.
@@ -596,6 +600,8 @@ contains
       html%title = self%title
       if (len(html%title) == 0 .and. allocated(self%panels(1)%title)) html%title = self%panels(1)%title
       html%refresh = self%refresh
+      html%caption = ''
+      if (self%html_caption .and. allocated(self%caption)) html%caption = caption_html(self%caption)
       call self%render(html, file)
    case ('txt')
       call text(.false.)
@@ -782,6 +788,16 @@ contains
 
    self%caption = caption
    endsubroutine set_caption
+
+   subroutine set_html_caption(self, on)
+   !< Whether the `html` page shows the caption under the plot (a foresight extension, script `set terminal html
+   !< caption|nocaption`; off by default: a document that embeds the page gives the caption itself). The caption's
+   !< Markdown is rendered by BARUCH, raw HTML shown as text and script links dropped.
+   class(figure_object), intent(inout) :: self !< Figure.
+   logical,              intent(in)    :: on   !< Show the caption.
+
+   self%html_caption = on
+   endsubroutine set_html_caption
 
    subroutine set_cblabel(self, label)
    !< Color box label, as gnuplot `set cblabel`; empty for none.
