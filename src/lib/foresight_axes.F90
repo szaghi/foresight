@@ -11318,8 +11318,15 @@ contains
       label_dy = 0.35_R8P * font_size
    endif
    if (mapped) then
-      box = [area(2) + 0.025_R8P * (area(2) - area(1)) + geo%hchar, area(3), 0.05_R8P * (area(2) - area(1)), &
+      ! gnuplot's (color.c, probed on gnuplot 6.0): 0.025 of the map's width right of it, a character more when the y
+      ! tics are drawn (mirrored or not), a tick more for outward y tics and one for outward cb tics
+      box = [area(2) + 0.025_R8P * (area(2) - area(1)), area(3), 0.05_R8P * (area(2) - area(1)), &
              area(4) - area(3)]
+      if (self%yaxis%tics%mode /= TICS_NONE) then
+         box(1) = box(1) + geo%hchar
+         if (self%yaxis%tics%out) box(1) = box(1) + geo%vtic
+      endif
+      if (self%cbaxis%tics%out) box(1) = box(1) + geo%vtic
       ! a 3D view's (gnuplot's draw_color_smooth_box: beside the plot, from the view's middle and scale)
       if (present(box3d)) box = box3d(1:4)
       label_gap = geo%hchar
