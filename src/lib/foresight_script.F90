@@ -5429,6 +5429,8 @@ contains
                                                              !< `push`).
    integer(I4P)                                 :: ux        !< Default abscissa column.
    integer(I4P)                                 :: uy        !< Default ordinate column.
+   integer(I4P)                                 :: ncols     !< Columns of the data's first row, for the default
+                                                                !< `using` (0 with a color column).
    integer(I4P)                                 :: nbar      !< Error bar columns.
    integer(I4P)                                 :: set_index !< Dataset, -1 for all.
    integer(I4P)                                 :: every(6)  !< `every` fields.
@@ -7125,7 +7127,9 @@ contains
          i = i + 1_I4P
          cycle
       endif
-      ! columns: gnuplot defaults are 1:2 (0:1 for one column), 1:2:3 for x/y error bars, 1:2:3:4 for xy error bars
+      ! columns: gnuplot defaults are 1:2 (0:1 for one column), 1:2:3 for x/y error bars, 1:2:3:4 for xy error bars;
+      ! the styles reading more columns read as many as the data's first row has, up to a count the style takes
+      ! (gnuplot's df_readline: the columns present, then the style's case by their number), but with a color column
       one_field = .false.
       weight_one = .false.
       if (binned .and. len(filter) > 0) then
@@ -7133,14 +7137,21 @@ contains
          return
       endif
       if (.not. allocated(fields)) then
+         ncols = 0_I4P
+         if (.not. (variable_lc() .or. palette_z_lc())) ncols = data%leading_cells()
          select case (with)
          case ('yerrorbars', 'xerrorbars', 'yerrorlines', 'xerrorlines')
-            fields = plain_columns([1_I4P, 2_I4P, 3_I4P])
+            ! x:y:delta, or x:y:low:high
+            fields = plain_columns(first_columns(merge(4_I4P, 3_I4P, ncols >= 4_I4P)))
          case ('xyerrorbars', 'xyerrorlines', 'boxxyerror')
-            fields = plain_columns([1_I4P, 2_I4P, 3_I4P, 4_I4P])
+            ! x:y:xdelta:ydelta, or x:y:xlow:xhigh:ylow:yhigh
+            fields = plain_columns(first_columns(merge(6_I4P, 4_I4P, ncols >= 6_I4P)))
          case ('boxerrorbars')
             fields = plain_columns([1_I4P, 2_I4P, 3_I4P])
-         case ('candlesticks', 'financebars')
+         case ('candlesticks')
+            ! x:open:low:high:close, then the width
+            fields = plain_columns(first_columns(merge(6_I4P, 5_I4P, ncols >= 6_I4P)))
+         case ('financebars')
             fields = plain_columns([1_I4P, 2_I4P, 3_I4P, 4_I4P, 5_I4P])
          case ('vectors', 'arrows', 'sectors')
             fields = plain_columns([1_I4P, 2_I4P, 3_I4P, 4_I4P])
@@ -7148,10 +7159,24 @@ contains
             ! one value per row: the first column at the point numbers
             fields = plain_columns([0_I4P, 1_I4P])
          case default
-            call data%default_using(ux, uy)
-            fields = plain_columns([ux, uy])
-            ! a single column binned or smoothed by frequency or kdensity: x, each point of weight 1, as gnuplot
-            weight_one = ux == 0_I4P .and. (binned .or. filter == 'frequency' .or. filter == 'kdensity')
+            if (with == 'circles' .and. ncols >= 3_I4P) then
+               ! x:y:radius, or x:y:radius:start:end (a fourth column alone is not read)
+               fields = plain_columns(first_columns(merge(5_I4P, 3_I4P, ncols >= 5_I4P)))
+            elseif (with == 'ellipses' .and. ncols >= 3_I4P) then
+               ! x:y:diameter, x:y:major:minor, x:y:major:minor:angle
+               fields = plain_columns(first_columns(min(ncols, 5_I4P)))
+            elseif (with == 'boxes' .and. ncols >= 3_I4P) then
+               ! x:y:width
+               fields = plain_columns(first_columns(3_I4P))
+            elseif (with == 'filledcurves' .and. ncols >= 3_I4P .and. len(curve) == 0 .and. .not. allocated(base)) then
+               ! x:y1:y2, a band (gnuplot's x1 keeps x:y; its y1=V takes the band, which foresight refuses: both 1:2)
+               fields = plain_columns(first_columns(3_I4P))
+            else
+               call data%default_using(ux, uy)
+               fields = plain_columns([ux, uy])
+               ! a single column binned or smoothed by frequency or kdensity: x, each point of weight 1, as gnuplot
+               weight_one = ux == 0_I4P .and. (binned .or. filter == 'frequency' .or. filter == 'kdensity')
+            endif
          endselect
          one_field = is_word(with, 'histograms pie radar rose gauge parallelaxes spiderplot')
       elseif (size(fields) == 1) then
@@ -8121,8 +8146,9 @@ contains
       !< `z_read`), the others the style's plot fields in their order, `spec` rewritten so (labels read their text field
       !< from it). gnuplot's defaults: 1:2:3 (1:2:3:4 labels, 1:2:3:4:5:6 vectors); a single data column is z, x and y the
       !< point and scan numbers (`scan_numbers`); `with image` takes x:y:value (z 0) or x:y:z:value; the z delta of
-      !< vectors is read apart in `wfield` (`dz_read`), as the acsplines weights. A matrix becomes rows x y z (`matrix_rows`), but a `matrix with image`
-      !< without using stays plot's image of a matrix. `lc palette` colors by z unless a column follows the plot fields.
+      !< vectors is read apart in `wfield` (`dz_read`), as the acsplines weights. A matrix becomes rows x y z
+      !< (`matrix_rows`), but a `matrix with image` without using stays plot's image of a matrix. `lc palette` colors by z
+      !< unless a column follows the plot fields.
       character(len=:), allocatable        :: parts(:) !< The fields as written.
       character(len=:), allocatable        :: zspec    !< The z field as written.
       character(len=:), allocatable        :: rest     !< The plot fields.
@@ -22691,6 +22717,15 @@ contains
                            '(point_incr:block_incr:start_point:start_block:end_point:end_block), not "'//spec//'"', &
                            iostat, iomsg)
    endsubroutine parse_every
+
+   pure function first_columns(n) result(columns)
+   !< The columns 1 to `n`.
+   integer(I4P), intent(in) :: n          !< Columns.
+   integer(I4P)             :: columns(n) !< Their numbers.
+   integer(I4P)             :: k          !< Counter.
+
+   columns = [(k, k = 1_I4P, n)]
+   endfunction first_columns
 
    pure function plain_columns(columns) result(fields)
    !< `using` fields of plain columns.

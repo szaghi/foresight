@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(315)                           !< Per-check outcome.
+logical                       :: test_passed(316)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -438,12 +438,13 @@ test_passed(47) = test_passed(47) .and. iostat /= 0_I4P .and. index(iomsg, 'a fu
 open(newunit=unit, file=scratch)
 close(unit, status='delete')
 
-! boxes: auto edges halfway to the neighbours, relative and absolute widths, a width column; base 0; fill styles
+! boxes: auto edges halfway to the neighbours, relative and absolute widths, a width column; base 0; fill styles (the
+! file's third column is a width column without `using`, as gnuplot: `u 1:2` for the automatic widths)
 open(newunit=unit, file=data_file, action='write', status='replace')
 write(unit, '(A)') '1 3 0.2', '2 5 0.2', '4 -2 0.2'
 close(unit)
 call interpreter%init(scratch)
-call interpreter%run_text("set style fill solid 0.5 noborder; plot '"//data_file//"' w boxes, '' u 1:2:3 w boxes "// &
+call interpreter%run_text("set style fill solid 0.5 noborder; plot '"//data_file//"' u 1:2 w boxes, '' w boxes "// &
                           "fs empty border lc 'red'", iostat, iomsg)
 test_passed(48) = iostat == 0_I4P
 if (test_passed(48)) then
@@ -458,15 +459,15 @@ if (test_passed(48)) then
       test_passed(48) = test_passed(48) .and. xmin == 0.5_R8P .and. xmax == 5.0_R8P .and. ymin(1) == -2.0_R8P
    endassociate
 endif
-call interpreter%run_text("set boxwidth 0.5 relative; plot '"//data_file//"' w boxes", iostat, iomsg)
+call interpreter%run_text("set boxwidth 0.5 relative; plot '"//data_file//"' u 1:2 w boxes", iostat, iomsg)
 test_passed(49) = iostat == 0_I4P
 if (test_passed(49)) test_passed(49) = same(interpreter%figure%panels(1)%series(1)%xlow * 4.0_R8P, [3, 7, 14]) .and. &
                                        same(interpreter%figure%panels(1)%series(1)%xhigh * 4.0_R8P, [5, 10, 18])
-call interpreter%run_text("set boxwidth 0.5; plot '"//data_file//"' w boxes; unset boxwidth", iostat, iomsg)
+call interpreter%run_text("set boxwidth 0.5; plot '"//data_file//"' u 1:2 w boxes; unset boxwidth", iostat, iomsg)
 test_passed(49) = test_passed(49) .and. iostat == 0_I4P .and. &
                   same(interpreter%figure%panels(1)%series(1)%xlow * 4.0_R8P, [3, 7, 15])
 ! filledcurves: y=V baseline in the autoscale, a band, the closed default; always solid, no border
-call interpreter%run_text("plot '"//data_file//"' w filledc y=10, '' u 1:2:3 w filledcurves, '' w filledcurves closed", &
+call interpreter%run_text("plot '"//data_file//"' w filledc y=10, '' w filledcurves, '' w filledcurves closed", &
                           iostat, iomsg)
 test_passed(49) = test_passed(49) .and. iostat == 0_I4P
 if (test_passed(49)) then
@@ -8332,6 +8333,7 @@ call check_binary_records
 call check_complex_functions
 call check_infinite_pixels
 call check_splot_circles
+call check_default_columns
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9452,6 +9454,38 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_splot_circles
+
+   subroutine check_default_columns
+   !< Check 316: data plotted without `using` read as many columns as the style takes, as gnuplot 6.0 (circles.dem's
+   !< radii): circles x:y:radius, boxes x:y:width, yerrorbars x:y:low:high, filledcurves x:y1:y2; the ranges with
+   !< `set autoscale fix` are gnuplot's (0.5..2.5, 0.75..2.25, 0..5, 1..4; two columns 1..2).
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_cols.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text('$C << EOD'//nl//'1 1 0.5'//nl//'2 2 0.5'//nl//'EOD'//nl// &
+                             '$E << EOD'//nl//'1 1 0 5'//nl//'2 2 1 3'//nl//'EOD'//nl// &
+                             '$F << EOD'//nl//'1 1 3'//nl//'2 2 4'//nl//'EOD'//nl// &
+                             "set terminal svg"//nl//"set output '"//svg//"'"//nl//'set autoscale fix'//nl// &
+                             'plot $C with circles'//nl// &
+                             'if (GPVAL_X_MIN != 0.5 || GPVAL_X_MAX != 2.5) { print "circles"; no_such_command }'//nl// &
+                             'plot $C with boxes'//nl// &
+                             'if (GPVAL_X_MIN != 0.75 || GPVAL_X_MAX != 2.25) { print "boxes"; no_such_command }'//nl// &
+                             'plot $E with yerrorbars'//nl// &
+                             'if (GPVAL_Y_MIN != 0 || GPVAL_Y_MAX != 5) { print "yerrorbars"; no_such_command }'//nl// &
+                             'plot $F with filledcurves'//nl// &
+                             'if (GPVAL_Y_MIN != 1 || GPVAL_Y_MAX != 4) { print "filledcurves"; no_such_command }'//nl// &
+                             'plot $E using 1:2 with circles'//nl// &
+                             'if (GPVAL_X_MIN != 1 || GPVAL_X_MAX != 2) { print "two columns"; no_such_command }'//nl// &
+                             'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 316: '//iomsg
+   test_passed(316) = iostat == 0_I4P
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_default_columns
 
    subroutine path_numbers(d, v, n)
    !< The numbers of an SVG path `d` (up to its closing quote), its commands, commas and line breaks read as blanks.

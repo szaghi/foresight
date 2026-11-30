@@ -6,6 +6,15 @@ title: Data
 
 Columns, expressions in `using`, headers, strings, times, tables, smoothing and bins. Part of the [gnuplot subset](/guide/gnuplot-subset) reference.
 
+## Columns without `using`
+
+Data plotted without `using` read gnuplot 6.0's default columns: `1:2`, a single column `0:1` (the point number as
+x). The styles that take more fields read as many as the first row has, up to a count the style takes, as gnuplot:
+`circles` x:y:radius (5 columns x:y:radius:start:end, a fourth alone left out), `ellipses` up to x:y:major:minor:angle,
+`boxes` x:y:width, `filledcurves` without options x:y1:y2 (a band; with `x1` or `y1=V` x:y), the y and x error bars
+and lines x:y:delta or x:y:low:high, the xy ones and `boxxyerror` 4 or 6 columns, `candlesticks` 5 or 6 (the width).
+With `lc variable` or `lc palette z` each style reads its fewest columns.
+
 ## Expressions in `using`
 
 A field in parentheses is an expression evaluated on each row, with gnuplot's semantics:
