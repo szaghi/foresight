@@ -2,11 +2,8 @@
 1.0000 macros_p03.svg fs only
 0.1586 image2_p20.svg 
 0.1452 parallel_p03.svg 
-0.1328 circles_p01.svg 
-0.1241 special_functions_p01.svg 
 0.1046 histograms_p05.svg 
 0.0955 colornames_p01.svg 
-0.0880 animation_p01.svg 
 0.0818 pt_variable_p03.svg 
 0.0813 histograms_p04.svg 
 0.0799 polargrid_p01.svg 
@@ -60,10 +57,8 @@
 0.0453 key_p03.svg 
 0.0452 orbits_p01.svg 
 0.0452 polar_p09.svg 
-0.0451 animate2_p01.svg 
 0.0447 pm3d_p27.svg 
 0.0445 iterate_p01.svg 
-0.0437 voxel_p02.svg 
 0.0431 image2_p24.svg 
 0.0422 image2_p13.svg 
 0.0418 layout_p04.svg 
@@ -120,7 +115,6 @@
 0.0304 imageNaN_p04.svg 
 0.0304 key_p06.svg 
 0.0304 sectors_p03.svg 
-0.0304 watchpoints_p04.svg 
 0.0304 jitter_p02.svg 
 0.0302 imageNaN_p07.svg 
 0.0302 fit_p08.svg 
@@ -169,7 +163,6 @@
 0.0259 fillbetween_p04.svg 
 0.0252 varcolor_p07.svg 
 0.0251 image_p06.svg 
-0.0251 animate_p02.svg 
 0.0251 candlesticks_p03.svg 
 0.0249 stringvar_p07.svg 
 0.0249 invigamma_p06.svg 
@@ -193,6 +186,7 @@
 0.0232 sectors_p09.svg 
 0.0231 hidden2_p03.svg 
 0.0230 arrowstyle_p09.svg 
+0.0229 circles_p01.svg 
 0.0229 keyentry_p02.svg 
 0.0228 image2_p02.svg 
 0.0227 fillbetween_p02.svg 
@@ -880,10 +874,12 @@
 0.0000 windrose_p02.svg gp blank
 0.0000 week_date_p01.svg gp blank
 0.0000 watchpoints_p08.svg gp blank
+0.0000 watchpoints_p04.svg gp broken
 0.0000 watchmouse_p01.svg gp blank
 0.0000 walls_p02.svg gp blank
 0.0000 vplot_p03.svg gp blank
 0.0000 voxel_p03.svg gp blank
+0.0000 voxel_p02.svg gp broken
 0.0000 viridis_p02.svg gp blank
 0.0000 violinplot_p06.svg gp blank
 0.0000 vector_p06.svg gp blank
@@ -913,6 +909,7 @@
 0.0000 split_p01.svg gp blank
 0.0000 spline_p07.svg gp blank
 0.0000 spiderplot_p08.svg gp blank
+0.0000 special_functions_p01.svg gp broken
 0.0000 special_chars_p02.svg gp blank
 0.0000 solar_path_p02.svg gp blank
 0.0000 smooth_splines_p09.svg gp blank
@@ -1067,7 +1064,7 @@
 0.0000 cities_p02.svg gp blank
 0.0000 circles_p03.svg gp blank
 0.0000 chi_shapes_p02.svg gp blank
-0.0000 charset_p01.svg 
+0.0000 charset_p01.svg gp broken
 0.0000 cerf_p04.svg gp blank
 0.0000 candlesticks_p07.svg gp blank
 0.0000 callargs_p01.svg gp blank
@@ -1091,7 +1088,10 @@
 0.0000 armillary_p02.svg gp blank
 0.0000 argb_hexdata_p03.svg gp blank
 0.0000 approximate_p02.svg gp blank
+0.0000 animation_p01.svg gp broken
+0.0000 animate_p02.svg gp broken
 0.0000 animate2_p02.svg gp blank
+0.0000 animate2_p01.svg gp broken
 0.0000 airfoil_p05.svg gp blank
 0.0000 Fresnel_p03.svg gp blank
 0.0000 BesselJ_p02.svg gp blank
