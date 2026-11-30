@@ -1524,6 +1524,8 @@ contains
    real(R8P)                            :: map_s3(5) !< A map key's 3D entries (draw_key's sample3d) [px].
    real(R8P)                            :: karea(4)  !< Key area, and
    real(R8P)                            :: kbox(4)   !< key box (variables: no argument temporaries).
+   real(R8P)                            :: tall      !< Height a vertical key wraps in [px].
+   real(R8P)                            :: ch(5)     !< The device's character cell (char_cell) [px].
 
    self%canvas = [x0 + width, y0 + height]
    if (present(canvas)) self%canvas = canvas
@@ -1624,8 +1626,18 @@ contains
    ! an outside key takes its side of the panel box; above the plot it goes below the title, as gnuplot
    box = [x0, y0, width, height]
    above = 0.0_R8P
+   ! the height a vertical key wraps in: the plot's, the top and bottom margins when both are set (gnuplot's plot
+   ! bounds in do_key_layout: `set margins 0,0,0,0` the whole panel), else foresight's estimate of the auto ones
+   tall = height - 2.0_R8P * PAD - real(self%title_rows() + 3_I4P, R8P) * LINE_HEIGHT * font_size
+   if (self%margin_user(3) >= 0.0_R8P .and. self%margin_user(4) >= 0.0_R8P) then
+      ch = backend%char_cell(font_size)
+      tall = merge((1.0_R8P - self%margin_user(4)) * self%canvas(2), y0 + height - self%margin_user(4) * ch(1), &
+                   self%margin_screen(4)) - &
+             merge((1.0_R8P - self%margin_user(3)) * self%canvas(2), y0 + self%margin_user(3) * ch(1), &
+                   self%margin_screen(3))
+   endif
    call self%key_layout(backend, element_px(backend, self%key_font, font_size), width - 2.0_R8P * PAD, grid, key, &
-                        tall=height - 2.0_R8P * PAD - real(self%title_rows() + 3_I4P, R8P) * LINE_HEIGHT * font_size)
+                        tall=tall)
    if (self%key .and. grid(1) > 0_I4P) then
       if (key_gnuplot(self, backend)) then
          ! gnuplot's (do_key_layout): the margin takes the key's width or height; on the left a h_char before it

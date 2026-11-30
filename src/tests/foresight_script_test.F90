@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(317)                           !< Per-check outcome.
+logical                       :: test_passed(318)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8335,6 +8335,7 @@ call check_infinite_pixels
 call check_splot_circles
 call check_default_columns
 call check_label_points
+call check_key_rows
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9519,6 +9520,60 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_label_points
+
+   subroutine check_key_rows
+   !< Check 318: a vertical key wraps in the height its set margins leave (gnuplot's plot bounds in do_key_layout,
+   !< colornames.dem): 60 entries, `set margins 0,0,0,0`, 600x400 make 3 columns of 20 rows, as gnuplot.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_krows.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   character(len=:), allocatable :: items  !< The plot's items.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+   integer(I4P)                  :: k      !< Entry.
+   character(len=8)              :: num    !< Its number.
+
+   items = 'plot 0 lt nodraw notitle'
+   do k = 1_I4P, 60_I4P
+      write(num, '(I0)') k
+      items = items//", keyentry w boxes title 'e"//trim(num)//"'"
+   enddo
+   call interpreter%init(scratch)
+   call interpreter%run_text("set terminal svg size 600,400"//nl//"set output '"//svg//"'"//nl// &
+                             'unset tics; unset border; set margins 0,0,0,0; set key rmargin'//nl//items//nl// &
+                             'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 318: '//iomsg
+   test_passed(318) = iostat == 0_I4P
+   if (.not. test_passed(318)) return
+   page = read_text(svg)
+   ! entries 1 and 20 in the first column, 21 in the second, 41 in the third
+   test_passed(318) = text_x(page, 'e1') == text_x(page, 'e20') .and. text_x(page, 'e21') > text_x(page, 'e20') .and. &
+                      text_x(page, 'e21') == text_x(page, 'e40') .and. text_x(page, 'e41') > text_x(page, 'e40')
+   if (.not. test_passed(318)) write(error_unit, '(A,5F9.2)') 'check 318: the key columns at ', text_x(page, 'e1'), &
+                                  text_x(page, 'e20'), text_x(page, 'e21'), text_x(page, 'e40'), text_x(page, 'e41')
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_key_rows
+
+   function text_x(page, text) result(x)
+   !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.
+   character(len=*), intent(in) :: page !< SVG.
+   character(len=*), intent(in) :: text !< Text.
+   real(R8P)                    :: x    !< Its x.
+   integer(I4P)                 :: k    !< Position.
+   integer(I4P)                 :: a    !< Element start.
+   integer(I4P)                 :: ios  !< Read status.
+
+   x = -1.0_R8P
+   k = index(page, '>'//text//'</text>')
+   if (k == 0) return
+   a = index(page(:k), '<text', back=.true.)
+   if (a == 0) return
+   a = a + index(page(a:k), ' x="') + 3
+   read(page(a:a + index(page(a:k), '"') - 2), *, iostat=ios) x
+   if (ios /= 0) x = -1.0_R8P
+   endfunction text_x
 
    subroutine path_numbers(d, v, n)
    !< The numbers of an SVG path `d` (up to its closing quote), its commands, commas and line breaks read as blanks.
