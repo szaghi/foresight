@@ -16258,6 +16258,17 @@ contains
                         call self%figure%set_key_style(title_justify=tokens(i)%text)
                      endif
                   endif
+                  ! `font` right after the title: the title's font, not the key's (gnuplot: `key title is "T" font`)
+                  if (i < size(tokens, kind=I4P)) then
+                     if (tokens(i + 1_I4P)%text == 'font') then
+                        i = i + 1_I4P
+                        if (.not. font_spec(self, tokens, i, self%figure%panels(self%figure%current)%key_title_font, &
+                                            iostat, iomsg)) then
+                           iomsg = 'set key title: '//iomsg
+                           return
+                        endif
+                     endif
+                  endif
                   cycle
                endif
             endif
@@ -16279,6 +16290,7 @@ contains
                                      width=0.0_R8P, title='', offset=[0.0_R8P, 0.0_R8P])
             self%autotitle = 'file'
             associate(panel => self%figure%panels(self%figure%current))
+               panel%key_title_font = font_object()
                panel%key_spacing = 1.0_R8P
                panel%key_height = 0.0_R8P
                panel%key_maxrows = 0_I4P

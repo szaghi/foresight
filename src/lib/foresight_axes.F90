@@ -303,7 +303,10 @@ type :: axes_object
    type(font_object)                :: title_font              !< Title font, `set title font "..."`.
    type(font_object)                :: label_font(7)           !< x, y, y2, x2, r, z, cb label fonts, `set xlabel font`.
    type(font_object)                :: cblabel_font            !< Color box label font, `set cblabel font`.
-   type(font_object)                :: key_font                !< Key font (entries and title), `set key font`.
+   type(font_object)                :: key_font                !< Key font (entries, and the title without its own),
+                                                               !< `set key font`.
+   type(font_object)                :: key_title_font          !< Key title font, `set key title "..." font "..."`,
+                                                               !< unset for the key's (gnuplot's ktitle font).
    real(R8P)                        :: label_offset(2, 7) = 0.0_R8P !< x, y, y2, x2, r, z, cb label shifts [characters,
                                                                     !< y up], `set xlabel offset X,Y`.
    character(len=24)                :: label_color(7) = ''     !< x, y, y2, x2, r, z, cb label colors, `set xlabel tc`.
@@ -6401,6 +6404,8 @@ contains
    real(R8P)                            :: krow      !< Key entry height [px] (gnuplot's key).
    real(R8P)                            :: ksample   !< Sample length [px] (gnuplot's key).
    real(R8P)                            :: kchar(2)  !< A character's width and height [px] (offsets).
+   real(R8P)                            :: tpx       !< Key title font size [px].
+   real(R8P)                            :: ct(5)     !< The title font's character cell [px].
 
    ! the key's texts in its font (`set key font`), its rows and widths by its size (key_layout)
    backend%font = self%key_font
@@ -6532,20 +6537,26 @@ contains
       if (allocated(self%key_title)) then
          if (len(self%key_title) > 0) then
             backend%literal = self%key_plain
+            ! the title in its own font (`set key title "..." font`), else the key's
+            tpx = element_px(backend, self%key_title_font, font_size)
+            if (self%key_title_font%is_set()) backend%font = self%key_title_font
             if (gk) then
-               ! gnuplot's: a line, its middle half a v_char under the key's top; a h_char in from a side, or centred
+               ! gnuplot's: a line of the title font's v_char, its middle half of it under the key's top; a h_char in
+               ! from a side, or centred
+               ct = backend%char_cell(tpx)
                select case (trim(self%key_title_anchor))
                case ('start')
-                  call backend%text(left + c(2), top + 0.5_R8P * c(1) + 0.35_R8P * font_size, self%key_title, 'start')
+                  call backend%text(left + c(2), top + 0.5_R8P * ct(1) + 0.35_R8P * tpx, self%key_title, 'start')
                case ('end')
-                  call backend%text(left + width - c(2), top + 0.5_R8P * c(1) + 0.35_R8P * font_size, self%key_title, &
+                  call backend%text(left + width - c(2), top + 0.5_R8P * ct(1) + 0.35_R8P * tpx, self%key_title, &
                                     'end')
                case default
-                  call backend%text(left + 0.5_R8P * width, top + 0.5_R8P * c(1) + 0.35_R8P * font_size, &
+                  call backend%text(left + 0.5_R8P * width, top + 0.5_R8P * ct(1) + 0.35_R8P * tpx, &
                                     self%key_title, 'middle')
                endselect
                backend%literal = .false.
-               top = top + c(1)
+               backend%font = self%key_font
+               top = top + ct(1)
                ! a boxed key: a line under its title
                if (self%key_box) then
                   block
@@ -6560,15 +6571,16 @@ contains
             ! gnuplot `set key title "T" left|center|right`: at the left of the key, its middle or its right
             select case (trim(self%key_title_anchor))
             case ('start')
-               call backend%text(left, top + 0.85_R8P * LINE_HEIGHT * font_size, self%key_title, 'start')
+               call backend%text(left, top + 0.85_R8P * LINE_HEIGHT * tpx, self%key_title, 'start')
             case ('end')
-               call backend%text(left + width, top + 0.85_R8P * LINE_HEIGHT * font_size, self%key_title, 'end')
+               call backend%text(left + width, top + 0.85_R8P * LINE_HEIGHT * tpx, self%key_title, 'end')
             case default
-               call backend%text(left + 0.5_R8P * width, top + 0.85_R8P * LINE_HEIGHT * font_size, self%key_title, &
+               call backend%text(left + 0.5_R8P * width, top + 0.85_R8P * LINE_HEIGHT * tpx, self%key_title, &
                                  'middle')
             endselect
             backend%literal = .false.
-            top = top + LINE_HEIGHT * font_size
+            backend%font = self%key_font
+            top = top + LINE_HEIGHT * tpx
             ! a boxed key: a line under its title, as gnuplot (the scripts')
             if (self%key_box .and. self%gnuplot_key) then
                block
@@ -7201,6 +7213,8 @@ contains
    integer(I4P)                       :: k         !< Row counter.
    real(R8P)                          :: c(5)      !< Character cell [px] (gnuplot's key).
    real(R8P)                          :: row       !< Key entry height [px] (gnuplot's key).
+   real(R8P)                          :: tpx       !< Key title font size [px].
+   real(R8P)                          :: ct(5)     !< The title font's character cell [px].
 
    grid = [0_I4P, 1_I4P, 0_I4P]
    entry = 0.0_R8P
@@ -7242,10 +7256,13 @@ contains
       extent = [real(grid(2), R8P) * entry, real(grid(3), R8P) * row + self%key_height * row]
       ! a title: a line above the entries; a key narrower than it widens its columns (title, 2 characters, less the
       ! sample's characters)
+      ! the title's row in its own font (gnuplot: its v_char in the title font)
       if (allocated(self%key_title)) then
          if (len(self%key_title) > 0) then
-            extent(2) = extent(2) + c(1)
-            extent(1) = max(extent(1), backend%text_width(self%key_title, '', font_size) + &
+            tpx = element_px(backend, self%key_title_font, font_size)
+            ct = backend%char_cell(tpx)
+            extent(2) = extent(2) + ct(1)
+            extent(1) = max(extent(1), backend%text_width(self%key_title, '', tpx) + &
                                        (2.0_R8P - key_samplen(self)) * c(2))
          endif
       endif
@@ -7271,11 +7288,12 @@ contains
    grid(3) = (grid(1) + grid(2) - 1_I4P) / grid(2)
    extent = [real(grid(2), R8P) * entry - GAP, real(grid(3), R8P) * self%key_spacing * LINE_HEIGHT * font_size + &
              self%key_height * font_size]
-   ! a title: a row above the entries, the key at least as wide
+   ! a title: a row above the entries in its font, the key at least as wide
    if (allocated(self%key_title)) then
       if (len(self%key_title) > 0) then
-         extent(1) = max(extent(1), backend%text_width(self%key_title, '', font_size) + font_size)
-         extent(2) = extent(2) + LINE_HEIGHT * font_size
+         tpx = element_px(backend, self%key_title_font, font_size)
+         extent(1) = max(extent(1), backend%text_width(self%key_title, '', tpx) + font_size)
+         extent(2) = extent(2) + LINE_HEIGHT * tpx
       endif
    endif
    endsubroutine key_layout
@@ -7333,7 +7351,10 @@ contains
 
    pure function key_place(self) result(place)
    !< Where the key lies: `inside` the plot area, in the `left` or `right` margin, `top` (above the plot) or `bottom`
-   !< (below it); outside and centred both ways it stays inside, as gnuplot.
+   !< (below it); outside and centred both ways it stays inside, as gnuplot. Outside, the stacking chooses the margin
+   !< first (gnuplot's do_key_layout, probed on gnuplot 6.0): a vertical key goes to the side of its horizontal place
+   !< (`left top`: the left margin), a horizontal key to the side of its vertical place (`left top`: above the plot),
+   !< the other one when that place is centred.
    class(axes_object), intent(in) :: self  !< Panel.
    character(len=6)               :: place !< Place.
 
@@ -7341,7 +7362,13 @@ contains
    if (len_trim(self%key_margin) > 0) then
       place = self%key_margin
    elseif (self%key_outside) then
-      if (trim(self%key_h) /= 'center') then
+      if (self%key_horizontal) then
+         if (trim(self%key_v) /= 'center') then
+            place = self%key_v
+         elseif (trim(self%key_h) /= 'center') then
+            place = self%key_h
+         endif
+      elseif (trim(self%key_h) /= 'center') then
          place = self%key_h
       elseif (trim(self%key_v) /= 'center') then
          place = self%key_v

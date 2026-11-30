@@ -111,10 +111,16 @@ def settings(probe: str) -> dict:
     out["xrotate"] = bool(re.search(r"^\s*set\s+xtics\b.*\brotate", src, re.M))
     key = re.search(r"^\s*set\s+key\b(.*)$", src, re.M)
     words = key.group(1) if key else ""
-    out["key_left"] = bool(re.search(r"\bleft\b", words))
-    out["key_bottom"] = bool(re.search(r"\bbottom\b", words))
-    title = re.search(rf"\btitle\s+{q}", words)
+    # the title clause: its text, its justification and its font (`title 'T' right font ',7'`), out of the key's words
+    qf = r"""(?P<qf>['"])(?P<f>.*?)(?P=qf)"""
+    title = re.search(rf"\btitle\s+{q}(?P<j>\s+(?:left|center|centre|right))?(?:\s+font\s+{qf})?", words)
     out["key_title"] = title.group("s") if title else ""
+    out["key_title_justify"] = (title.group("j") or " center").strip() if title else "center"
+    tfont = re.search(r",\s*([\d.]+)", title.group("f")) if title and title.group("f") else None
+    out["key_title_size"] = float(tfont.group(1)) if tfont else 0.0
+    place = words[: title.start()] + words[title.end():] if title else words
+    out["key_left"] = bool(re.search(r"\bleft\b", place))
+    out["key_bottom"] = bool(re.search(r"\bbottom\b", place))
     out["titles"] = [t.group("s") for m in re.finditer(r"^\s*plot\b(.*)$", src, re.M)
                      for t in re.finditer(rf"\btitle\s+{q}", m.group(1))]
     return out
@@ -220,16 +226,28 @@ def predict(r: Row, s: dict, probe: str, gp_texts: dict) -> tuple[str, float | N
         # terminals and do_key_layout reads it uninitialized (0 in this build: the rows start at the top): a gnuplot
         # defect, modelled to attribute gnuplot's positions, not followed by foresight
         defect = r.term == "cairolatex" and bool(s["key_title"])
-        title_h = (0.0 if defect else V) if s["key_title"] else 0.0
+        # the title's own font (`title ... font ',N'`): its row is that font's v_char, its drop that font's
+        tscale = s["key_title_size"] / size if s["key_title_size"] > 0 else 1.0
+        title_h = (0.0 if defect else V * tscale) if s["key_title"] else 0.0
         sample = 4 * H + HT
         width = H * (longest + 1) + sample + H
         height = title_h + len(titles) * entry
         top = (B - VT - height) if s["key_bottom"] else (T + VT)
         left = (L + H) if s["key_left"] else (R - H - width)
         if r.kind == "keytitle":
-            return ("DEFECT (gnuplot: the title's height uninitialized, 0 here) " if defect else "") + \
-                "keytitle: centred, V/2 under the key's top", left + width / 2, top + title_h / 2 + c["D"], \
-                (width_difference(titles, H, size, r.term) + H) / 2 if s["key_left"] else 0.0, 0.0
+            # centred on the key, or a h_char in from its left or right side (`title 'T' left|right`); the key's
+            # measured width moves its free side, not the side it is anchored to
+            dw = width_difference(titles, H, size, r.term) + H
+            defect_ = "DEFECT (gnuplot: the title's height uninitialized, 0 here) " if defect else ""
+            y = top + title_h / 2 + c["D"] * tscale
+            if s["key_title_justify"] == "right":
+                return defect_ + "keytitle: right, H in from the key's right side", left + width - H, y, \
+                    dw if s["key_left"] else 0.0, 0.0
+            if s["key_title_justify"] == "left":
+                return defect_ + "keytitle: left, H in from the key's left side", left + H, y, \
+                    0.0 if s["key_left"] else -dw, 0.0
+            return defect_ + "keytitle: centred, V/2 under the key's top", left + width / 2, y, \
+                dw / 2 if s["key_left"] else -dw / 2, 0.0
         row = titles.index(r.text)
         y = top + title_h + entry / 2 + row * entry + c["D"]
         x = left + H * longest

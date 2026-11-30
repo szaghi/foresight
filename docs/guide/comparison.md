@@ -68,7 +68,9 @@ terminal the device stands for (`v_char`, `h_char`, `v_tic`, `h_tic`: svg's 1.5 
 terminals' line height and digit width of the font): the auto margins, the ticks' lengths, and the places of the
 title, the axis labels, the tick labels and the key's rows; the color box too (`color.c`): the plot narrowed by a
 tenth of its width and 3 `h_char`, the box from 1.025 to 1.075 of the plot width, its ticks `h_tic` long inside both
-sides, the tick labels `h_char` right of it, the label beyond the widest of them. With the same plot area (`set lmargin at screen ...`),
+sides, the tick labels `h_char` right of it, the label beyond the widest of them; a key's title in its own font
+(`set key title "..." font`, its row that font's `v_char`), an outside key in the margin its stacking chooses (a
+vertical one beside the plot, a horizontal one above or below it). With the same plot area (`set lmargin at screen ...`),
 every 2D text is within 0.5 px (svg) and 0.1 bp (cairolatex) of gnuplot's, but for the widths below;
 `scripts/fidelity/placement.py` checks it on its probes. The differences left by design:
 
