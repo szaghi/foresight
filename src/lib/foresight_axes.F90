@@ -10953,6 +10953,7 @@ contains
    real(R8P)                      :: y2_margin  !< Right margin the second y axis needs [px].
    real(R8P)                      :: extent(3)  !< Rotated x labels: depth, left and right reach [px].
    logical                        :: rotated    !< The x tick labels are drawn rotated.
+   logical                        :: autohist   !< Histograms on an autoscaled x axis.
    integer(I4P)                   :: t          !< Tick counter.
 
    rotated = self%xaxis%tics%rotate /= 0.0_R8P .and. backend%rotates_text()
@@ -11094,6 +11095,31 @@ contains
             margins(2) = max(margins(2), b%h + 0.5_R8P * backend%text_width(self%xaxis%ticks(t)%label, &
                                                                              self%xaxis%ticks(t)%sup, font_size))
          enddo
+      endif
+      ! rotated x tick labels (gnuplot 6.0, probed: rotate by 30, 45, 60 and their negatives, the range's end at the
+      ! last label or past it): each label's run along the x axis, its width times |cos(angle)|, ends a h_char inside
+      ! the canvas; a label at the fraction f of the axis bounds the plot's right side at L + (W - h - run - L) / f (the
+      ! width measured, #5 D7; gnuplot counts characters). Not for histograms on an autoscaled x axis: gnuplot lays the
+      ! margins out before the histograms fix the range (histograms2.dem keeps the default right margin, the same plot
+      ! with its range set does not)
+      autohist = .false.
+      if (allocated(self%series) .and. .not. self%xaxis%max_fixed) &
+         autohist = any(self%series(:)%style%with == WITH_HISTOGRAMS)
+      if (rotated .and. .not. autohist) then
+         block
+            real(R8P) :: f   !< Tick position along the axis, 0 to 1.
+            real(R8P) :: run !< Label run along the x axis [px].
+
+            do t = 1_I4P, size(self%xaxis%ticks, kind=I4P)
+               if (.not. self%xaxis%ticks(t)%major) cycle
+               if (len(self%xaxis%ticks(t)%label) == 0) cycle
+               f = self%xaxis%to_unit(self%xaxis%ticks(t)%value)
+               if (f <= 1.0e-9_R8P .or. f > 1.0_R8P + 1.0e-9_R8P) cycle
+               run = backend%text_width(self%xaxis%ticks(t)%label, self%xaxis%ticks(t)%sup, font_size) * &
+                     abs(cos(self%xaxis%tics%rotate * acos(-1.0_R8P) / 180.0_R8P))
+               margins(2) = max(margins(2), width - (margins(1) + (width - b%h - run - margins(1)) / f))
+            enddo
+         endblock
       endif
       ! top: the title, the x2 label above, a timestamp at the top, the x2 tick labels, a line, the outward x2 ticks;
       ! a key above

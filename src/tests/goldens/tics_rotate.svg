@@ -66,134 +66,134 @@
 <text x="257.1" y="40.2" text-anchor="end">rotate</text>
 </g>
 </g>
-<g class="fs-axes" data-area="387.66 674.83 18 176.45" data-x="1e0 4e0" data-y="3e0 6e0" data-log="0 0" data-grid="0" data-font-size="12" data-xtics="labels 1e0:January 2e0:February 3e0:March 4e0:April" data-cell="18 8.39 9 9">
+<g class="fs-axes" data-area="387.66 674.64 18 176.45" data-x="1e0 4e0" data-y="3e0 6e0" data-log="0 0" data-grid="0" data-font-size="12" data-xtics="labels 1e0:January 2e0:February 3e0:March 4e0:April" data-cell="18 8.39 9 9">
 <g class="fs-grid" display="none">
 <polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,176.45 387.66,18"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="483.38,176.45 483.38,18"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="579.11,176.45 579.11,18"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="674.83,176.45 674.83,18"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,176.45 674.83,176.45"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,150.04 674.83,150.04"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,123.63 674.83,123.63"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,97.22 674.83,97.22"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,70.82 674.83,70.82"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,44.41 674.83,44.41"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,18 674.83,18"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="483.32,176.45 483.32,18"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="578.98,176.45 578.98,18"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="674.64,176.45 674.64,18"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,176.45 674.64,176.45"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,150.04 674.64,150.04"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,123.63 674.64,123.63"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,97.22 674.64,97.22"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,70.82 674.64,70.82"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,44.41 674.64,44.41"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="387.66,18 674.64,18"/>
 </g>
-<svg class="fs-plot" x="387.66" y="18" width="287.17" height="158.45" viewBox="0 0 1 1" preserveAspectRatio="none" overflow="hidden">
+<svg class="fs-plot" x="387.66" y="18" width="286.98" height="158.45" viewBox="0 0 1 1" preserveAspectRatio="none" overflow="hidden">
 <g class="fs-series" data-series="1">
 <polyline fill="none" stroke="#9400d3" stroke-width="1" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="0,1 0.333333,0.333333 0.666667,0.666667 1,0"/>
 <path fill="none" stroke="#9400d3" stroke-width="6" stroke-linecap="round" vector-effect="non-scaling-stroke" d="M0,1h0 M0.333333,0.333333h0 M0.666667,0.666667h0 M1,0h0"/>
 </g>
 </svg>
-<rect x="387.66" y="18" width="287.17" height="158.45" fill="none" stroke="black" stroke-width="1"/>
+<rect x="387.66" y="18" width="286.98" height="158.45" fill="none" stroke="black" stroke-width="1"/>
 <g class="fs-xticks">
 <polyline fill="none" stroke="black" stroke-width="1" points="387.66,176.45 387.66,167.45"/>
 <polyline fill="none" stroke="black" stroke-width="1" points="387.66,18 387.66,27"/>
 <text x="390.63" y="187.81" text-anchor="end" transform="rotate(-45 390.63 187.81)">January</text>
-<polyline fill="none" stroke="black" stroke-width="1" points="483.38,176.45 483.38,167.45"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="483.38,18 483.38,27"/>
-<text x="486.35" y="187.81" text-anchor="end" transform="rotate(-45 486.35 187.81)">February</text>
-<polyline fill="none" stroke="black" stroke-width="1" points="579.11,176.45 579.11,167.45"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="579.11,18 579.11,27"/>
-<text x="582.08" y="187.81" text-anchor="end" transform="rotate(-45 582.08 187.81)">March</text>
-<polyline fill="none" stroke="black" stroke-width="1" points="674.83,176.45 674.83,167.45"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="674.83,18 674.83,27"/>
-<text x="677.8" y="187.81" text-anchor="end" transform="rotate(-45 677.8 187.81)">April</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="483.32,176.45 483.32,167.45"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="483.32,18 483.32,27"/>
+<text x="486.29" y="187.81" text-anchor="end" transform="rotate(-45 486.29 187.81)">February</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="578.98,176.45 578.98,167.45"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="578.98,18 578.98,27"/>
+<text x="581.95" y="187.81" text-anchor="end" transform="rotate(-45 581.95 187.81)">March</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="674.64,176.45 674.64,167.45"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="674.64,18 674.64,27"/>
+<text x="677.61" y="187.81" text-anchor="end" transform="rotate(-45 677.61 187.81)">April</text>
 </g>
 <g class="fs-yticks">
 <polyline fill="none" stroke="black" stroke-width="1" points="387.66,176.45 396.66,176.45"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="674.83,176.45 665.83,176.45"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="674.64,176.45 665.64,176.45"/>
 <text x="379.27" y="180.65" text-anchor="end">3</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="387.66,150.04 396.66,150.04"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="674.83,150.04 665.83,150.04"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="674.64,150.04 665.64,150.04"/>
 <text x="379.27" y="154.24" text-anchor="end">3.5</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="387.66,123.63 396.66,123.63"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="674.83,123.63 665.83,123.63"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="674.64,123.63 665.64,123.63"/>
 <text x="379.27" y="127.83" text-anchor="end">4</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="387.66,97.22 396.66,97.22"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="674.83,97.22 665.83,97.22"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="674.64,97.22 665.64,97.22"/>
 <text x="379.27" y="101.42" text-anchor="end">4.5</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="387.66,70.82 396.66,70.82"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="674.83,70.82 665.83,70.82"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="674.64,70.82 665.64,70.82"/>
 <text x="379.27" y="75.02" text-anchor="end">5</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="387.66,44.41 396.66,44.41"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="674.83,44.41 665.83,44.41"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="674.64,44.41 665.64,44.41"/>
 <text x="379.27" y="48.61" text-anchor="end">5.5</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="387.66,18 396.66,18"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="674.83,18 665.83,18"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="674.64,18 665.64,18"/>
 <text x="379.27" y="22.2" text-anchor="end">6</text>
 </g>
-<text x="531.24" y="241.6" text-anchor="middle">month</text>
+<text x="531.15" y="241.6" text-anchor="middle">month</text>
 <g class="fs-key-entry" data-series="1">
-<polyline fill="none" stroke="#9400d3" stroke-width="1" points="615.49,36 658.05,36"/>
-<path fill="none" stroke="#9400d3" stroke-width="6" stroke-linecap="round" d="M636.77,36h0"/>
-<text x="607.1" y="40.2" text-anchor="end">by 45 right</text>
+<polyline fill="none" stroke="#9400d3" stroke-width="1" points="615.3,36 657.86,36"/>
+<path fill="none" stroke="#9400d3" stroke-width="6" stroke-linecap="round" d="M636.58,36h0"/>
+<text x="606.91" y="40.2" text-anchor="end">by 45 right</text>
 </g>
 </g>
-<g class="fs-axes" data-area="37.66 324.83 268 436.39" data-x="1e0 4e0" data-y="3e0 6e0" data-log="0 0" data-grid="0" data-font-size="12" data-xtics="labels 1e0:January 2e0:February 3e0:March 4e0:April" data-cell="18 8.39 9 9">
+<g class="fs-axes" data-area="37.66 320.82 268 436.39" data-x="1e0 4e0" data-y="3e0 6e0" data-log="0 0" data-grid="0" data-font-size="12" data-xtics="labels 1e0:January 2e0:February 3e0:March 4e0:April" data-cell="18 8.39 9 9">
 <g class="fs-grid" display="none">
 <polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,436.39 37.66,268"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="133.38,436.39 133.38,268"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="229.11,436.39 229.11,268"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="324.83,436.39 324.83,268"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,436.39 324.83,436.39"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,408.33 324.83,408.33"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,380.26 324.83,380.26"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,352.2 324.83,352.2"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,324.13 324.83,324.13"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,296.07 324.83,296.07"/>
-<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,268 324.83,268"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="132.04,436.39 132.04,268"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="226.43,436.39 226.43,268"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="320.82,436.39 320.82,268"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,436.39 320.82,436.39"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,408.33 320.82,408.33"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,380.26 320.82,380.26"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,352.2 320.82,352.2"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,324.13 320.82,324.13"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,296.07 320.82,296.07"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="37.66,268 320.82,268"/>
 </g>
-<svg class="fs-plot" x="37.66" y="268" width="287.17" height="168.39" viewBox="0 0 1 1" preserveAspectRatio="none" overflow="hidden">
+<svg class="fs-plot" x="37.66" y="268" width="283.16" height="168.39" viewBox="0 0 1 1" preserveAspectRatio="none" overflow="hidden">
 <g class="fs-series" data-series="1">
 <polyline fill="none" stroke="#9400d3" stroke-width="1" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="0,1 0.333333,0.333333 0.666667,0.666667 1,0"/>
 <path fill="none" stroke="#9400d3" stroke-width="6" stroke-linecap="round" vector-effect="non-scaling-stroke" d="M0,1h0 M0.333333,0.333333h0 M0.666667,0.666667h0 M1,0h0"/>
 </g>
 </svg>
-<rect x="37.66" y="268" width="287.17" height="168.39" fill="none" stroke="black" stroke-width="1"/>
+<rect x="37.66" y="268" width="283.16" height="168.39" fill="none" stroke="black" stroke-width="1"/>
 <g class="fs-xticks">
 <polyline fill="none" stroke="black" stroke-width="1" points="37.66,436.39 37.66,427.39"/>
 <polyline fill="none" stroke="black" stroke-width="1" points="37.66,268 37.66,277"/>
 <text x="35.56" y="448.42" transform="rotate(30 35.56 448.42)">January</text>
-<polyline fill="none" stroke="black" stroke-width="1" points="133.38,436.39 133.38,427.39"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="133.38,268 133.38,277"/>
-<text x="131.28" y="448.42" transform="rotate(30 131.28 448.42)">February</text>
-<polyline fill="none" stroke="black" stroke-width="1" points="229.11,436.39 229.11,427.39"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="229.11,268 229.11,277"/>
-<text x="227.01" y="448.42" transform="rotate(30 227.01 448.42)">March</text>
-<polyline fill="none" stroke="black" stroke-width="1" points="324.83,436.39 324.83,427.39"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="324.83,268 324.83,277"/>
-<text x="322.73" y="448.42" transform="rotate(30 322.73 448.42)">April</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="132.04,436.39 132.04,427.39"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="132.04,268 132.04,277"/>
+<text x="129.94" y="448.42" transform="rotate(30 129.94 448.42)">February</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="226.43,436.39 226.43,427.39"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="226.43,268 226.43,277"/>
+<text x="224.33" y="448.42" transform="rotate(30 224.33 448.42)">March</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="320.82,436.39 320.82,427.39"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="320.82,268 320.82,277"/>
+<text x="318.72" y="448.42" transform="rotate(30 318.72 448.42)">April</text>
 </g>
 <g class="fs-yticks">
 <polyline fill="none" stroke="black" stroke-width="1" points="37.66,436.39 46.66,436.39"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="324.83,436.39 315.83,436.39"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="320.82,436.39 311.82,436.39"/>
 <text x="29.27" y="440.59" text-anchor="end">3</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="37.66,408.33 46.66,408.33"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="324.83,408.33 315.83,408.33"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="320.82,408.33 311.82,408.33"/>
 <text x="29.27" y="412.53" text-anchor="end">3.5</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="37.66,380.26 46.66,380.26"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="324.83,380.26 315.83,380.26"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="320.82,380.26 311.82,380.26"/>
 <text x="29.27" y="384.46" text-anchor="end">4</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="37.66,352.2 46.66,352.2"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="324.83,352.2 315.83,352.2"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="320.82,352.2 311.82,352.2"/>
 <text x="29.27" y="356.4" text-anchor="end">4.5</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="37.66,324.13 46.66,324.13"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="324.83,324.13 315.83,324.13"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="320.82,324.13 311.82,324.13"/>
 <text x="29.27" y="328.33" text-anchor="end">5</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="37.66,296.07 46.66,296.07"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="324.83,296.07 315.83,296.07"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="320.82,296.07 311.82,296.07"/>
 <text x="29.27" y="300.27" text-anchor="end">5.5</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="37.66,268 46.66,268"/>
-<polyline fill="none" stroke="black" stroke-width="1" points="324.83,268 315.83,268"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="320.82,268 311.82,268"/>
 <text x="29.27" y="272.2" text-anchor="end">6</text>
 </g>
-<text x="181.24" y="491.6" text-anchor="middle">month</text>
+<text x="179.24" y="491.6" text-anchor="middle">month</text>
 <g class="fs-key-entry" data-series="1">
-<polyline fill="none" stroke="#9400d3" stroke-width="1" points="265.49,286 308.05,286"/>
-<path fill="none" stroke="#9400d3" stroke-width="6" stroke-linecap="round" d="M286.77,286h0"/>
-<text x="257.1" y="290.2" text-anchor="end">by -30</text>
+<polyline fill="none" stroke="#9400d3" stroke-width="1" points="261.48,286 304.04,286"/>
+<path fill="none" stroke="#9400d3" stroke-width="6" stroke-linecap="round" d="M282.76,286h0"/>
+<text x="253.09" y="290.2" text-anchor="end">by -30</text>
 </g>
 </g>
 <g class="fs-axes" data-area="396.66 674.83 268 433.4" data-x="1e0 4e0" data-y="3e0 6e0" data-log="0 0" data-grid="0" data-font-size="12" data-xtics="labels 1e0:January 2e0:February 3e0:March 4e0:April" data-ytics="auto out" data-cell="18 8.39 9 9">

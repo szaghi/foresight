@@ -70,7 +70,9 @@ title, the axis labels, the tick labels and the key's rows; the color box too (`
 tenth of its width and 3 `h_char`, the box from 1.025 to 1.075 of the plot width, its ticks `h_tic` long inside both
 sides, the tick labels `h_char` right of it, the label beyond the widest of them; a key's title in its own font
 (`set key title "..." font`, its row that font's `v_char`), an outside key in the margin its stacking chooses (a
-vertical one beside the plot, a horizontal one above or below it). With the same plot area (`set lmargin at screen ...`),
+vertical one beside the plot, a horizontal one above or below it); room at the right for rotated x tick labels that
+run past the plot's end (each label's run along the axis, a `h_char` inside the canvas; not for histograms on an
+autoscaled x axis, as gnuplot). With the same plot area (`set lmargin at screen ...`),
 every 2D text is within 0.5 px (svg) and 0.1 bp (cairolatex) of gnuplot's, but for the widths below;
 `scripts/fidelity/placement.py` checks it on its probes. The differences left by design:
 
