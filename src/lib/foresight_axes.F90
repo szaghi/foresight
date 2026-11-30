@@ -11236,7 +11236,9 @@ contains
    endif
    contains
       pure subroutine fit_ratio(area, ratio)
-      !< Shrink the plot area to the height over width `ratio`, centred, as gnuplot `set size ratio`.
+      !< Shrink the plot area to the height over width `ratio`, as gnuplot `set size ratio` (boundary.c, probed on
+      !< gnuplot 6.0): the side whose margin is set `at screen` is kept (the left before the right, the bottom before
+      !< the top), else the area is centred.
       !< The area is an argument: a pure procedure defines no host-associated variable (F2018 C1594).
       real(R8P), intent(inout) :: area(4) !< Plot area [px].
       real(R8P), intent(in)    :: ratio   !< Height over width.
@@ -11246,11 +11248,23 @@ contains
       w = area(2) - area(1)
       h = area(4) - area(3)
       if (h > ratio * w) then
-         area(3) = area(3) + 0.5_R8P * (h - ratio * w)
-         area(4) = area(3) + ratio * w
+         if (self%margin_user(4) >= 0.0_R8P .and. self%margin_screen(4)) then
+            area(3) = area(4) - ratio * w
+         elseif (self%margin_user(3) >= 0.0_R8P .and. self%margin_screen(3)) then
+            area(4) = area(3) + ratio * w
+         else
+            area(3) = area(3) + 0.5_R8P * (h - ratio * w)
+            area(4) = area(3) + ratio * w
+         endif
       else
-         area(1) = area(1) + 0.5_R8P * (w - h / ratio)
-         area(2) = area(1) + h / ratio
+         if (self%margin_user(1) >= 0.0_R8P .and. self%margin_screen(1)) then
+            area(2) = area(1) + h / ratio
+         elseif (self%margin_user(2) >= 0.0_R8P .and. self%margin_screen(2)) then
+            area(1) = area(2) - h / ratio
+         else
+            area(1) = area(1) + 0.5_R8P * (w - h / ratio)
+            area(2) = area(1) + h / ratio
+         endif
       endif
       endsubroutine fit_ratio
 
