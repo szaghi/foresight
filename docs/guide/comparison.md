@@ -95,7 +95,7 @@ every 2D text is within 0.5 px (svg) and 0.1 bp (cairolatex) of gnuplot's, but f
 - **Multiplot titles.** The cells of a multiplot layout lie under a multiplot title as gnuplot's; panels placed by
   `set origin` and `set size` under one start below foresight's title band, not over it as gnuplot draws them.
 - **Text devices** keep foresight's rows of character cells for titles, labels and keys; 3D views and map views keep
-  gnuplot's graph3d layout, polar plots foresight's.
+  gnuplot's graph3d layout, polar plots foresight's (on vector devices polar plots take gnuplot's margins).
 - **Images.** gnuplot's svg terminal embeds an image as a small PNG the browser scales smoothly; foresight draws crisp
   cells unless asked (`with image interpolate`, see [Images and palettes](gnuplot/3d#images-and-palettes)).
 

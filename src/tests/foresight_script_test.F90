@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(321)                           !< Per-check outcome.
+logical                       :: test_passed(322)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8339,6 +8339,7 @@ call check_key_rows
 call check_object_clip
 call check_map_zclip
 call check_contour_linetypes
+call check_parallel_clip
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9685,6 +9686,34 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_contour_linetypes
+
+   subroutine check_parallel_clip
+   !< Check 322: parallel axes lines clipped by the plot area, as gnuplot's (parallel.dem's reversed axis `[50:*]`): the
+   !< rows drawn in the plot area's clipped group, a value out of its axis' range beyond the unit square.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_pclip.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   character(len=:), allocatable :: rest   !< The parallel group.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text('$D << EOD'//nl//'1 1'//nl//'2 5'//nl//'3 9'//nl//'EOD'//nl// &
+                             "set terminal svg"//nl//"set output '"//svg//"'"//nl//'unset key; set border 0'//nl// &
+                             'set style data parallelaxes; set paxis 2 range [4:*] reverse'//nl// &
+                             'plot $D using 1, $D using 2'//nl//'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 322: '//iomsg
+   test_passed(322) = iostat == 0_I4P
+   if (.not. test_passed(322)) return
+   page = read_text(svg)
+   rest = page(index(page, 'class="fs-parallel"'):)
+   ! the plot area opened in the group, the row of value 1 on axis 2 above its top (a unit ordinate above 1)
+   test_passed(322) = index(rest, 'class="fs-plot"') > 0 .and. index(rest, 'class="fs-plot"') < index(rest, 'points="')
+   if (.not. test_passed(322)) write(error_unit, '(A)') 'check 322: the parallel lines are not clipped'
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_parallel_clip
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.

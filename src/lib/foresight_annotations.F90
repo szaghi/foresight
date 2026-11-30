@@ -9,8 +9,8 @@ module foresight_annotations
 !<
 !< Labels and arrows are not clipped, as gnuplot's; objects are clipped by the plot area (gnuplot's default `clip`)
 !< unless a coordinate is a screen or character one: when both coordinates of every point are axis values they are
-!< drawn in data space (the interactive viewer zooms them with the data), else on the page, their outline cut there. Layers: `back` (the default) behind the data, `front` over the frame,
-!< `behind` (objects) behind the grid too.
+!< drawn in data space (the interactive viewer zooms them with the data), else on the page, their outline cut there.
+!< Layers: `back` (the default) behind the data, `front` over the frame, `behind` (objects) behind the grid too.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use foresight_axis, only : axis_object
 use foresight_backend, only : arrow_head, backend_object, sized_head

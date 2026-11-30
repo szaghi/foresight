@@ -22,9 +22,11 @@
 <g class="fs-yticks">
 </g>
 <g class="fs-parallel">
-<polyline fill="none" stroke="#b3163f" stroke-width="2" points="106.62,44.6 192.26,124.4 277.9,71.2 363.55,44.6 449.19,97.8"/>
-<polyline fill="none" stroke="#b3163f" stroke-width="2" points="106.62,97.8 192.26,71.2 277.9,44.6 363.55,124.4 449.19,71.2"/>
-<polyline fill="none" stroke="#b3163f" stroke-width="2" points="106.62,177.6 192.26,151 277.9,97.8 363.55,204.2 449.19,44.6"/>
+<svg class="fs-plot" x="20.98" y="18" width="513.86" height="266" viewBox="0 0 1 1" preserveAspectRatio="none" overflow="hidden">
+<polyline fill="none" stroke="#b3163f" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="0.166667,0.1 0.333333,0.4 0.5,0.2 0.666667,0.1 0.833333,0.3"/>
+<polyline fill="none" stroke="#b3163f" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="0.166667,0.3 0.333333,0.2 0.5,0.1 0.666667,0.4 0.833333,0.2"/>
+<polyline fill="none" stroke="#b3163f" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="0.166667,0.6 0.333333,0.5 0.5,0.3 0.666667,0.7 0.833333,0.1"/>
+</svg>
 <polyline fill="none" stroke="#1d1b18" stroke-width="2" points="106.62,177.6 106.62,44.6"/>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="106.62,177.6 112.62,177.6"/>
 <text x="100.62" y="181.8" text-anchor="end">4</text>

@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="480" height="420" viewBox="0 0 480 420" font-family="Arial,Helvetica,sans-serif" font-size="12" fill="#e8ecf0" data-theme="night" data-frame="#e8ecf0" data-grid-color="#5c4950">
 <rect x="0" y="0" width="480" height="420" fill="#130d0f" stroke="none" stroke-width="0"/>
-<g class="fs-axes" data-area="49 437 16 404" data-x="-9e1 9e1" data-y="-9e1 9e1" data-log="0 0" data-grid="1" data-font-size="12" data-xtics="none" data-ytics="none" data-xformat="%h" data-yformat="%h" data-cell="18 8.39 9 9" data-grid-style="black 5e-1 ">
+<g class="fs-axes" data-area="45.29 430.51 18 403.22" data-x="-9e1 9e1" data-y="-9e1 9e1" data-log="0 0" data-grid="1" data-font-size="12" data-xtics="none" data-ytics="none" data-xformat="%h" data-yformat="%h" data-cell="18 8.39 9 9" data-grid-style="black 5e-1 ">
 <g class="fs-grid">
 </g>
-<svg class="fs-plot" x="49" y="16" width="388" height="388" viewBox="0 0 1 1" preserveAspectRatio="none" overflow="hidden">
+<svg class="fs-plot" x="45.29" y="18" width="385.22" height="385.22" viewBox="0 0 1 1" preserveAspectRatio="none" overflow="hidden">
 <g class="fs-pgrid">
 <polyline fill="none" stroke="#e8ecf0" stroke-width="0.5" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="1,0.5 0.999695,0.48255 0.998782,0.465122 0.997261,0.447736 0.995134,0.430413 0.992404,0.413176 0.989074,0.396044 0.985148,0.379039
 0.980631,0.362181 0.975528,0.345492 0.969846,0.32899 0.963592,0.312697 0.956773,0.296632 0.949397,0.280814 0.941474,0.265264 0.933013,0.25
@@ -129,18 +129,18 @@
 <g class="fs-yticks">
 </g>
 <g class="fs-polar">
-<polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="437,210 437,204"/>
-<text x="437" y="228" text-anchor="middle">0</text>
-<polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="372.33,210 372.33,204"/>
-<text x="372.33" y="228" text-anchor="middle">30</text>
-<polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="307.67,210 307.67,204"/>
-<text x="307.67" y="228" text-anchor="middle">60</text>
-<polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="243,210 243,204"/>
-<text x="243" y="228" text-anchor="middle">90</text>
+<polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="430.51,210.61 430.51,204.61"/>
+<text x="430.51" y="228.61" text-anchor="middle">0</text>
+<polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="366.31,210.61 366.31,204.61"/>
+<text x="366.31" y="228.61" text-anchor="middle">30</text>
+<polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="302.11,210.61 302.11,204.61"/>
+<text x="302.11" y="228.61" text-anchor="middle">60</text>
+<polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="237.9,210.61 237.9,204.61"/>
+<text x="237.9" y="228.61" text-anchor="middle">90</text>
 </g>
 <g class="fs-key-entry" data-series="1">
-<polyline fill="none" stroke="#ff7092" stroke-width="2" points="377.66,386 420.22,386"/>
-<text x="369.27" y="390.2" text-anchor="end">sun elevation</text>
+<polyline fill="none" stroke="#ff7092" stroke-width="2" points="371.17,385.22 413.73,385.22"/>
+<text x="362.78" y="389.42" text-anchor="end">sun elevation</text>
 </g>
 </g>
 </svg>

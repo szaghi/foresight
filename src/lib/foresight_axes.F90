@@ -10494,7 +10494,9 @@ contains
    ! the frame, unless `unset border` (`set border 0`), as gnuplot (draw_frame's in gnuplot's layout)
    if (iand(self%border, 15_I4P) /= 0_I4P .and. .not. present(xrange)) &
       call backend%rect(area(1), area(3), area(2) - area(1), area(4) - area(3), FRAME_COLOR, 'none', 1.0_R8P)
-   ! a line per row, broken at undefined values
+   ! a line per row, broken at undefined values, clipped by the plot area (a value out of its axis' range runs to the
+   ! plot's edge, as gnuplot's draw_clip_line: parallel.dem's reversed axis [50:*])
+   call backend%begin_plot_area(area(1), area(3), area(2) - area(1), area(4) - area(3))
    associate(first => self%series(1))
       do j = 1_I4P, m
          allocate(lx(0), ly(0))
@@ -10502,21 +10504,23 @@ contains
             associate(series => self%series(k))
                if (j <= size(series%y)) then
                   if (ieee_is_finite(series%y(j))) then
-                     lx = [lx, pos(k)]
-                     ly = [ly, area(4) - axes(k)%to_unit(series%y(j)) * (area(4) - area(3))]
+                     lx = [lx, (pos(k) - area(1)) / (area(2) - area(1))]
+                     ly = [ly, axes(k)%to_unit(series%y(j))]
                      cycle
                   endif
                endif
             endassociate
-            if (size(lx) > 1) call backend%polyline(lx, ly, row_color(j), first%style%linewidth, &
-                                                    first%style%dasharray())
+            if (size(lx) > 1) call backend%data_polyline(lx, ly, row_color(j), first%style%linewidth, &
+                                                         first%style%dasharray())
             deallocate(lx, ly)
             allocate(lx(0), ly(0))
          enddo
-         if (size(lx) > 1) call backend%polyline(lx, ly, row_color(j), first%style%linewidth, first%style%dasharray())
+         if (size(lx) > 1) call backend%data_polyline(lx, ly, row_color(j), first%style%linewidth, &
+                                                      first%style%dasharray())
          deallocate(lx, ly)
       enddo
    endassociate
+   call backend%end_plot_area
    ! the axes over the lines, as gnuplot's front parallel axis style
    do k = 1_I4P, n
       ! as gnuplot: the axis line and its ticks over the extent of its values (its range the scale)
@@ -10530,11 +10534,14 @@ contains
          enddo
       endassociate
       if (dlo > dhi) cycle
-      call backend%polyline([pos(k), pos(k)], area(4) - axes(k)%to_unit([dlo, dhi]) * (area(4) - area(3)), &
-                            FRAME_COLOR, 2.0_R8P, '')
+      ! the axis over its data, within the plot (a range set narrower than the data cuts it at the plot's edge)
+      call backend%polyline([pos(k), pos(k)], area(4) - max(0.0_R8P, min(1.0_R8P, axes(k)%to_unit([dlo, dhi]))) * &
+                            (area(4) - area(3)), FRAME_COLOR, 2.0_R8P, '')
       do t = 1_I4P, size(axes(k)%ticks, kind=I4P)
          if (axes(k)%ticks(t)%value < dlo - 1.0e-9_R8P * abs(dhi - dlo) .or. &
              axes(k)%ticks(t)%value > dhi + 1.0e-9_R8P * abs(dhi - dlo)) cycle
+         if (axes(k)%to_unit(axes(k)%ticks(t)%value) < -1.0e-9_R8P .or. &
+             axes(k)%to_unit(axes(k)%ticks(t)%value) > 1.0_R8P + 1.0e-9_R8P) cycle
          p = area(4) - axes(k)%to_unit(axes(k)%ticks(t)%value) * (area(4) - area(3))
          call backend%polyline([pos(k), pos(k) + merge(TICK_MAJOR, TICK_MINOR, axes(k)%ticks(t)%major)], [p, p], &
                                FRAME_COLOR, 1.0_R8P, '')
@@ -11294,7 +11301,7 @@ contains
    endif
    chw = CHAR_WIDTH * font_size
    chh = CHAR_HEIGHT * font_size
-   if (.not. (backend%row_height() > 0.0_R8P .or. self%polar)) then
+   if (.not. backend%row_height() > 0.0_R8P) then
       ! a vector device: gnuplot 6.0's auto margins (boundary.c), in its terminal's character cell
       b = panel_boundary(self, backend, font_size)
       chw = b%h
@@ -11356,6 +11363,12 @@ contains
       if (self%colorbox .and. self%has_image(palette=.true.) .and. self%cbox%horizontal .and. .not. self%cbox%user) &
          margins(4) = margins(4) + self%colorbox_height(font_size)
       if (.not. margins(4) > 0.0_R8P) margins(4) = 2.0_R8P * b%h
+      ! polar theta tics (gnuplot 6.0's boundary, probed at fonts 8-24 and 300-800 px high): two v_char off the top,
+      ! then 5% of the plot's height off the bottom
+      if (self%polar .and. self%ttics%mode /= TICS_NONE) then
+         margins(3) = margins(3) + 2.0_R8P * b%v
+         margins(4) = margins(4) + 0.05_R8P * (height - margins(3) - margins(4))
+      endif
    endif
    area = [x0 + margins(1), x0 + width - margins(2), y0 + margins(3), y0 + height - margins(4)]
    ! margins set: characters from the panel box, or the border at a fraction of the page (gnuplot `at screen`, from the

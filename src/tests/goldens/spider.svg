@@ -23,9 +23,11 @@
 </g>
 <text x="222.9" y="31.2" text-anchor="middle">parallelaxes</text>
 <g class="fs-parallel">
-<polyline fill="none" stroke="#9400d3" stroke-width="1" points="88.28,384 155.59,54 222.9,384 290.21,241 357.52,54"/>
-<polyline fill="none" stroke="#9400d3" stroke-width="1" points="88.28,234 155.59,264 222.9,282.46 290.21,54 357.52,384"/>
-<polyline fill="none" stroke="#9400d3" stroke-width="1" points="88.28,54 155.59,384 222.9,54 290.21,384 357.52,246.5"/>
+<svg class="fs-plot" x="20.98" y="54" width="403.86" height="330" viewBox="0 0 1 1" preserveAspectRatio="none" overflow="hidden">
+<polyline fill="none" stroke="#9400d3" stroke-width="1" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="0.166667,1 0.333333,0 0.5,1 0.666667,0.566667 0.833333,0"/>
+<polyline fill="none" stroke="#9400d3" stroke-width="1" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="0.166667,0.545455 0.333333,0.636364 0.5,0.692308 0.666667,0 0.833333,1"/>
+<polyline fill="none" stroke="#9400d3" stroke-width="1" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="0.166667,0 0.333333,1 0.5,0 0.666667,1 0.833333,0.583333"/>
+</svg>
 <polyline fill="none" stroke="black" stroke-width="2" points="88.28,384 88.28,54"/>
 <polyline fill="none" stroke="black" stroke-width="2" points="155.59,384 155.59,54"/>
 <polyline fill="none" stroke="black" stroke-width="1" points="155.59,384 161.59,384"/>

@@ -461,7 +461,8 @@ plot 'directivity.dat' u 1:2 w lp t 'probe', 1+cos(t) t 'cardioid'
   of rmax, `set ttics` the theta labels outside it (always in degrees; `set ttics add ("π" 180)` names an angle;
   `rotate` turns them along their angle, centred at 1.1 radii, `offset R` moves them out by 0.05 radii a unit, as
   gnuplot's radial use of it; these options alone keep the ticks), `set mttics N` minor ticks on that circle,
-  `set size square` keeps the circle round;
+  `set size square` keeps the circle round; the panel's margins are gnuplot's, the theta labels taking two
+  character rows off the top and 5% of the plot's height off the bottom;
 - `set logscale r` (base 10) places r at log10(r / rmin) from the pole, rmin the `rrange` start (else the smallest
   positive r), the points below it undefined; the rings and the r ticks follow, `set rtics rotate by A` turns their
   labels, as gnuplot;
