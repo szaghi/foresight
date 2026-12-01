@@ -37,7 +37,6 @@
 0.0550 histograms_p03.svg 
 0.0540 matrix_index_p01.svg 
 0.0505 boxclusters_p01.svg 
-0.0490 custom_contours_p01.svg 
 0.0481 pm3dcolors_p11.svg 
 0.0471 key_p03.svg 
 0.0466 argb_hexdata_p02.svg 
@@ -57,8 +56,8 @@
 0.0404 smooth_p01.svg 
 0.0401 using_p01.svg 
 0.0401 image2_p01.svg 
-0.0401 iterate_p02.svg 
 0.0391 image2_p21.svg 
+0.0389 iterate_p02.svg 
 0.0388 spiderplot_p07.svg 
 0.0387 image_p08.svg 
 0.0383 image2_p07.svg 
@@ -130,7 +129,6 @@
 0.0272 smooth_p03.svg 
 0.0270 lines_arrows_p05.svg 
 0.0270 uigamma_p01.svg 
-0.0270 invibeta_p02.svg 
 0.0269 imageNaN_p03.svg 
 0.0269 arrowstyle_p03.svg 
 0.0269 invigamma_p02.svg 
@@ -145,6 +143,7 @@
 0.0252 varcolor_p07.svg 
 0.0251 image_p06.svg 
 0.0251 key_p04.svg 
+0.0251 invibeta_p02.svg 
 0.0251 candlesticks_p03.svg 
 0.0249 stringvar_p07.svg 
 0.0249 invigamma_p06.svg 
@@ -166,7 +165,6 @@
 0.0234 fillcrvs_p04.svg 
 0.0230 arrowstyle_p09.svg 
 0.0229 circles_p01.svg 
-0.0229 keyentry_p02.svg 
 0.0228 key_p06.svg 
 0.0228 image2_p02.svg 
 0.0227 fillbetween_p02.svg 
@@ -195,6 +193,7 @@
 0.0212 pm3d_p29.svg 
 0.0212 fit_p21.svg 
 0.0212 contours_p08.svg 
+0.0211 keyentry_p02.svg 
 0.0210 param_p06.svg 
 0.0210 histerror_p01.svg 
 0.0209 rugplot_p01.svg 
@@ -526,6 +525,7 @@
 0.0075 violinplot_p04.svg 
 0.0075 utf8_p01.svg 
 0.0075 ttics_p01.svg 
+0.0075 smooth_splines_p08.svg 
 0.0074 rgba_lines_p01.svg 
 0.0073 zeta_p04.svg 
 0.0073 pm3d_p18.svg 
@@ -537,7 +537,6 @@
 0.0070 piecewise_p01.svg 
 0.0070 isosurface_p04.svg 
 0.0069 polargrid_p01.svg 
-0.0069 smooth_splines_p08.svg 
 0.0069 zsort_p02.svg 
 0.0068 rgb_variable_p03.svg 
 0.0067 contours_p03.svg 
@@ -548,18 +547,16 @@
 0.0064 finance_p13.svg 
 0.0064 finance_p12.svg 
 0.0061 scatter_p06.svg 
-0.0061 parallel_p02.svg 
-0.0060 parallel_p01.svg 
 0.0059 elliptic_p02.svg 
 0.0059 special_chars_p01.svg 
 0.0059 pm3d_p21.svg 
 0.0059 logscale_clipping_p01.svg 
 0.0058 jitter_p07.svg 
 0.0058 random_p03.svg 
+0.0057 solar_path_p01.svg 
 0.0057 pm3d_p16.svg 
 0.0057 pm3d_p15.svg 
 0.0057 stringvar_p01.svg 
-0.0056 solar_path_p01.svg 
 0.0056 custom_key_p01.svg 
 0.0055 dgrid3d_p13.svg 
 0.0054 surface2_p08.svg 
@@ -582,6 +579,7 @@
 0.0049 lines_arrows_p02.svg 
 0.0049 dashcolor_p02.svg 
 0.0049 dgrid3d_p07.svg 
+0.0049 smooth_splines_p07.svg 
 0.0048 tics_p02.svg 
 0.0048 image2_p15.svg 
 0.0048 image2_p14.svg 
@@ -591,7 +589,6 @@
 0.0048 dgrid3d_p06.svg 
 0.0047 dgrid3d_p04.svg 
 0.0047 pm3d_p05.svg 
-0.0046 invibeta_p01.svg 
 0.0046 dgrid3d_p05.svg 
 0.0046 armillary_p01.svg 
 0.0045 finance_p11.svg 
@@ -600,7 +597,6 @@
 0.0045 nonlinear5_p01.svg 
 0.0045 surface1_p17.svg 
 0.0044 sampling2_p02.svg 
-0.0043 smooth_splines_p07.svg 
 0.0043 random_p02.svg 
 0.0043 contourfill_p04.svg 
 0.0043 surface2_p05.svg 
@@ -608,12 +604,12 @@
 0.0042 rainbow_p02.svg 
 0.0042 mask_image_p01.svg 
 0.0042 clipobject_p01.svg 
-0.0041 poldat_p02.svg 
 0.0041 finance_p08.svg 
 0.0041 world2_p01.svg 
 0.0040 surface2_p03.svg 
 0.0040 piecewise_p03.svg 
 0.0040 vector_p01.svg 
+0.0040 poldat_p02.svg 
 0.0040 margins_p01.svg 
 0.0040 singulr_p17.svg 
 0.0039 surface2_p02.svg 
@@ -624,6 +620,7 @@
 0.0037 pm3d_p23.svg 
 0.0037 image2_p17.svg 
 0.0037 singulr_p10.svg 
+0.0037 custom_contours_p01.svg 
 0.0036 hidden_compare_p01.svg 
 0.0036 singulr_p12.svg 
 0.0036 singulr_p11.svg 
@@ -643,19 +640,20 @@
 0.0033 fillstyle_p05.svg 
 0.0033 hypertext_surface_p01.svg 
 0.0032 fillstyle_p01.svg 
-0.0031 poldat_p01.svg 
 0.0031 fillstyle_p03.svg 
+0.0031 invibeta_p01.svg 
 0.0031 fenceplot_p01.svg 
 0.0030 scatter_p05.svg 
 0.0030 pm3d_p24.svg 
 0.0030 lambert_p04.svg 
 0.0030 surface1_p18.svg 
 0.0030 fillstyle_p02.svg 
-0.0030 stringvar_p02.svg 
+0.0030 poldat_p01.svg 
 0.0030 finance_p03.svg 
 0.0029 finance_p04.svg 
 0.0029 polygons_p02.svg 
 0.0029 hidden_p07.svg 
+0.0029 stringvar_p02.svg 
 0.0028 clipobject_p03.svg 
 0.0028 contourfill_p02.svg 
 0.0028 singulr_p02.svg 
@@ -714,6 +712,7 @@
 0.0018 ibeta_p02.svg 
 0.0018 pm3d_clip_p02.svg 
 0.0017 chi_shapes_p01.svg 
+0.0017 parallel_p02.svg 
 0.0017 polar_p03.svg 
 0.0017 zeta_p02.svg 
 0.0017 poldat_p03.svg 
@@ -726,6 +725,7 @@
 0.0015 singulr_p14.svg 
 0.0015 contours_p05.svg 
 0.0015 polygons_p01.svg 
+0.0015 parallel_p01.svg 
 0.0014 Fresnel_p01.svg 
 0.0014 surface1_p23.svg 
 0.0014 isosurface_p01.svg 
