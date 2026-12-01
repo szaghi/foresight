@@ -11,7 +11,6 @@
 0.0813 histograms_p04.svg 2.6 stacked bars: layers differ from gnuplot's (data or stacking order), and 2.2's layout
 0.0727 pm3d_p14.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced
 0.0724 boxes3d_p05.svg known gnuplot's svg draws the lit pm3d boxes black; foresight colours them (to confirm on a png terminal)
-0.0722 pt_variable_p03.svg known label points as gnuplot; the panels sit below the multiplot title band (a documented difference, left to the owner)
 0.0714 histogram_colors_p01.svg 2.6 column-stacked layers differ, and 2.2's layout
 0.0709 histograms2_p01.svg 2.2 plot area: room for rotated x tick labels, category x range, key below
 0.0708 pm3dcolors_p15.svg known gnuplot's `test palette` (the page before) leaves internal state that shrinks the later map pages (probed: the same plot without it matches); not reproduced

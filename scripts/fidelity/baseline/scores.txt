@@ -8,7 +8,6 @@
 0.0813 histograms_p04.svg 
 0.0727 pm3d_p14.svg 
 0.0724 boxes3d_p05.svg 
-0.0722 pt_variable_p03.svg 
 0.0714 histogram_colors_p01.svg 
 0.0709 histograms2_p01.svg 
 0.0708 pm3dcolors_p15.svg 
@@ -39,7 +38,6 @@
 0.0540 matrix_index_p01.svg 
 0.0505 boxclusters_p01.svg 
 0.0490 custom_contours_p01.svg 
-0.0483 pt_variable_p01.svg 
 0.0481 pm3dcolors_p11.svg 
 0.0471 key_p03.svg 
 0.0466 argb_hexdata_p02.svg 
@@ -69,7 +67,6 @@
 0.0371 varcolor_p08.svg 
 0.0371 hidden2_p01.svg 
 0.0364 borders_p01.svg 
-0.0363 pt_variable_p02.svg 
 0.0361 linked_autoscale_p04.svg 
 0.0360 image2_p18.svg 
 0.0359 stringvar_p05.svg 
@@ -167,7 +164,6 @@
 0.0234 using_p02.svg 
 0.0234 spiderplot_p06.svg 
 0.0234 fillcrvs_p04.svg 
-0.0231 hidden2_p03.svg 
 0.0230 arrowstyle_p09.svg 
 0.0229 circles_p01.svg 
 0.0229 keyentry_p02.svg 
@@ -427,6 +423,7 @@
 0.0112 electron_p01.svg 
 0.0112 vplot_p02.svg 
 0.0111 prob_p28.svg 
+0.0111 pt_variable_p03.svg 
 0.0110 spline_p02.svg 
 0.0110 simple_p02.svg 
 0.0110 prob_p17.svg 
@@ -654,8 +651,8 @@
 0.0030 lambert_p04.svg 
 0.0030 surface1_p18.svg 
 0.0030 fillstyle_p02.svg 
+0.0030 stringvar_p02.svg 
 0.0030 finance_p03.svg 
-0.0029 stringvar_p02.svg 
 0.0029 finance_p04.svg 
 0.0029 polygons_p02.svg 
 0.0029 hidden_p07.svg 
@@ -668,6 +665,7 @@
 0.0027 singulr_p01.svg 
 0.0027 image_p05.svg 
 0.0027 hidden_p01.svg 
+0.0026 pt_variable_p02.svg 
 0.0026 rgb_variable_p05.svg 
 0.0026 pm3dcolors_p10.svg 
 0.0025 boxes3d_p02.svg 
@@ -692,6 +690,7 @@
 0.0022 rgb_variable_p09.svg 
 0.0022 singulr_p06.svg 
 0.0022 stringvar_p03.svg 
+0.0022 pt_variable_p01.svg 
 0.0022 violinplot_p03.svg 
 0.0022 hidden_p05.svg 
 0.0021 singulr_p15.svg 
@@ -766,6 +765,7 @@
 0.0006 surface1_p01.svg 
 0.0006 polygons_p04.svg 
 0.0006 surface_explicit_p01.svg 
+0.0005 hidden2_p03.svg 
 0.0005 complex_trig_p01.svg 
 0.0005 complex_trig_p09.svg 
 0.0005 complex_trig_p05.svg 
