@@ -92,8 +92,9 @@ every 2D text is within 0.5 px (svg) and 0.1 bp (cairolatex) of gnuplot's, but f
 - **Fonts.** gnuplot's cairo terminals measure the machine's `Sans` (Noto Sans, DejaVu Sans...), foresight Liberation
   Sans, the font it embeds; the cell, and with it the margins, differ by the fonts' line heights. The fidelity scripts
   run gnuplot with `Sans` aliased to Liberation Sans.
-- **Multiplot titles.** The cells of a multiplot layout lie under a multiplot title as gnuplot's; panels placed by
-  `set origin` and `set size` under one start below foresight's title band, not over it as gnuplot draws them.
+- **Multiplot titles.** In scripts as in gnuplot: a layout's cells lie under the title, panels placed by `set origin`
+  and `set size` over the whole page. The library's manual multiplot (`set_multiplot(title=...)`) keeps its panels
+  below the title.
 - **Text devices** keep foresight's rows of character cells for titles, labels and keys; 3D views and map views keep
   gnuplot's graph3d layout, polar plots foresight's (on vector devices polar plots take gnuplot's margins).
 - **Images.** gnuplot's svg terminal embeds an image as a small PNG the browser scales smoothly; foresight draws crisp

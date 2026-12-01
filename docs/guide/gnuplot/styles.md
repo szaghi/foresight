@@ -362,7 +362,7 @@ item in seven-segment digits, as the digital instrument clusters of 1980s cars. 
 
 ```gnuplot
 set multiplot title 'Run monitor'
-set origin 0,0.68; set size 1,0.32
+set origin 0,0.68; set size 1,0.26
 set readout horizontal
 plot 'run.dat' u 1 w readout format '%4.0f' t 'ITER', '' u 2 w readout format '%9.2e' t 'CONTINUITY'
 set origin 0,0; set size 1,0.68
@@ -466,9 +466,9 @@ two faces of foresight's own identity, the colors of this site in its light and 
 ```gnuplot
 set terminal svg size 640,440 theme vfd
 set multiplot title 'RUN MONITOR'
-set origin 0,0.62; set size 0.4,0.38; set readout vertical
+set origin 0,0.62; set size 0.4,0.32; set readout vertical
 plot 'run.dat' u 1 w readout format '%4.0f' t 'ITER', '' u 5 w readout format '%6.4f' t 'CD'
-set origin 0.4,0.62; set size 0.6,0.38; set key top left
+set origin 0.4,0.62; set size 0.6,0.32; set key top left
 set style fill solid segments 10
 plot 'timings.dat' u 2:xtic(1) w hist t 'mesh', '' u 3 w hist t 'fluxes'
 set origin 0,0; set size 1,0.62; set key top right

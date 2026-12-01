@@ -403,8 +403,9 @@ Each `plot` fills the next panel with the settings in force. The advance happens
 `plot` after a plot, so settings written for the next panel never alter the one just plotted. A plot beyond the last
 panel is an error.
 
-Without `layout`, each panel lies in the box of its `set origin` and `set size`, fractions of the page below the
-multiplot title, from the bottom left as gnuplot. A `layout` places the panels itself: a `set size` or `set origin`
+Without `layout`, each panel lies in the box of its `set origin` and `set size`, fractions of the whole page from
+the bottom left, the multiplot title drawn over them, as gnuplot (its title shrinks a layout's cells only; the
+[library](/guide/library)'s manual multiplot keeps its panels below the title). A `layout` places the panels itself: a `set size` or `set origin`
 given before it comes back after `unset multiplot`, as gnuplot's; `reset` outside a multiplot restores size 1,1 and
 origin 0,0. Panels may overlap: an inset. A multiplot title on several lines
 (`"a\nb"`) takes a row per line, as gnuplot.

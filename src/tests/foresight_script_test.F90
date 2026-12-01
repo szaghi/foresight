@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(322)                           !< Per-check outcome.
+logical                       :: test_passed(323)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8340,6 +8340,7 @@ call check_object_clip
 call check_map_zclip
 call check_contour_linetypes
 call check_parallel_clip
+call check_multiplot_band
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9714,6 +9715,36 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_parallel_clip
+
+   subroutine check_multiplot_band
+   !< Check 323: a script's multiplot title does not shrink the panels placed by origin and size, as gnuplot 6.0
+   !< (pt_variable.dem): `set multiplot title 'T'; plot x` has the plot area of `set multiplot; plot x`.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_band.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   character(len=:), allocatable :: area   !< The plot area without a title.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set terminal svg size 600,400"//nl//"set output '"//svg//"'"//nl//'unset key'//nl// &
+                             'set multiplot'//nl//'plot x'//nl//'unset multiplot', iostat, iomsg)
+   test_passed(323) = iostat == 0_I4P
+   if (.not. test_passed(323)) return
+   page = read_text(svg)
+   area = page(index(page, 'data-area="'):)
+   area = area(:index(area(12:), '"') + 11)
+   call interpreter%run_text("set output '"//svg//"'"//nl//"set multiplot title 'T'"//nl//'plot x'//nl// &
+                             'unset multiplot', iostat, iomsg)
+   test_passed(323) = iostat == 0_I4P
+   if (.not. test_passed(323)) return
+   page = read_text(svg)
+   test_passed(323) = index(page, area) > 0
+   if (.not. test_passed(323)) write(error_unit, '(A)') 'check 323: the panel shrinks under the title, not '//area
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_multiplot_band
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.

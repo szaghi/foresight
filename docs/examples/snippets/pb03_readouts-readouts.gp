@@ -2,7 +2,7 @@
 set terminal svg size 700,400 theme vfd
 set output 'pb03.svg'
 set multiplot title 'RUN MONITOR'
-set origin 0,0.66; set size 1,0.34
+set origin 0,0.66; set size 1,0.28
 set readout horizontal
 plot 'run.dat' u 1 w readout format '%4.0f' t 'ITER', \
      '' u 2 w readout format '%9.2e' t 'CONTINUITY', \

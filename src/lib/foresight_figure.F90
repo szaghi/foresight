@@ -3482,11 +3482,18 @@ contains
             endif
          else
             panel%box3d = [panel%origin(1), panel%origin(2), panel%size(1), panel%size(2)]
-            ! fractions from the bottom left of the page below the multiplot title, as gnuplot
-            call panel%render(backend, panel%origin(1) * page(1), &
-                              top + (1.0_R8P - panel%origin(2) - panel%size(2)) * (page(2) - top), &
-                              panel%size(1) * page(1), panel%size(2) * (page(2) - top), self%font_size, &
-                              canvas=page)
+            ! fractions from the bottom left of the page below the multiplot title; a script's over the whole page, the
+            ! title drawn over them, as gnuplot 6.0 (its title shrinks only a layout's cells)
+            block
+               real(R8P) :: band !< Room kept for the multiplot title [px].
+
+               band = top
+               if (self%gnuplot_labels) band = 0.0_R8P
+               call panel%render(backend, panel%origin(1) * page(1), &
+                                 band + (1.0_R8P - panel%origin(2) - panel%size(2)) * (page(2) - band), &
+                                 panel%size(1) * page(1), panel%size(2) * (page(2) - band), self%font_size, &
+                                 canvas=page)
+            endblock
          endif
       endassociate
    enddo

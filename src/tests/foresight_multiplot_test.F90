@@ -91,7 +91,7 @@ call interpreter%init('x.svg')
 call interpreter%run_text("plot '"//data_file//"' u 1:2 w yerrorbars", iostat, iomsg)
 test_passed(7) = iostat /= 0_I4P .and. index(iomsg, 'needs using x:y:delta') > 0
 
-! manual multiplot: a main plot and an inset in their origin/size boxes, below the title
+! manual multiplot: a main plot and an inset in their origin/size boxes over the whole page, the title over them (gnuplot)
 call interpreter%init('x.html')
 call interpreter%run_text("set terminal svg size 600,400; set output 'foresight_multiplot_test_inset.svg'"// &
                           new_line('a')//"set multiplot title 'inset'"//new_line('a')// &
