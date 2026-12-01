@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(325)                           !< Per-check outcome.
+logical                       :: test_passed(326)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8343,6 +8343,7 @@ call check_parallel_clip
 call check_multiplot_band
 call check_key3d_rows
 call check_paxis_labels
+call check_key_auto_rows
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9809,6 +9810,45 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_paxis_labels
+
+   subroutine check_key_auto_rows
+   !< Check 326: a vertical key wraps in the plot height gnuplot 6.0's automatic margins leave (szaghi/foresight#11
+   !< 1.2): 60 entries at 600x300, no tics nor border, `set key rmargin`: 5 columns of 12, as gnuplot; with x tics at
+   !< 600x400, 4 columns of 15.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_kauto.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   character(len=:), allocatable :: items  !< The plot's items.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+   integer(I4P)                  :: k      !< Entry.
+   character(len=8)              :: num    !< Its number.
+
+   items = 'plot 0 lt nodraw notitle'
+   do k = 1_I4P, 60_I4P
+      write(num, '(I0)') k
+      items = items//", keyentry w boxes title 'e"//trim(num)//"'"
+   enddo
+   call interpreter%init(scratch)
+   call interpreter%run_text("set terminal svg size 600,300"//nl//"set output '"//svg//"'"//nl// &
+                             'unset tics; unset border; set key rmargin'//nl//items//nl//'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 326: '//iomsg
+   test_passed(326) = iostat == 0_I4P
+   if (.not. test_passed(326)) return
+   page = read_text(svg)
+   test_passed(326) = text_x(page, 'e1') == text_x(page, 'e12') .and. text_x(page, 'e13') > text_x(page, 'e12')
+   call interpreter%run_text("set terminal svg size 600,400"//nl//"set output '"//svg//"'"//nl// &
+                             'set xtics; set border'//nl//items//nl//'set output', iostat, iomsg)
+   test_passed(326) = test_passed(326) .and. iostat == 0_I4P
+   if (.not. test_passed(326)) return
+   page = read_text(svg)
+   test_passed(326) = text_x(page, 'e1') == text_x(page, 'e15') .and. text_x(page, 'e16') > text_x(page, 'e15')
+   if (.not. test_passed(326)) write(error_unit, '(A,3F9.2)') 'check 326: the key columns at ', text_x(page, 'e1'), &
+                                  text_x(page, 'e15'), text_x(page, 'e16')
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_key_auto_rows
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.

@@ -293,8 +293,9 @@ sizes wide, 1.5 high): rows `max(1.25 v_tic, v_char)` apart times `spacing`, sam
 length long (4 by default), a column the widest title, two characters, the `width` ones, the sample and a character;
 inside the plot a tick length from the top or bottom border and a character from the side, in a margin a tick length
 or a character from the page's edge; a boxed key draws a line under its title; a vertical key taller than the plot
-(between its top and bottom margins when both are set: `set margins 0,0,0,0` the whole panel) wraps into columns, filled
-top down, as many rows in each as fit, as gnuplot. Text devices keep their rows. `font` the key's [font](/guide/gnuplot/text#fonts) (its
+wraps into columns, filled top down, as many rows in each as fit, as gnuplot: a key in a margin in the plot's height
+between its top and bottom margins (each the one set, `set margins 0,0,0,0` the whole panel, or gnuplot's automatic
+one). Text devices keep their rows. `font` the key's [font](/guide/gnuplot/text#fonts) (its
 rows and widths by its size); `noenhanced` writes the key's texts as they are, not as [enhanced text](/guide/gnuplot/text#enhanced-text).
 
 ```gnuplot

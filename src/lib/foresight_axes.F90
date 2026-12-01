@@ -1627,16 +1627,40 @@ contains
    ! an outside key takes its side of the panel box; above the plot it goes below the title, as gnuplot
    box = [x0, y0, width, height]
    above = 0.0_R8P
-   ! the height a vertical key wraps in: the plot's, the top and bottom margins when both are set (gnuplot's plot
-   ! bounds in do_key_layout: `set margins 0,0,0,0` the whole panel), else foresight's estimate of the auto ones
-   tall = height - 2.0_R8P * PAD - real(self%title_rows() + 3_I4P, R8P) * LINE_HEIGHT * font_size
-   if (self%margin_user(3) >= 0.0_R8P .and. self%margin_user(4) >= 0.0_R8P) then
+   ! the height a vertical key wraps in: the plot's between its top and bottom margins, each the one set (gnuplot's
+   ! plot bounds in do_key_layout: `set margins 0,0,0,0` the whole panel) or the automatic one
+   ! (on a vector device the automatic top and bottom margins are gnuplot's, gnuplot_tb_margins: 20 rows of 18 px
+   ! at 600x400 without tics, 12 at 300 px, as gnuplot; a text device keeps foresight's estimate of three rows)
+   block
+      real(R8P) :: tb(2)  !< Top and bottom margins [px].
+      real(R8P) :: ytop   !< Plot top [px].
+      real(R8P) :: ybot   !< Plot bottom [px].
+
+      if (backend%row_height() > 0.0_R8P .or. map .or. trim(self%key_place()) == 'inside') then
+         ! a text device, a map view (its key laid out by gnuplot's 3D rules, vector.dem's two columns), or a key inside
+         ! the plot (gnuplot gives it less than the plot's height: cb_rgb_numbers' 3 columns of 12; the probes, 1.2,
+         ! cover the keys in a margin)
+         tb = [PAD + real(self%title_rows() + 1_I4P, R8P) * LINE_HEIGHT * font_size, PAD + 2.0_R8P * LINE_HEIGHT * font_size]
+      else
+         ! before the axes are set up: an x axis with its ticks on takes their row of labels and a line (one label
+         ! row presumed), as gnuplot's boundary once they are
+         block
+            type(boundary_object) :: bk !< The boundary.
+
+            bk = panel_boundary(self, backend, font_size)
+            if (self%xaxis%tics%mode /= TICS_NONE .and. bk%xtic_textheight <= 0.0_R8P) bk%xtic_textheight = 2.0_R8P * bk%v
+            tb = gnuplot_tb_margins(self, bk, font_size, height, 0.0_R8P)
+         endblock
+      endif
       ch = backend%char_cell(font_size)
-      tall = merge((1.0_R8P - self%margin_user(4)) * self%canvas(2), y0 + height - self%margin_user(4) * ch(1), &
-                   self%margin_screen(4)) - &
-             merge((1.0_R8P - self%margin_user(3)) * self%canvas(2), y0 + self%margin_user(3) * ch(1), &
-                   self%margin_screen(3))
-   endif
+      ytop = y0 + tb(1)
+      ybot = y0 + height - tb(2)
+      if (self%margin_user(3) >= 0.0_R8P) ytop = merge((1.0_R8P - self%margin_user(3)) * self%canvas(2), &
+                                                       y0 + self%margin_user(3) * ch(1), self%margin_screen(3))
+      if (self%margin_user(4) >= 0.0_R8P) ybot = merge((1.0_R8P - self%margin_user(4)) * self%canvas(2), &
+                                                       y0 + height - self%margin_user(4) * ch(1), self%margin_screen(4))
+      tall = ybot - ytop
+   endblock
    call self%key_layout(backend, element_px(backend, self%key_font, font_size), width - 2.0_R8P * PAD, grid, key, &
                         tall=tall)
    if (self%key .and. grid(1) > 0_I4P) then
@@ -11090,6 +11114,36 @@ contains
    if (allocated(self%title)) has = len(self%title) > 0
    endfunction has_title
 
+   pure function gnuplot_tb_margins(self, b, font_size, height, above) result(tb)
+   !< gnuplot 6.0's automatic top and bottom margins of a 2D panel on a vector device (boundary.c) [px], from its
+   !< boundary `b`: the room place_plot_area leaves, and a vertical key wraps in (do_key_layout's plot bounds).
+   class(axes_object),    intent(in) :: self      !< Panel.
+   type(boundary_object), intent(in) :: b         !< gnuplot's boundary (panel_boundary).
+   real(R8P),             intent(in) :: font_size !< Font size [px].
+   real(R8P),             intent(in) :: height    !< Panel height [px].
+   real(R8P),             intent(in) :: above     !< Room of a key above the plot [px].
+   real(R8P)                         :: tb(2)     !< Top and bottom margins [px].
+
+   ! top: the title, the x2 label above, a timestamp at the top, the x2 tick labels, a line, the outward x2 ticks;
+   ! a key above
+   tb(1) = b%title_textheight
+   if (b%x2label_textheight + b%x2label_yoffset > 0.0_R8P) tb(1) = tb(1) + b%x2label_textheight
+   if (self%stamp .and. self%stamp_top .and. .not. self%stamp_rotate) tb(1) = max(tb(1), b%v)
+   tb(1) = tb(1) + b%x2tic_textheight + b%v + b%x2tic_height + above
+   ! bottom: the outward ticks, the tick labels, the x label, a timestamp; a horizontal color box; at least 2 h_char
+   tb(2) = b%xtic_height + b%xtic_textheight + max(0.0_R8P, b%xlabel_textheight)
+   if (self%stamp .and. .not. self%stamp_top .and. .not. self%stamp_rotate) tb(2) = tb(2) + b%v
+   if (self%colorbox .and. self%has_image(palette=.true.) .and. self%cbox%horizontal .and. .not. self%cbox%user) &
+      tb(2) = tb(2) + self%colorbox_height(font_size)
+   if (.not. tb(2) > 0.0_R8P) tb(2) = 2.0_R8P * b%h
+   ! polar theta tics (gnuplot 6.0's boundary, probed at fonts 8-24 and 300-800 px high): two v_char off the top,
+   ! then 5% of the plot's height off the bottom
+   if (self%polar .and. self%ttics%mode /= TICS_NONE) then
+      tb(1) = tb(1) + 2.0_R8P * b%v
+      tb(2) = tb(2) + 0.05_R8P * (height - tb(1) - tb(2))
+   endif
+   endfunction gnuplot_tb_margins
+
    pure function panel_boundary(self, backend, font_size) result(b)
    !< gnuplot 6.0's boundary of the panel on a vector device (boundary.c `boundary`): the device's character cell
    !< (`char_cell`, the terminal's v_char, h_char, v_tic, h_tic) and the room of the ticks, tick labels, axis labels and
@@ -11398,24 +11452,8 @@ contains
             enddo
          endblock
       endif
-      ! top: the title, the x2 label above, a timestamp at the top, the x2 tick labels, a line, the outward x2 ticks;
-      ! a key above
-      margins(3) = b%title_textheight
-      if (b%x2label_textheight + b%x2label_yoffset > 0.0_R8P) margins(3) = margins(3) + b%x2label_textheight
-      if (self%stamp .and. self%stamp_top .and. .not. self%stamp_rotate) margins(3) = max(margins(3), b%v)
-      margins(3) = margins(3) + b%x2tic_textheight + b%v + b%x2tic_height + above
-      ! bottom: the outward ticks, the tick labels, the x label, a timestamp; a horizontal color box; at least 2 h_char
-      margins(4) = b%xtic_height + b%xtic_textheight + max(0.0_R8P, b%xlabel_textheight)
-      if (self%stamp .and. .not. self%stamp_top .and. .not. self%stamp_rotate) margins(4) = margins(4) + b%v
-      if (self%colorbox .and. self%has_image(palette=.true.) .and. self%cbox%horizontal .and. .not. self%cbox%user) &
-         margins(4) = margins(4) + self%colorbox_height(font_size)
-      if (.not. margins(4) > 0.0_R8P) margins(4) = 2.0_R8P * b%h
-      ! polar theta tics (gnuplot 6.0's boundary, probed at fonts 8-24 and 300-800 px high): two v_char off the top,
-      ! then 5% of the plot's height off the bottom
-      if (self%polar .and. self%ttics%mode /= TICS_NONE) then
-         margins(3) = margins(3) + 2.0_R8P * b%v
-         margins(4) = margins(4) + 0.05_R8P * (height - margins(3) - margins(4))
-      endif
+      ! top and bottom: gnuplot's (gnuplot_tb_margins)
+      margins(3:4) = gnuplot_tb_margins(self, b, font_size, height, above)
    endif
    area = [x0 + margins(1), x0 + width - margins(2), y0 + margins(3), y0 + height - margins(4)]
    ! margins set: characters from the panel box, or the border at a fraction of the page (gnuplot `at screen`, from the
