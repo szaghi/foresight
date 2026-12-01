@@ -29,11 +29,11 @@
 </svg>
 <polyline fill="none" stroke="#e8ecf0" stroke-width="2" points="106.62,177.6 106.62,44.6"/>
 <polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="106.62,177.6 112.62,177.6"/>
-<text x="100.62" y="181.8" text-anchor="end">4</text>
+<text x="79.62" y="181.8" text-anchor="middle">4</text>
 <polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="106.62,124.4 112.62,124.4"/>
-<text x="100.62" y="128.6" text-anchor="end">6</text>
+<text x="79.62" y="128.6" text-anchor="middle">6</text>
 <polyline fill="none" stroke="#e8ecf0" stroke-width="1" points="106.62,71.2 112.62,71.2"/>
-<text x="100.62" y="75.4" text-anchor="end">8</text>
+<text x="79.62" y="75.4" text-anchor="middle">8</text>
 <polyline fill="none" stroke="#e8ecf0" stroke-width="2" points="192.26,151 192.26,71.2"/>
 <polyline fill="none" stroke="#e8ecf0" stroke-width="2" points="277.9,97.8 277.9,44.6"/>
 <polyline fill="none" stroke="#e8ecf0" stroke-width="2" points="363.55,204.2 363.55,44.6"/>

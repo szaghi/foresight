@@ -185,7 +185,9 @@ As gnuplot, each item is an **axis** (a column of the data) and each **row** a l
 or a polygon (`spiderplot`); both are alone in their panel.
 
 - Every axis has its own scale, `set paxis N range [min:max]`, autoscaled to its values without extension (the
-  smallest at the bottom or at the centre); its ticks are off until `set paxis N tics` (the `set xtics` forms).
+  smallest at the bottom or at the centre); its ticks are off until `set paxis N tics` (the `set xtics` forms), the
+  labels 1.5 characters high left of the axis, centred, `left` or `right` justified there, moved by `offset X,Y`
+  (characters) and written by `format`, as gnuplot's.
 - `parallelaxes`: the axes at x = 1, 2, ... (or `at X`), the x range one unit beyond them, titled below by their
   items' explicit titles (an automatic one names none, as gnuplot); each axis line and its ticks over the extent of
   its values, its range the scale (gnuplot's); the frame unless `unset border`; with `lc palette` the color box of

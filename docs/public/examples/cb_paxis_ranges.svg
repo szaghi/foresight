@@ -27,39 +27,39 @@
 </svg>
 <polyline fill="none" stroke="#1d1b18" stroke-width="2" points="123.75,250.56 123.75,79.2"/>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="123.75,201.6 129.75,201.6"/>
-<text x="117.75" y="205.8" text-anchor="end">2</text>
+<text x="96.75" y="205.8" text-anchor="middle">2</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="123.75,140.4 129.75,140.4"/>
-<text x="117.75" y="144.6" text-anchor="end">3</text>
+<text x="96.75" y="144.6" text-anchor="middle">3</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="123.75,79.2 129.75,79.2"/>
-<text x="117.75" y="83.4" text-anchor="end">4</text>
+<text x="96.75" y="83.4" text-anchor="middle">4</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="2" points="226.52,42.48 226.52,262.8"/>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="226.52,79.2 232.52,79.2"/>
-<text x="220.52" y="83.4" text-anchor="end">150</text>
+<text x="199.52" y="83.4" text-anchor="middle">150</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="226.52,140.4 232.52,140.4"/>
-<text x="220.52" y="144.6" text-anchor="end">200</text>
+<text x="199.52" y="144.6" text-anchor="middle">200</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="226.52,201.6 232.52,201.6"/>
-<text x="220.52" y="205.8" text-anchor="end">250</text>
+<text x="199.52" y="205.8" text-anchor="middle">250</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="226.52,262.8 232.52,262.8"/>
-<text x="220.52" y="267" text-anchor="end">300</text>
+<text x="199.52" y="267" text-anchor="middle">300</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="2" points="329.29,273 329.29,69"/>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="329.29,273 335.29,273"/>
-<text x="323.29" y="277.2" text-anchor="end">0.002</text>
+<text x="302.29" y="277.2" text-anchor="middle">0.002</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="329.29,222 335.29,222"/>
-<text x="323.29" y="226.2" text-anchor="end">0.004</text>
+<text x="302.29" y="226.2" text-anchor="middle">0.004</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="329.29,171 335.29,171"/>
-<text x="323.29" y="175.2" text-anchor="end">0.006</text>
+<text x="302.29" y="175.2" text-anchor="middle">0.006</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="329.29,120 335.29,120"/>
-<text x="323.29" y="124.2" text-anchor="end">0.008</text>
+<text x="302.29" y="124.2" text-anchor="middle">0.008</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="329.29,69 335.29,69"/>
-<text x="323.29" y="73.2" text-anchor="end">0.01</text>
+<text x="302.29" y="73.2" text-anchor="middle">0.01</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="2" points="432.06,262.8 432.06,48.6"/>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="432.06,262.8 438.06,262.8"/>
-<text x="426.06" y="267" text-anchor="end">2</text>
+<text x="405.06" y="267" text-anchor="middle">2</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="432.06,201.6 438.06,201.6"/>
-<text x="426.06" y="205.8" text-anchor="end">4</text>
+<text x="405.06" y="205.8" text-anchor="middle">4</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="432.06,140.4 438.06,140.4"/>
-<text x="426.06" y="144.6" text-anchor="end">6</text>
+<text x="405.06" y="144.6" text-anchor="middle">6</text>
 <polyline fill="none" stroke="#1d1b18" stroke-width="1" points="432.06,79.2 438.06,79.2"/>
-<text x="426.06" y="83.4" text-anchor="end">8</text>
+<text x="405.06" y="83.4" text-anchor="middle">8</text>
 </g>
 </svg>

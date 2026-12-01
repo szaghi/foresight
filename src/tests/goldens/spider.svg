@@ -31,17 +31,17 @@
 <polyline fill="none" stroke="black" stroke-width="2" points="88.28,384 88.28,54"/>
 <polyline fill="none" stroke="black" stroke-width="2" points="155.59,384 155.59,54"/>
 <polyline fill="none" stroke="black" stroke-width="1" points="155.59,384 161.59,384"/>
-<text x="149.59" y="388.2" text-anchor="end">20</text>
+<text x="128.59" y="388.2" text-anchor="middle">20</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="155.59,324 161.59,324"/>
-<text x="149.59" y="328.2" text-anchor="end">30</text>
+<text x="128.59" y="328.2" text-anchor="middle">30</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="155.59,264 161.59,264"/>
-<text x="149.59" y="268.2" text-anchor="end">40</text>
+<text x="128.59" y="268.2" text-anchor="middle">40</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="155.59,204 161.59,204"/>
-<text x="149.59" y="208.2" text-anchor="end">50</text>
+<text x="128.59" y="208.2" text-anchor="middle">50</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="155.59,144 161.59,144"/>
-<text x="149.59" y="148.2" text-anchor="end">60</text>
+<text x="128.59" y="148.2" text-anchor="middle">60</text>
 <polyline fill="none" stroke="black" stroke-width="1" points="155.59,84 161.59,84"/>
-<text x="149.59" y="88.2" text-anchor="end">70</text>
+<text x="128.59" y="88.2" text-anchor="middle">70</text>
 <polyline fill="none" stroke="black" stroke-width="2" points="222.9,384 222.9,54"/>
 <polyline fill="none" stroke="black" stroke-width="2" points="290.21,384 290.21,54"/>
 <polyline fill="none" stroke="black" stroke-width="2" points="357.52,384 357.52,54"/>

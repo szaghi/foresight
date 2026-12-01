@@ -10477,6 +10477,7 @@ contains
    real(R8P)                            :: xlo       !< x range start.
    real(R8P)                            :: xhi       !< x range end.
    real(R8P)                            :: p         !< Tick ordinate [px].
+   real(R8P)                            :: cc(5)     !< The device's character cell (char_cell) [px].
    integer(I4P)                         :: n         !< Axes.
    integer(I4P)                         :: m         !< Rows.
    integer(I4P)                         :: k         !< Axis counter.
@@ -10485,6 +10486,7 @@ contains
    real(R8P)                            :: dlo       !< Smallest value of an axis.
    real(R8P)                            :: dhi       !< Largest value of an axis.
 
+   cc = backend%char_cell(font_size)
    n = size(self%series, kind=I4P)
    if (present(xrange)) then
       area = box
@@ -10564,8 +10566,18 @@ contains
          p = area(4) - axes(k)%to_unit(axes(k)%ticks(t)%value) * (area(4) - area(3))
          call backend%polyline([pos(k), pos(k) + merge(TICK_MAJOR, TICK_MINOR, axes(k)%ticks(t)%major)], [p, p], &
                                FRAME_COLOR, 1.0_R8P, '')
-         if (axes(k)%ticks(t)%major) call backend%text(pos(k) - GAP, p + 0.35_R8P * font_size, axes(k)%ticks(t)%label, &
-                                                       'end', sup=axes(k)%ticks(t)%sup)
+         ! gnuplot's parallel axis labels (probed at fonts 8, 12, 24): 1.5 v_char left of the axis, centred unless
+         ! justified (`left` starts there, `right` ends there), moved by the `offset` in h_char and v_char; a text device
+         ! keeps them a gap left of the axis, right aligned, in its rows
+         if (.not. axes(k)%ticks(t)%major) cycle
+         if (backend%row_height() > 0.0_R8P) then
+            call backend%text(pos(k) - GAP, p + 0.35_R8P * font_size, axes(k)%ticks(t)%label, 'end', &
+                              sup=axes(k)%ticks(t)%sup)
+         else
+            call backend%text(pos(k) - 1.5_R8P * cc(1) + axes(k)%tics%offset(1) * cc(2), &
+                              p + 0.35_R8P * font_size - axes(k)%tics%offset(2) * cc(1), axes(k)%ticks(t)%label, &
+                              trim(paxis_anchor(axes(k)%tics%justify)), sup=axes(k)%ticks(t)%sup)
+         endif
       enddo
       associate(series => self%series(k))
          ! named by an explicit title (a script's automatic title names no axis, as gnuplot); in gnuplot's layout the
@@ -10608,6 +10620,22 @@ contains
       endif
       endfunction row_color
    endsubroutine draw_parallel
+
+   pure function paxis_anchor(justify) result(anchor)
+   !< Text anchor of a parallel axis' tick labels by their justification (`set paxis N tics left|right|center`):
+   !< centred by default, as gnuplot's.
+   character(len=*), intent(in) :: justify !< Justification.
+   character(len=6)             :: anchor  !< `start`, `end` or `middle`.
+
+   select case (trim(justify))
+   case ('left')
+      anchor = 'start'
+   case ('right')
+      anchor = 'end'
+   case default
+      anchor = 'middle'
+   endselect
+   endfunction paxis_anchor
 
    subroutine draw_spider(self, backend, box, font_size)
    !< A spider plot in the box (left, right, top, bottom) [px], as gnuplot: a radial axis per series, the first up, the

@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(324)                           !< Per-check outcome.
+logical                       :: test_passed(325)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8342,6 +8342,7 @@ call check_contour_linetypes
 call check_parallel_clip
 call check_multiplot_band
 call check_key3d_rows
+call check_paxis_labels
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9774,6 +9775,40 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_key3d_rows
+
+   subroutine check_paxis_labels
+   !< Check 325: parallel axis tick labels as gnuplot 6.0 (parallel.dem, szaghi/foresight#11 1.4): 1.5 v_char left of
+   !< the axis, centred; `left offset 4` starts 4 h_char right of that place; `format` writes them. At 600x400: the
+   !< axis at 390.2 px, a centred label at 363.2, a left one with offset 4 at 396.8.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_pax.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+   real(R8P)                     :: centred !< A centred label's x [px].
+
+   call interpreter%init(scratch)
+   call interpreter%run_text('$D << EOD'//nl//'1 2'//nl//'5 8'//nl//'EOD'//nl// &
+                             "set terminal svg size 600,400"//nl//"set output '"//svg//"'"//nl// &
+                             'set border 0; unset key; set xrange [] noextend; unset ytics'//nl// &
+                             'set style data parallelaxes; set paxis 1 range [0:10]; set paxis 2 range [0:10]'//nl// &
+                             'set paxis 2 tics'//nl//"plot $D using 1, '' using 2"//nl//'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 325: '//iomsg
+   test_passed(325) = iostat == 0_I4P
+   if (.not. test_passed(325)) return
+   page = read_text(svg)
+   centred = text_x(page, '4')
+   call interpreter%run_text("set output '"//svg//"'"//nl//"set paxis 2 tics left offset 4 format '%.1f'"//nl// &
+                             "plot $D using 1, '' using 2"//nl//'set output', iostat, iomsg)
+   test_passed(325) = iostat == 0_I4P
+   if (.not. test_passed(325)) return
+   page = read_text(svg)
+   test_passed(325) = abs(centred - 363.2_R8P) < 0.1_R8P .and. abs(text_x(page, '4.0') - 396.77_R8P) < 0.1_R8P
+   if (.not. test_passed(325)) write(error_unit, '(A,2F9.2)') 'check 325: the labels at ', centred, text_x(page, '4.0')
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_paxis_labels
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.
