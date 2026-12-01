@@ -5313,8 +5313,21 @@ contains
    ! and gnuplot's room for a key outside (boundary3d): below the plot, at its right or left
    spacing = self%key_spacing
    self%key_spacing = spacing * 1.5_R8P / LINE_HEIGHT
-   call self%key_layout(backend, element_px(backend, self%key_font, font_size), width - 2.0_R8P * PAD, grid, key, &
-                        tall=height - 2.0_R8P * PAD - real(self%title_rows() + 3_I4P, R8P) * LINE_HEIGHT * font_size)
+   ! the height a vertical key wraps in: gnuplot's 3D plot bounds before the key (boundary3d: the title's rows and 1.5
+   ! v_char off the top, 2.5 v_char off the bottom), less a v_char and the key title's row (probed: 6 entries in 300 px
+   ! wide pages 130 to 220 high wrap at floor(room / v_char) rows, the columns then balanced)
+   block
+      real(R8P) :: vc(5) !< The device's character cell [px].
+      real(R8P) :: room  !< The key's height [px].
+
+      vc = backend%char_cell(font_size)
+      room = height - vc(1) * (real(lines, R8P) + 1.5_R8P) - 1.0_R8P - (2.5_R8P * vc(1) + 1.0_R8P) - vc(1)
+      if (allocated(self%key_title)) then
+         if (len(self%key_title) > 0) room = room - vc(1)
+      endif
+      call self%key_layout(backend, element_px(backend, self%key_font, font_size), width - 2.0_R8P * PAD, grid, key, &
+                           tall=room)
+   endblock
    call key3d_metrics(self, font_size, grid, km)
    side = 0.0_R8P
    below = 0.0_R8P
@@ -5505,6 +5518,12 @@ contains
          korigin = [(dx - km(1)) * 0.01_R8P - (key(1) + GAP) / real(grid(2), R8P) + GAP + &
                     52.0_R8P / 12.0_R8P * font_size - PAD, &
                     f%height - (dy - 0.5_R8P * km(2)) * 0.01_R8P + f%shift - 19.2_R8P / 12.0_R8P * font_size + GAP]
+         ! a key title: dy is already below its row (gnuplot's key_title_height), draw_key's own title row above
+         ! the entries is taken back (probed: the title on the first entry's row without one, the entries a v_char below)
+         if (allocated(self%key_title)) then
+            if (len(self%key_title) > 0) korigin(2) = korigin(2) - LINE_HEIGHT * &
+                                                       element_px(backend, self%key_title_font, font_size)
+         endif
          call self%draw_key(backend, bounds, kbox, element_px(backend, self%key_font, font_size), grid, key, &
                             origin=korigin, sample3d=s3)
       endif
@@ -12883,17 +12902,21 @@ contains
                     font_size * 0.35_R8P * 100.0_R8P, I8P), R8P)
    hchar = real(int(self%key_font%size_px(font_size) * 0.70_R8P * 100.0_R8P, I8P), R8P)
    htic = real(int(vchar, I8P) / 2_I8P, R8P)
+   ! the longest title of the surfaces, not of their contour levels (gnuplot's max_ptitl_len, probed: a column of
+   ! `x*y` and its levels `      50` is 3 characters wide plus 4, the sample apart)
    longest = 0_I4P
    do s = 1_I4P, size(self%series, kind=I4P)
+      if (self%series(s)%contour) cycle
       if (allocated(self%series(s)%title)) longest = max(longest, len_trim(self%series(s)%title, kind=I4P))
    enddo
    km(1) = hchar
    km(2) = vchar
    km(3) = 4.0_R8P * hchar + htic
    km(4) = real(longest + 4_I4P, R8P) * hchar + km(3)
+   ! a key title, blanks included (invibeta.dem's "  "), takes its row, as gnuplot's
    km(5) = 0.0_R8P
    if (allocated(self%key_title)) then
-      if (len_trim(self%key_title) > 0) km(5) = vchar
+      if (len(self%key_title) > 0) km(5) = vchar
    endif
    km(6) = km(4) * real(max(grid(2), 1_I4P) - 1_I4P, R8P) + (hchar + km(3)) + hchar * real(longest + 2_I4P, R8P)
    endsubroutine key3d_metrics

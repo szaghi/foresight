@@ -44,7 +44,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(323)                           !< Per-check outcome.
+logical                       :: test_passed(324)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8341,6 +8341,7 @@ call check_map_zclip
 call check_contour_linetypes
 call check_parallel_clip
 call check_multiplot_band
+call check_key3d_rows
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9745,6 +9746,34 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_multiplot_band
+
+   subroutine check_key3d_rows
+   !< Check 324: a 3D view's vertical key wraps in gnuplot 6.0's 3D plot bounds less a v_char and the key title's row
+   !< (szaghi/foresight#11 1.1, custom_contours.dem): at 300x200 with a key title, 6 entries make 2 columns of 3 (the
+   !< levels 50 and 40 in the first, 30 the second's head).
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_k3d.svg' !< Output.
+   character(len=:), allocatable :: iomsg  !< Error message.
+   character(len=:), allocatable :: page   !< The SVG.
+   integer(I4P)                  :: iostat !< Error status.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call interpreter%init(scratch)
+   call interpreter%run_text("set terminal svg size 300,200"//nl//"set output '"//svg//"'"//nl// &
+                             'set contours; set xrange [1:7.6]; set yrange [1:7.6]; set view 67., 180., 1.42, 1.05'// &
+                             nl//'set key outside right top; unset xtics; unset ytics; unset ztics'//nl// &
+                             "set key title 'default'"//nl//'splot x*y lw 2'//nl//'set output', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 324: '//iomsg
+   test_passed(324) = iostat == 0_I4P
+   if (.not. test_passed(324)) return
+   page = read_text(svg)
+   test_passed(324) = text_x(page, '      50') > 0.0_R8P .and. text_x(page, '      50') == text_x(page, '      40') .and. &
+                      text_x(page, '      30') > text_x(page, '      40') .and. text_x(page, '      30') == text_x(page, '      10')
+   if (.not. test_passed(324)) write(error_unit, '(A,4F9.2)') 'check 324: the key columns at ', text_x(page, '      50'), &
+                                  text_x(page, '      40'), text_x(page, '      30'), text_x(page, '      10')
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_key3d_rows
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.
