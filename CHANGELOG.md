@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.24.1] — 2026-12-01
+### Fixed
+- **key**: A 3D key wraps in its panel's height, as gnuplot
+
+- **parallel**: The tick labels' place, justification, offset and format
+
+- **key**: A vertical key wraps in gnuplot's automatic margins
+
+
 ## [0.24.0] — 2026-12-01
 ### Added
 - **html**: The caption under the plot, on request
