@@ -4,6 +4,39 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.24.0] — 2026-12-01
+### Added
+- **html**: The caption under the plot, on request
+
+
+### Fixed
+- **svg**: No XML-forbidden control characters in the texts
+
+- **key**: The key title in its own font; outside keys in gnuplot's margin
+
+- **axes**: Room at the right for rotated x tick labels, as gnuplot's
+
+- **3d**: The map view's colour box at gnuplot's place
+
+- **axes**: Parallel axis plots in gnuplot's 2D layout
+
+- **axes**: A plot fitted to its size ratio keeps a margin set at screen
+
+- **splot**: Circles and vectors drawn in a 3D view
+
+- **plot**: Data without using read the columns the style takes
+
+- **labels**: The point of labels is pt 1, with pt variable
+
+- **key**: A vertical key wraps in the plot's height its margins leave
+
+- **objects**: Clipping, size systems, map z range and contour linetypes
+
+- **axes**: Polar plots on gnuplot's margins, parallel lines clipped
+
+- **multiplot**: A script's title over panels placed by origin and size
+
+
 ## [0.23.0] — 2026-11-29
 ### Documentation
 - **reports**: The report examples written with BARUCH's streaming writer
