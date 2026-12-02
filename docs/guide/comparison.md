@@ -15,19 +15,19 @@ the figures of a paper or a report from the same script.
 | Language of the plotter | Fortran | C | gnuplot | gnuplot | Python | Fortran | Fortran |
 | Callable from Fortran | yes | no | no | yes | yes | yes | yes |
 | gnuplot command language | subset | full | through options | full (through gnuplot) | no | no | no |
-| Interactive zoom/pan | self-contained HTML page | own window; HTML page (`canvas` terminal) | gnuplot window | gnuplot window | matplotlib window | no | no |
+| Interactive zoom/pan | self-contained HTML page | own window; HTML page (`canvas` terminal) | gnuplot window | gnuplot window | matplotlib window | no (inline SVG in Jupyter, with LFortran) | no |
 | Live monitoring of files | `--watch`: reloading pages that keep or follow the view; text redrawn in place | `replot`/`reread` loops | `--stream`, scrolling window (`--xlen`) | no | no | no | no |
 | Terminal output | characters, Unicode blocks, Braille, ANSI colors | `dumb`, `block`, sixel graphics | through gnuplot | through gnuplot | no | no | ASCII |
-| Static formats | SVG, PDF (fonts embedded), LaTeX picture (`cairolatex`), text; Markdown tables (read back as data too) | many | through gnuplot | through gnuplot | through matplotlib | SVG, PNG, PDF, EPS, GIF | PNG, PDF; video through ffmpeg |
-| Text in figures | two embedded families with exact metrics; gnuplot's enhanced text; a TeX-math subset set as LaTeX sets it; LaTeX's own labels through `cairolatex` | system fonts; enhanced text; LaTeX through `epslatex`/`cairolatex` | through gnuplot | through gnuplot | matplotlib's mathtext or LaTeX | its own TeX-math typesetter | its own text rendering |
-| Interface | gnuplot's commands, and a Fortran API named after them | gnuplot's commands | command-line options | Fortran calls emitting gnuplot | matplotlib's, from Fortran | matplotlib-style Fortran API | matplotlib-style Fortran API |
+| Static formats | SVG, PDF (fonts embedded), LaTeX picture (`cairolatex`), text; Markdown tables (read back as data too) | many | through gnuplot | through gnuplot | through matplotlib | SVG, PNG, PDF, EPS; animated GIF and PNG | PNG, PDF; video through ffmpeg |
+| Text in figures | two embedded families with exact metrics; gnuplot's enhanced text; a TeX-math subset set as LaTeX sets it; LaTeX's own labels through `cairolatex` | system fonts; enhanced text; LaTeX through `epslatex`/`cairolatex` | through gnuplot | through gnuplot | matplotlib's mathtext or LaTeX | Lato (regular, bold, italic) and Lete Sans Math, compiled in; TeX math laid out by the font's MATH table, checked against XeTeX | its own text rendering |
+| Interface | gnuplot's commands, and a Fortran API named after them | gnuplot's commands | command-line options | Fortran calls emitting gnuplot | matplotlib's, from Fortran | matplotlib-style Fortran API, stateful calls or `figure_t`/`axes_t` handles | matplotlib-style Fortran API |
 | Functions of x (`plot sin(x)`) | yes | yes | yes (`--equation`) | yes | no | no | no |
 | 2D plot styles | every gnuplot 2D style (lines to spider plots, heatmaps, polar); pies, gauges, readouts | all | through gnuplot | through gnuplot | through matplotlib | many | many |
 | Smoothing, histograms | `smooth`, 11 filters; `bins` | `smooth`, 13 filters; `bins` | through gnuplot | through gnuplot | histograms | histograms | histograms |
 | Fitting | `fit`, gnuplot's Marquardt-Levenberg, in scripts and from Fortran | `fit` | through gnuplot | through gnuplot | no | no | no |
-| 3D, contours | `splot` in 3D views and the map view: meshes with hidden lines, pm3d surfaces (depth sorted, lit), contours, filled contours, gridded and masked surfaces, error bands, 3D bars, polygons, grid walls; turned by the mouse in the HTML page (a sketch of the plot while turned) | yes | through gnuplot | through gnuplot | contours, 3D | contours, 3D axes | contours, 3D lines |
+| 3D, contours | `splot` in 3D views and the map view: meshes with hidden lines, pm3d surfaces (depth sorted, lit), contours, filled contours, gridded and masked surfaces, error bands, 3D bars, polygons, grid walls; turned by the mouse in the HTML page (a sketch of the plot while turned) | yes | through gnuplot | through gnuplot | contours, 3D | 3D lines and points, surfaces (gridded or triangulated, lit), wireframes, boxes, arrows, contours in 2D, 3D and on triangles | contours, 3D lines |
 
-The rows on other projects summarise their documentation as of October 2026
+The rows on other projects summarise their documentation as of October 2026, fplotlib's as of December 2026
 ([feedgnuplot](https://github.com/dkogan/feedgnuplot), [fplotlib](https://github.com/fortran-lang/fplotlib),
 [fortplot](https://github.com/lazy-fortran/fortplot), [pyplot-fortran](https://github.com/jacobwilliams/pyplot-fortran),
 [fplot](https://github.com/jchristopherson/fplot)); check them for their current state.
@@ -46,17 +46,24 @@ The rows on other projects summarise their documentation as of October 2026
 ## foresight or fplotlib
 
 [fplotlib](https://github.com/fortran-lang/fplotlib) (fortran-lang) is the closest project in purpose since foresight
-v0.20.0: pure Fortran, figures for papers, TeX math in labels, a Markdown typesetter for reports. The two are siblings,
-not alternatives built on each other: foresight depends on no part of it, and borrows its methods (checking a layout
-against a reference typesetter, glyph by glyph) rather than its code.
+v0.20.0: pure Fortran, figures for papers, TeX math in labels, and a document system: Markdown typeset into paged PDF
+reports with tables, figures and cross-references. The two are siblings, not alternatives built on each other: foresight
+depends on no part of it, and borrows its methods (checking a layout against a reference typesetter, glyph by glyph)
+rather than its code.
 
 Choose **fplotlib** when you want matplotlib's interface from Fortran (`plot`, `subplots`, axes objects), raster
-images (PNG, GIF) or EPS, or when its compilers (gfortran, flang, LFortran) are the ones you build with.
+images (PNG, animated GIF or PNG) or EPS, whole documents typeset from Markdown, a small library (a fifth of foresight's
+static library) with no dependencies, or its compilers: its CI builds it with gfortran, flang, ifx and LFortran. With
+nvfortran 26.9 its commit of 27 November 2026 did not link (two module names collide with the mangled names of two
+procedures).
 
 Choose **foresight** when the figures already are, or should be, gnuplot scripts (the same script on the cluster, in
 the terminal, in the browser and in the paper); when the paper is LaTeX and its labels should be set by LaTeX
 (`cairolatex`); when the run must be watched while it writes its logs; or when the figure should be an interactive
 page; foresight builds with gfortran 16.2+, nvfortran 26.9+ and ifx 2026.2+.
+
+Both return a file that cannot be written as a status when asked (`save(iostat=)`, fplotlib's `status_t`) and stop the
+program otherwise.
 
 ## Layout compared with gnuplot
 
