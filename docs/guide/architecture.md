@@ -55,7 +55,10 @@ flowchart TD
 - **Devices** (`foresight_backend` and its extensions): an abstract drawing interface with two coordinate spaces —
   page pixels for decorations, the unit square of the plot area for data. Readouts are a semantic primitive
   (`readout`, `readout_extent`), not polygons: each device draws digits its own way, hexagons in SVG, `_` and `|` in
-  text. `foresight_png` encodes the pixels of an image as a base64 PNG for the SVG.
+  text. `foresight_png` encodes the pixels of an image as a base64 PNG for the SVG. `foresight_deflate` is the zlib
+  encoder of the images (RFC 1950 and 1951: LZ77 through hash chains, then dynamic Huffman codes or stored blocks,
+  whichever is smaller), pure and without module state, so that threads compress at once and every compiler writes the
+  same bytes; `foresight_png`'s inflate reads it back in its test.
 - **System** (`foresight_sys`, `foresight_fingerprint`): the libc calls standard Fortran lacks (`rename` for atomic
   rewrites, `fopen` and `remove` to drop a file that could not be written, `nanosleep` between the cycles of the watch
   mode and for `pause`, `popen` for `system()` and backquotes), and the cheap file fingerprints that tell the

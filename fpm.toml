@@ -154,3 +154,8 @@ main = "foresight_specfun_test.F90"
 name = "foresight_threads_test"
 source-dir = "src/tests"
 main = "foresight_threads_test.F90"
+
+[[test]]
+name = "foresight_deflate_test"
+source-dir = "src/tests"
+main = "foresight_deflate_test.F90"

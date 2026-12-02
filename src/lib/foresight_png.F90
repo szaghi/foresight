@@ -15,6 +15,7 @@ implicit none
 private
 public :: png_base64
 public :: png_read
+public :: inflate
 
 contains
    function png_base64(rgba) result(code)
