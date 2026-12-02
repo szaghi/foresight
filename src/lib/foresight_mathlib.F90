@@ -24,7 +24,7 @@ public :: MATH_FUNCTIONS
 public :: MATH_ARGS
 public :: math_function
 public :: math_order
-public :: set_palette_function
+public :: palette_packed
 
 !< gnuplot's names (case matters: EllipticK), their arguments, and which take an integer order first
 character(len=*), parameter :: MATH_FUNCTIONS(59) = [character(len=12) :: &
@@ -46,9 +46,6 @@ integer(I4P), parameter :: MATH_ARGS(59) = [1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, &
    1_I4P, 1_I4P, 1_I4P, 1_I4P, 3_I4P, 2_I4P, 1_I4P, 1_I4P, &
    2_I4P, 1_I4P, 1_I4P] !< Arguments.
 
-type(palette_object), save :: palette_now        !< The palette of gnuplot's `palette(z)` (the current panel's).
-real(R8P),            save :: palette_cb(2) = [0.0_R8P, 1.0_R8P] !< Its color axis range (cb2gray).
-logical,              save :: palette_log = .false. !< A log color axis.
 
 interface
    pure function c_cbrt(x) bind(C, name='cbrt') result(y)
@@ -157,21 +154,12 @@ contains
       r = hsv_packed(x(1:3))
       is_int = .true.
    case ('palette')
-      ! gnuplot 6.0's palette(z): the packed 24-bit color of z in the current palette over the current color axis
+      ! gnuplot 6.0's palette(z) outside an interpreter (foresight_expression asks the interpreter running it for its
+      ! current palette and color axis): the default palette over [0:1]
       block
-         real(R8P)    :: g    !< Gray level.
-         integer(I4P) :: c(3) !< Channels.
+         type(palette_object) :: p !< Default palette.
 
-         g = 0.0_R8P
-         if (palette_log) then
-            if (x(1) > 0.0_R8P .and. palette_cb(1) > 0.0_R8P .and. palette_cb(2) > 0.0_R8P .and. &
-                palette_cb(2) /= palette_cb(1)) &
-               g = (log10(x(1)) - log10(palette_cb(1))) / (log10(palette_cb(2)) - log10(palette_cb(1)))
-         elseif (palette_cb(2) /= palette_cb(1)) then
-            g = (x(1) - palette_cb(1)) / (palette_cb(2) - palette_cb(1))
-         endif
-         c = palette_now%rgb(min(1.0_R8P, max(0.0_R8P, g)))
-         r = real(c(1) * 65536_I4P + c(2) * 256_I4P + c(3), R8P)
+         r = palette_packed(p, [0.0_R8P, 1.0_R8P], .false., x(1))
          is_int = .true.
       endblock
    case ('invibeta')
@@ -387,15 +375,25 @@ contains
               R8P)
    endfunction hsv_packed
 
-   subroutine set_palette_function(p, cb, log_axis)
-   !< The palette `p` and color axis range `cb` (`log_axis` a log one) of gnuplot's `palette(z)`: the current panel's,
-   !< set by the interpreter before each statement.
+   pure function palette_packed(p, cb, log_axis, z) result(r)
+   !< gnuplot 6.0's palette(z): the packed 24-bit color of `z` in the palette `p` over the color axis range `cb`
+   !< (`log_axis` a log one).
    type(palette_object), intent(in) :: p        !< Palette.
    real(R8P),            intent(in) :: cb(2)    !< Color axis range.
    logical,              intent(in) :: log_axis !< Log color axis.
+   real(R8P),            intent(in) :: z        !< Value.
+   real(R8P)                        :: r        !< Packed color.
+   real(R8P)                        :: g        !< Gray level.
+   integer(I4P)                     :: c(3)     !< Channels.
 
-   palette_now = p
-   palette_cb = cb
-   palette_log = log_axis
-   endsubroutine set_palette_function
+   g = 0.0_R8P
+   if (log_axis) then
+      if (z > 0.0_R8P .and. cb(1) > 0.0_R8P .and. cb(2) > 0.0_R8P .and. cb(2) /= cb(1)) &
+         g = (log10(z) - log10(cb(1))) / (log10(cb(2)) - log10(cb(1)))
+   elseif (cb(2) /= cb(1)) then
+      g = (z - cb(1)) / (cb(2) - cb(1))
+   endif
+   c = p%rgb(min(1.0_R8P, max(0.0_R8P, g)))
+   r = real(c(1) * 65536_I4P + c(2) * 256_I4P + c(3), R8P)
+   endfunction palette_packed
 endmodule foresight_mathlib

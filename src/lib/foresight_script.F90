@@ -126,7 +126,7 @@ use foresight_voxel, only : vgrid_object
 use foresight_expression, only : expression_host, expression_object, &
                                  list_text, push, &
                                  saved_array, saved_variable, &
-                                 symbols_object, value_list, value_object, overflow_mode, OVERFLOW_IGNORE, &
+                                 symbols_object, value_list, value_object, OVERFLOW_IGNORE, &
                                  OVERFLOW_FLOAT, OVERFLOW_UNDEFINED, OVERFLOW_NAN
 use foresight_font, only : family_face, font_object, font_of
 use foresight_annotations, only : arrow_object, label_object, pixmap_object, place_object, push, shape_object
@@ -150,7 +150,7 @@ use foresight_time, only : strptime, time_format_check
 use foresight_fit, only : fit_model, fit_report, fit_result, fit_settings, levenberg_marquardt
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
 use foresight_smooth, only : bin_values, CURVE_MODES, path_spline, smooth, smooth_curve, SMOOTH_MODES, spline_curve3d
-use foresight_mathlib, only : set_palette_function
+use foresight_mathlib, only : palette_packed
 use foresight_palette, only : gnuplot_color, hex_color, named_color, palette_gradient, palette_object, palette_words
 use foresight_theme, only : THEMES
 use foresight_style, only : custom_dashtype, default_color, fill_style, &
@@ -183,7 +183,6 @@ real(R8P), parameter :: DUMB_CELL(2) = [0.55_R8P, 1.25_R8P] !< Text device cell 
 integer(I4P),      parameter :: FOREVER = 1000_I4P !< Values of an unbounded plot iteration, `for [i=A:*]`, at most.
 character(len=12), parameter :: LC_VARIABLE     = '*variable'    !< `lc variable` marker in a line color.
 character(len=12), parameter :: LC_RGB_VARIABLE = '*rgbvariable' !< `lc rgb variable` marker in a line color.
-character(len=1024), save :: warned_families = '' !< Font families warned about (not compiled in), `|name|` each.
 character(len=12), parameter :: LC_PALETTE_Z    = '*palettez'    !< `lc palette [z]` marker in a line color.
 real(R8P),         parameter :: PI_SCRIPT       = 4.0_R8P * atan(1.0_R8P) !< pi.
 character(len=12), parameter :: LC_PALETTE_CB   = '*palettecb'   !< `lc palette cb V` marker in a line color.
@@ -254,6 +253,11 @@ endtype watch_object
 
 type, extends(expression_host) :: script_object
    !< Script interpreter state; the host of the expressions it runs (function blocks, assigned variables, voxels).
+   real(R8P)                       :: palette_cb(2) = [0.0_R8P, 1.0_R8P] !< Color axis range of `palette(z)` (the
+                                                               !< current panel's, set before each statement).
+   logical                         :: palette_log = .false.    !< That color axis is a log one.
+   character(len=1024)             :: warned_families = ''     !< Font families warned about (not compiled in),
+                                                               !< `|name|` each.
    type(figure_object)             :: figure                   !< Figure being built.
    character(len=:), allocatable   :: output                   !< Current output file.
    logical                         :: output_set = .false.     !< Output set by `set output`.
@@ -406,6 +410,7 @@ type, extends(expression_host) :: script_object
       procedure, pass(host) :: host_element_store => store_element  !< Store an array element.
       procedure, pass(host) :: host_element_fetch => fetch_element  !< An array element now.
       procedure, pass(host) :: host_voxel => fetch_voxel            !< The active voxel grid.
+      procedure, pass(host) :: host_palette => palette_value        !< gnuplot's palette(z).
 endtype script_object
 
 type, extends(fit_model) :: script_model
@@ -472,8 +477,12 @@ contains
    self%rgbmax = 255.0_R8P
    self%chi_fraction = 0.6_R8P
    self%polar_grid = polar_grid_type()
-   ! a new session: gnuplot's program settings at start
-   overflow_mode = OVERFLOW_FLOAT
+   ! a new session: gnuplot's program settings at start, rand's seeds, no font warned about
+   self%overflow_mode = OVERFLOW_FLOAT
+   self%rand_seeds = 1234567890_I8P
+   self%warned_families = ''
+   self%palette_cb = [0.0_R8P, 1.0_R8P]
+   self%palette_log = .false.
    self%minus_sign = .false.
    self%micro = .false.
    call self%symbols%clear
@@ -1062,7 +1071,8 @@ contains
          else
             cb_range = [cb%lo, cb%hi]
          endif
-         call set_palette_function(self%figure%panels(self%figure%current)%palette, cb_range, cb%log)
+         self%palette_cb = cb_range
+         self%palette_log = cb%log
       endassociate
       endif
    endif
@@ -1460,9 +1470,9 @@ contains
          logical      :: known  !< The family is compiled in.
 
          call family_face(font%family, family, known)
-         if (.not. known .and. index(warned_families, '|'//trim(font%family)//'|') == 0) then
-            if (len_trim(warned_families) + len_trim(font%family) + 2 <= len(warned_families)) &
-               warned_families = trim(warned_families)//'|'//trim(font%family)//'|'
+         if (.not. known .and. index(self%warned_families, '|'//trim(font%family)//'|') == 0) then
+            if (len_trim(self%warned_families) + len_trim(font%family) + 2 <= len(self%warned_families)) &
+               self%warned_families = trim(self%warned_families)//'|'//trim(font%family)//'|'
             write(error_unit, '(A)') 'foresight: warning: font family "'//trim(font%family)// &
                                      '" not compiled in: texts measured with the sans face (Liberation Sans)'
          endif
@@ -11564,7 +11574,7 @@ contains
       ! gnuplot's own variables stay
       call gnuplot_values(self)
       ! program settings `reset` leaves, as gnuplot's session start
-      overflow_mode = OVERFLOW_FLOAT
+      self%overflow_mode = OVERFLOW_FLOAT
       self%minus_sign = .false.
       self%micro = .false.
    endif
@@ -14548,13 +14558,13 @@ contains
    elseif (keyword(option, 'overflow', 3_I4P)) then
       ! integer overflow of + - * **: float (default), undefined or NaN (gnuplot 6.0)
       if (size(tokens) == 1) then
-         overflow_mode = OVERFLOW_FLOAT
+         self%overflow_mode = OVERFLOW_FLOAT
       elseif (tokens(2)%text == 'float') then
-         overflow_mode = OVERFLOW_FLOAT
+         self%overflow_mode = OVERFLOW_FLOAT
       elseif (tokens(2)%text == 'undefined') then
-         overflow_mode = OVERFLOW_UNDEFINED
+         self%overflow_mode = OVERFLOW_UNDEFINED
       elseif (tokens(2)%text == 'NaN' .or. tokens(2)%text == 'nan') then
-         overflow_mode = OVERFLOW_NAN
+         self%overflow_mode = OVERFLOW_NAN
       else
          call fail('set overflow: float, undefined or NaN expected, found "'//tokens(2)%text//'"', iostat, iomsg)
          return
@@ -20047,7 +20057,7 @@ contains
       self%micro = .false.
    elseif (keyword(option, 'overflow', 3_I4P)) then
       ! `+` and `-` wrap around as two's complement, gnuplot's `unset overflow`
-      overflow_mode = OVERFLOW_IGNORE
+      self%overflow_mode = OVERFLOW_IGNORE
    elseif (keyword(option, 'mttics', 3_I4P)) then
       self%figure%panels(self%figure%current)%ttics%minor = MINOR_NONE
    elseif (keyword(option, 'walls', 4_I4P)) then
@@ -23181,6 +23191,21 @@ contains
       v = g%lookup(p)
    endassociate
    endsubroutine fetch_voxel
+
+   subroutine palette_value(host, z, v)
+   !< gnuplot 6.0's palette(z) (expression_host's `host_palette`): the packed 24-bit color of `z` in the current panel's
+   !< palette over its color axis as it stood when the statement began (the last plot's, -10 to 10 before any).
+   class(script_object), intent(inout) :: host !< Interpreter.
+   real(R8P),            intent(in)    :: z    !< Value.
+   real(R8P),            intent(out)   :: v    !< Packed color.
+   type(palette_object)                :: p    !< Default palette, before any panel.
+
+   if (allocated(host%figure%panels)) then
+      v = palette_packed(host%figure%panels(host%figure%current)%palette, host%palette_cb, host%palette_log, z)
+   else
+      v = palette_packed(p, host%palette_cb, host%palette_log, z)
+   endif
+   endsubroutine palette_value
 
    function vgrid_index(self, name) result(k)
    !< The voxel grid named `name` (`$grid`), 0 if none.

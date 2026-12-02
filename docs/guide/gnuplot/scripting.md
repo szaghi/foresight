@@ -354,3 +354,11 @@ or two (within 1e-13 relative on 600 complex points of both half-planes with mod
 each real function, `src/tests/cerf_refs.txt`); `voigt(x, y)` is then libcerf's Re w(x + iy), as in gnuplot linked to
 it. A value gnuplot reports undefined because of an underflow in its library keeps its finite value here. Built with gfortran the values are gnuplot's bit for bit; other compilers' mathematical libraries
 (nvfortran's) differ by a few units in the last place in some ranges.
+
+## Several interpreters
+
+Each `script_object` is a gnuplot session of its own: its variables, functions, function blocks, arrays and
+datablocks, the generator of `rand` (from gnuplot's seeds at `init`), the `set overflow` mode, the palette and color
+axis `palette(z)` reads, and the font families it has already warned about. Two interpreters in one program never see
+each other's; only the custom dash patterns (`dt "-."`, `dt (a,b,...)`) are still shared by every interpreter of a
+process ([#12](https://github.com/szaghi/foresight/issues/12)).

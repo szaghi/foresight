@@ -19,7 +19,7 @@ module foresight_expression
 !<   `a = 2` and `f(x) = a*sin(x)`;
 !< - integer constants are integers: `1/2` is 0, `-5/2` is -2, `7/2.` is 3.5; an integer overflow gives a real;
 !<   columns are real; `floor`, `ceil`, `int`, `sgn`, comparisons and logical operators give integers; an integer
-!<   overflow of `+`, `-`, `*` and `**` follows `overflow_mode` (gnuplot `set|unset overflow`, global as gnuplot's):
+!<   overflow of `+`, `-`, `*` and `**` follows the host's `overflow_mode` (gnuplot `set|unset overflow`):
 !<   a real (default), wrapped (`+` and `-` only, `unset overflow`), NaN or undefined;
 !< - a missing cell, a division by zero, a domain error (`sqrt(-1)`, `log(0)`) or an overflow make the whole value
 !<   undefined: NaN, a gap in the plot, as gnuplot's `1/0`;
@@ -72,7 +72,6 @@ public :: value_list
 public :: value_object
 public :: expression_host
 public :: push
-public :: overflow_mode
 public :: OVERFLOW_IGNORE
 public :: OVERFLOW_FLOAT
 public :: OVERFLOW_UNDEFINED
@@ -211,7 +210,6 @@ integer(I4P), parameter :: OVERFLOW_IGNORE    = 0_I4P !< `unset overflow`: `+` a
 integer(I4P), parameter :: OVERFLOW_FLOAT     = 1_I4P !< `set overflow [float]`: a real (gnuplot's default).
 integer(I4P), parameter :: OVERFLOW_UNDEFINED = 2_I4P !< `set overflow undefined`: the value is undefined.
 integer(I4P), parameter :: OVERFLOW_NAN       = 3_I4P !< `set overflow NaN`: NaN.
-integer(I4P), save      :: overflow_mode = OVERFLOW_FLOAT !< Integer overflow handling, gnuplot's global setting.
 real(R8P),    parameter :: HUGE_REAL   = huge(1.0_R8P)               !< Largest real.
 real(R8P),    parameter :: LOG_HUGE    = log(HUGE_REAL) - 1.0e-6_R8P !< Largest safe `exp` argument.
 real(R8P),    parameter :: LOG_TINY    = -745.0_R8P                  !< `exp` of less is 0.
@@ -386,6 +384,8 @@ type, abstract :: expression_host
    !< nothing and a variable keeps the value it had when compiled: no module state, so independent interpreters may
    !< run at once.
    character(len=:), allocatable :: block_message !< Message of the last function block failure.
+   integer(I8P) :: rand_seeds(2) = 1234567890_I8P !< gnuplot's rand seeds (L'Ecuyer's combined generator).
+   integer(I4P) :: overflow_mode = OVERFLOW_FLOAT !< Integer overflow of `+ - * **` (gnuplot `set|unset overflow`).
    contains
       procedure(host_block_interface),         deferred, pass(host) :: host_block         !< Run a function block.
       procedure(host_store_interface),         deferred, pass(host) :: host_store         !< Store a user variable.
@@ -393,6 +393,7 @@ type, abstract :: expression_host
       procedure(host_element_store_interface), deferred, pass(host) :: host_element_store !< Store an array element.
       procedure(host_element_fetch_interface), deferred, pass(host) :: host_element_fetch !< An array element now.
       procedure(host_voxel_interface),         deferred, pass(host) :: host_voxel         !< The active voxel grid.
+      procedure(host_palette_interface),       deferred, pass(host) :: host_palette       !< gnuplot's palette(z).
 endtype expression_host
 
 abstract interface
@@ -456,9 +457,16 @@ abstract interface
    real(R8P),              intent(out)   :: v     !< Value.
    logical,                intent(out)   :: found !< A grid is active.
    endsubroutine host_voxel_interface
+
+   subroutine host_palette_interface(host, z, v)
+   !< gnuplot 6.0's palette(z): the packed 24-bit color of `z` in the current palette over the current color axis.
+   import :: expression_host, R8P
+   class(expression_host), intent(inout) :: host !< Interpreter.
+   real(R8P),              intent(in)    :: z    !< Value.
+   real(R8P),              intent(out)   :: v    !< Packed color.
+   endsubroutine host_palette_interface
 endinterface
 
-integer(I8P), save :: rand_seeds(2) = 1234567890_I8P !< gnuplot's rand seeds (L'Ecuyer's combined generator).
 
 contains
    subroutine compile(self, text, iostat, iomsg, variable, degrees, symbols, sampled)
@@ -3432,9 +3440,17 @@ contains
    integer(I4P)                   :: calls                          !< Active recursive calls.
    integer(I4P)                   :: back(3, merge(MAX_CALLS, 0_I4P, self%recursive)) !< Their return: pc, fp, level.
    character(len=:), allocatable  :: message                        !< A function block's error.
+   integer(I4P)                   :: mode                           !< Integer overflow handling (the host's).
+   integer(I8P)                   :: seeds(2)                       !< rand's seeds (the host's, kept after).
 
    top = value_object()
    defined = .false.
+   mode = OVERFLOW_FLOAT
+   seeds = 1234567890_I8P
+   if (present(host)) then
+      mode = host%overflow_mode
+      seeds = host%rand_seeds
+   endif
    fp = 0_I4P
    level = 0_I4P
    calls = 0_I4P
@@ -3503,7 +3519,7 @@ contains
          case (OP_ADD:OP_NE)
             if (stack(sp - 1_I4P)%is_string) call numeric(stack(sp - 1_I4P), ok, err)
             if (stack(sp)%is_string .and. ok) call numeric(stack(sp), ok, err)
-            if (ok) call binary(instruction%op, stack(sp - 1_I4P), stack(sp), result, ok)
+            if (ok) call binary(instruction%op, stack(sp - 1_I4P), stack(sp), result, ok, mode)
             if (self%degrees .and. instruction%op == OP_ATAN2 .and. ok) result%r = result%r * (180.0_R8P / PI)
             sp = sp - 1_I4P
             stack(sp) = result
@@ -3536,9 +3552,9 @@ contains
             if (.not. ok) then
                continue
             elseif (self%degrees) then
-               call unary_degrees(instruction%arg, stack(sp), result, ok)
+               call unary_degrees(instruction%arg, stack(sp), result, ok, mode)
             else
-               call unary(instruction%arg, stack(sp), result, ok)
+               call unary(instruction%arg, stack(sp), result, ok, mode)
             endif
             stack(sp) = result
          case (OP_JUMP)
@@ -3615,12 +3631,26 @@ contains
          case (OP_STOP)
             exit
          case (OP_RAND)
-            call random_next(stack(sp), ok, err)
+            call random_next(stack(sp), seeds, ok, err)
+            if (present(host)) host%rand_seeds = seeds
          case (OP_SPECIAL)
             n = MATH_ARGS(instruction%arg)
-            call special(instruction%arg, stack(sp - n + 1_I4P:sp), result, ok, err)
-            sp = sp - n + 1_I4P
-            stack(sp) = result
+            if (MATH_FUNCTIONS(instruction%arg) == 'palette' .and. present(host)) then
+               ! gnuplot's palette(z): the interpreter's current palette and color axis
+               if (stack(sp)%is_string) call numeric(stack(sp), ok, err)
+               if (ok) then
+                  block
+                     real(R8P) :: packed !< The color.
+
+                     call host%host_palette(real_of(stack(sp)), packed)
+                     stack(sp) = int_value(int(packed, I8P))
+                  endblock
+               endif
+            else
+               call special(instruction%arg, stack(sp - n + 1_I4P:sp), result, ok, err)
+               sp = sp - n + 1_I4P
+               stack(sp) = result
+            endif
          case (OP_BLOCK)
             n = int(instruction%v%i, I4P)
             if (.not. present(host)) then
@@ -4092,20 +4122,25 @@ contains
    a = value_object(i=i, is_int=.true.)
    endfunction int_value
 
-   pure subroutine binary(op, a, b, c, ok)
-   !< c = a op b: an integer when both are and the result fits, else a real; `ok` false if undefined.
+   pure subroutine binary(op, a, b, c, ok, mode)
+   !< c = a op b: an integer when both are and the result fits, else a real; `ok` false if undefined. An integer
+   !< overflow follows `mode` (gnuplot `set overflow`; OVERFLOW_FLOAT when absent).
    integer(I4P),       intent(in)    :: op   !< Operation code.
    type(value_object), intent(in)    :: a    !< Left operand.
    type(value_object), intent(in)    :: b    !< Right operand.
    type(value_object), intent(out)   :: c    !< Result.
    logical,            intent(inout) :: ok   !< Defined.
+   integer(I4P),       intent(in), optional :: mode !< Integer overflow handling.
    real(R8P)                         :: x    !< Left operand, real.
    real(R8P)                         :: y    !< Right operand, real.
    logical                           :: done !< Integer result computed.
+   integer(I4P)                      :: m    !< `mode`, or the default.
 
    c = value_object()
    done = .false.
-   if (a%is_int .and. b%is_int) call integer_binary(op, a%i, b%i, c, done, ok)
+   m = OVERFLOW_FLOAT
+   if (present(mode)) m = mode
+   if (a%is_int .and. b%is_int) call integer_binary(op, a%i, b%i, c, done, ok, m)
    if (done .or. .not. ok) return
    x = real_of(a)
    y = real_of(b)
@@ -4152,14 +4187,16 @@ contains
    endselect
    endsubroutine binary
 
-   pure subroutine integer_binary(op, i, j, c, done, ok)
-   !< c = i op j on integers; `done` false when the result is not an integer (overflow, negative power, atan2).
+   pure subroutine integer_binary(op, i, j, c, done, ok, mode)
+   !< c = i op j on integers; `done` false when the result is not an integer (overflow, negative power, atan2); an
+   !< overflow follows `mode`.
    integer(I4P),       intent(in)    :: op   !< Operation code.
    integer(I8P),       intent(in)    :: i    !< Left operand.
    integer(I8P),       intent(in)    :: j    !< Right operand.
    type(value_object), intent(inout) :: c    !< Result.
    logical,            intent(out)   :: done !< Integer result computed.
    logical,            intent(inout) :: ok   !< Defined.
+   integer(I4P),       intent(in)    :: mode !< Integer overflow handling (gnuplot `set overflow`).
    integer(I8P)                      :: base !< Power base.
    integer(I8P)                      :: e    !< Remaining power exponent.
    integer(I8P)                      :: p    !< Power result.
@@ -4257,7 +4294,7 @@ contains
    endselect
    contains
       pure subroutine overflowed(c, done, ok, wrapped)
-      !< An integer overflow, after `overflow_mode`: `wrapped` (`+`, `-`; absent: a real, as gnuplot's `*` and `**`),
+      !< An integer overflow, after `mode`: `wrapped` (`+`, `-`; absent: a real, as gnuplot's `*` and `**`),
       !< a real (`done` false), NaN or undefined (`ok` false).
       type(value_object),     intent(inout) :: c       !< Result.
       logical,                intent(inout) :: done    !< Result computed.
@@ -4265,7 +4302,7 @@ contains
       integer(I8P), optional, intent(in)    :: wrapped !< Two's complement result.
 
       done = .false.
-      select case (overflow_mode)
+      select case (mode)
       case (OVERFLOW_IGNORE)
          if (present(wrapped)) then
             c = int_value(wrapped)
@@ -4295,12 +4332,13 @@ contains
    endif
    endfunction fits_product
 
-   pure subroutine unary_degrees(f, a, c, ok)
+   pure subroutine unary_degrees(f, a, c, ok, mode)
    !< c = FUNCTIONS(f)(a) with the angles of the trigonometric functions in degrees; `ok` false if undefined.
    integer(I4P),       intent(in)    :: f  !< Function index.
    type(value_object), intent(in)    :: a  !< Argument.
    type(value_object), intent(out)   :: c  !< Result.
    logical,            intent(inout) :: ok !< Defined.
+   integer(I4P),       intent(in)    :: mode !< Integer overflow handling.
 
    select case (trim(FUNCTIONS(f)))
    case ('sin', 'cos', 'tan')
@@ -4309,22 +4347,23 @@ contains
 
          radians = value_object(r=real_of(a) * (PI / 180.0_R8P))
          radians%im = a%im * (PI / 180.0_R8P)
-         call unary(f, radians, c, ok)
+         call unary(f, radians, c, ok, mode)
       endblock
    case ('asin', 'acos', 'atan')
-      call unary(f, a, c, ok)
+      call unary(f, a, c, ok, mode)
       if (ok) c%r = c%r * (180.0_R8P / PI)
    case default
-      call unary(f, a, c, ok)
+      call unary(f, a, c, ok, mode)
    endselect
    endsubroutine unary_degrees
 
-   pure recursive subroutine unary(f, a, c, ok)
-   !< c = FUNCTIONS(f)(a); `ok` false if undefined.
+   pure recursive subroutine unary(f, a, c, ok, mode)
+   !< c = FUNCTIONS(f)(a); `ok` false if undefined; an integer overflow follows `mode` (OVERFLOW_FLOAT when absent).
    integer(I4P),       intent(in)    :: f    !< Function index.
    type(value_object), intent(in)    :: a    !< Argument.
    type(value_object), intent(out)   :: c    !< Result.
    logical,            intent(inout) :: ok   !< Defined.
+   integer(I4P),       intent(in), optional :: mode !< Integer overflow handling.
    character(len=:), allocatable     :: name !< Function name.
    real(R8P)                         :: x    !< Argument, real.
 
@@ -4368,7 +4407,8 @@ contains
       elseif (abs(x) >= merge(INT_GUARANTEED, EXACT_HALF, name == 'int')) then
          ! beyond the integers gnuplot trusts the double to hold: NaN (undefined with `set overflow undefined`)
          c%r = ieee_value(1.0_R8P, ieee_quiet_nan)
-         ok = overflow_mode /= OVERFLOW_UNDEFINED
+         ok = .true.
+         if (present(mode)) ok = mode /= OVERFLOW_UNDEFINED
       elseif (abs(x) < INT_LIMIT) then
          select case (name)
          case ('int')
@@ -4959,10 +4999,12 @@ contains
    a%is_undef = .true.
    endfunction undefined_value
 
-   subroutine random_next(a, ok, error)
+   pure subroutine random_next(a, rand_seeds, ok, error)
    !< gnuplot 6.0's rand(x) on `a`, replaced by its value: x = 0 the next number of L'Ecuyer's combined generator (from
    !< seeds 1234567890), x < 0 the generator reset first, x > 0 an integer seed first; another x is "Illegal seed value".
+   !< `rand_seeds` the generator's state (the interpreter's).
    type(value_object), intent(inout) :: a     !< Argument, then value.
+   integer(I8P),       intent(inout) :: rand_seeds(2) !< Generator state.
    logical,            intent(inout) :: ok    !< Defined.
    integer(I4P),       intent(inout) :: error !< Type error.
    real(R8P)                         :: x     !< Argument.

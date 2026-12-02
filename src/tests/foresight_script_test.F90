@@ -45,7 +45,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(330)                           !< Per-check outcome.
+logical                       :: test_passed(334)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8347,6 +8347,7 @@ call check_paxis_labels
 call check_key_auto_rows
 call check_compression
 call check_expression_host
+call check_interpreter_state
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9945,6 +9946,61 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_expression_host
+
+   subroutine check_interpreter_state
+   !< Checks 331-334 (#12 3.2): two interpreters on one thread keep their own `rand` sequence (331), `set overflow`
+   !< mode (332), `palette(z)` palette (333) and fonts warned about (334): nothing of one reaches the other.
+   character(len=*), parameter   :: svg = 'foresight_script_test_state.svg' !< Output.
+   type(script_object)           :: a      !< One interpreter.
+   type(script_object)           :: b      !< Another.
+   real(R8P)                     :: va(3)  !< Values read in a.
+   real(R8P)                     :: vb(3)  !< Values read in b.
+   logical                       :: found  !< A variable found.
+   logical                       :: is_int !< An integer value.
+   integer(I4P)                  :: ios    !< Status in b.
+   character(len=:), allocatable :: msg    !< Message in b.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call a%init(svg)
+   call b%init(svg)
+   ! 331: each its generator: a's second number is the sequence's second, b's first its first
+   call a%run_text('r1 = rand(0)', iostat, iomsg)
+   call b%run_text('r1 = rand(0)', ios, msg)
+   call a%run_text('r2 = rand(0)', iostat, iomsg)
+   call a%symbols%value_of('r1', va(1), found)
+   call a%symbols%value_of('r2', va(2), found)
+   call b%symbols%value_of('r1', vb(1), found)
+   test_passed(331) = iostat == 0_I4P .and. ios == 0_I4P .and. abs(va(1) - 0.222457440974512_R8P) < 1.0e-12_R8P .and. &
+                      va(1) == vb(1) .and. va(2) /= va(1)
+   if (.not. test_passed(331)) write(error_unit, '(A)') 'check 331: rand sequences per interpreter'
+   ! 332: `set overflow undefined` in a, b keeps gnuplot's default (a real)
+   call a%run_text('set overflow undefined', iostat, iomsg)
+   call b%run_text('big = 9223372036854775807 + 1', ios, msg)
+   call b%symbols%value_of('big', vb(2), found, is_int)
+   test_passed(332) = iostat == 0_I4P .and. ios == 0_I4P .and. found .and. .not. is_int .and. vb(2) > 9.2e18_R8P
+   call a%run_text('big = 9223372036854775807 + 1', iostat, iomsg)
+   call a%symbols%value_of('big', va(3), found)
+   test_passed(332) = test_passed(332) .and. (iostat /= 0_I4P .or. .not. found)
+   if (.not. test_passed(332)) write(error_unit, '(A)') 'check 332: overflow mode per interpreter'
+   ! 333: a's palette and color axis are not b's: palette(0.25) in b as in a fresh interpreter
+   call a%run_text('set palette rgb 3,11,6; set cbrange [0:1]; set output "'//svg//'"; plot x; c = palette(0.25)', &
+                   iostat, iomsg)
+   call b%run_text('c = palette(0.25)', ios, msg)
+   call a%symbols%value_of('c', va(1), found)
+   call b%symbols%value_of('c', vb(1), found)
+   call interpreter%init(svg)
+   call interpreter%run_text('c = palette(0.25)', iostat, iomsg)
+   call interpreter%symbols%value_of('c', vb(3), found)
+   test_passed(333) = iostat == 0_I4P .and. ios == 0_I4P .and. va(1) /= vb(1) .and. vb(1) == vb(3)
+   if (.not. test_passed(333)) write(error_unit, '(A)') 'check 333: palette(z) per interpreter'
+   ! 334: a font family warned about in a is still to be warned about in b
+   call a%run_text('set title "t" font "Nosuchfamily,10"', iostat, iomsg)
+   test_passed(334) = iostat == 0_I4P .and. index(a%warned_families, '|Nosuchfamily|') > 0 .and. &
+                      len_trim(b%warned_families) == 0
+   if (.not. test_passed(334)) write(error_unit, '(A)') 'check 334: font warnings per interpreter'
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_interpreter_state
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.
