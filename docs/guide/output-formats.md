@@ -173,8 +173,9 @@ its four neighbours, clipped to the plot area.
 
 ## Images
 
-`with image` writes an embedded PNG (8-bit RGBA, uncompressed: a few bytes per pixel, identical bytes for identical
-data) with `image-rendering: pixelated`, so a pixel stays a sharp square at any zoom. In text, a character per cell.
+`with image` writes an embedded PNG (8-bit RGBA, its rows compressed by foresight's own zlib encoder: identical bytes
+for identical data, on every compiler) with `image-rendering: pixelated`, so a pixel stays a sharp square at any zoom.
+A 400x400 image takes about a third of its uncompressed size. In text, a character per cell.
 
 ## Themes
 

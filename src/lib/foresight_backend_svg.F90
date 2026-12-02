@@ -12,6 +12,7 @@ use foresight_backend, only : arrow_head, axes_view, backend_object, sized_head
 use foresight_enhanced, only : has_markup, markup_svg, markup_width
 use foresight_format, only : fixed, int_str, latin1_utf8, real_str, xml_escape
 use foresight_png, only : png_base64
+use foresight_deflate, only : DEFLATE_FAST
 use foresight_style, only : pattern_parts
 use foresight_sys, only : publish_file
 use foresight_font, only : face_of, font_attributes, font_object, text_advance
@@ -50,6 +51,7 @@ type, extends(backend_object) :: backend_svg
    private
    logical, public :: glyphs = .false. !< Texts drawn from the compiled-in glyphs (gnuplot-style `fontglyphs`: the same
                                        !< shapes as the PDF), each text kept transparent for selection; else by name.
+   integer(I4P), public      :: effort = DEFLATE_FAST !< Compression effort of the images' PNGs (foresight_deflate).
    integer(I4P), allocatable :: glyph_face(:)   !< Face of each glyph drawn (`fontglyphs`).
    integer(I4P), allocatable :: glyph_number(:) !< Its glyph index.
    integer(I4P)              :: nglyphs = 0_I4P !< Glyphs drawn.
@@ -317,7 +319,7 @@ contains
    integer(I4P),       intent(in)    :: rgba(:,:,:) !< Pixels.
 
    call self%put('<image x="'//px(x0)//'" y="'//px(y0)//'" width="'//px(x1 - x0)//'" height="'//px(y1 - y0)// &
-                 '"'//IMAGE_ATTRIBUTES//' xlink:href="data:image/png;base64,'//png_base64(rgba)//'"/>')
+                 '"'//IMAGE_ATTRIBUTES//' xlink:href="data:image/png;base64,'//png_base64(rgba, self%effort)//'"/>')
    endsubroutine image
 
    subroutine text(self, x, y, string, anchor, sup, rotate, color)
@@ -841,11 +843,11 @@ contains
    if (self%smooth_images) then
       call self%put('<image x="'//fixed(x0, UNIT_DECIMALS)//'" y="'//fixed(1.0_R8P - y1, UNIT_DECIMALS)//'" width="'// &
                     fixed(x1 - x0, UNIT_DECIMALS)//'" height="'//fixed(y1 - y0, UNIT_DECIMALS)//'"'// &
-                    SMOOTH_ATTRIBUTES//' xlink:href="data:image/png;base64,'//png_base64(rgba)//'"/>')
+                    SMOOTH_ATTRIBUTES//' xlink:href="data:image/png;base64,'//png_base64(rgba, self%effort)//'"/>')
    else
       call self%put('<image x="'//fixed(x0, UNIT_DECIMALS)//'" y="'//fixed(1.0_R8P - y1, UNIT_DECIMALS)//'" width="'// &
                     fixed(x1 - x0, UNIT_DECIMALS)//'" height="'//fixed(y1 - y0, UNIT_DECIMALS)//'"'// &
-                    IMAGE_ATTRIBUTES//' xlink:href="data:image/png;base64,'//png_base64(rgba)//'"/>')
+                    IMAGE_ATTRIBUTES//' xlink:href="data:image/png;base64,'//png_base64(rgba, self%effort)//'"/>')
    endif
    endsubroutine data_image
 
