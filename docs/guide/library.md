@@ -356,6 +356,10 @@ on 16.2.0) makes the same program correct; the defect is
 in separate processes (MPI ranks, `fork`): processes share nothing.
 
 Call `b64_init` (BeFoR64, `use befor64, only : b64_init`) once before the threads start when they save images: its
-tables are filled on first use. One figure is never used by several threads at once. A script interpreter
-(`script_object`) runs one at a time in a process: interpreters still share module state
-([#12](https://github.com/szaghi/foresight/issues/12), phase 3).
+tables are filled on first use. One figure is never used by several threads at once. Script interpreters
+(`script_object`) are independent too, with the same compilers: each its variables, function blocks, `rand`
+generator, `set overflow` mode and `palette(z)` palette, so distinct interpreters may run on distinct threads
+(`foresight_threads_test` runs 32 of them, with function blocks, assignments inside expressions, `rand` and
+`palette(z)`, on 16 threads). Two exceptions remain: one interpreter is never used by several threads at once, and
+the custom dash patterns (`dt "-."`) are still shared by every interpreter of a process: interpreters that define
+them should not run at once ([#12](https://github.com/szaghi/foresight/issues/12)).

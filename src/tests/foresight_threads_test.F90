@@ -3,18 +3,21 @@ program foresight_threads_test
 !< foresight threads test: distinct figures saved on threads write what they write on one thread.
 !<
 !< 64 figures (svg, pdf, html, tex, txt; an image, a log axis, boxes, dashes and a grid, a pm3d surface, points; TeX
-!< math and a Latin-1 letter in every title) are saved once on one thread, then again on 16 threads, and the files are
-!< compared byte for byte. Built with OpenMP by the `threads-nvf` and `threads-intel` modes (nvfortran -mp, ifx
-!< -qopenmp); without OpenMP it says so and passes. gfortran 11 to 16.2 keep the length of a deferred-length character
+!< math and a Latin-1 letter in every title) and 32 script interpreters (each its own function block called by a
+!< plotted function, an assignment inside an expression, `rand` seeded by its number, `palette(z)` and `set overflow`)
+!< are saved once on one thread, then again on 16 threads, and the files are compared byte for byte. Built with
+!< OpenMP by the `threads-nvf` and `threads-intel` modes (nvfortran -mp, ifx -qopenmp); without OpenMP it says so and
+!< passes. gfortran 11 to 16.2 keep the length of a deferred-length character
 !< function result in a static variable (GCC PR 113797): built by them with -fopenmp the test fails, as it should.
 !< Run from the repository root.
 !$ use omp_lib, only : omp_set_num_threads
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use befor64, only : b64_init
-use foresight, only : figure_object, I4P, R8P
+use foresight, only : figure_object, I4P, R8P, script_object
 
 implicit none
 integer, parameter         :: FIGURES = 64            !< Figures saved.
+integer, parameter         :: SCRIPTS = 32            !< Interpreters run.
 character(len=5), parameter :: EXTENSIONS(5) = ['.svg ', '.pdf ', '.html', '.tex ', '.txt '] !< Formats.
 character(len=*), parameter :: BASE = 'foresight_threads_test' !< Output files' base name.
 logical                    :: threaded                !< Built with OpenMP.
@@ -32,14 +35,22 @@ endif
 call b64_init
 !$ call omp_set_num_threads(1)
 !$omp parallel do schedule(dynamic, 1)
-do k = 1, FIGURES
-   call save_figure(k, 's')
+do k = 1, FIGURES + SCRIPTS
+   if (k <= FIGURES) then
+      call save_figure(k, 's')
+   else
+      call run_script(k - FIGURES, 's')
+   endif
 enddo
 !$omp end parallel do
 !$ call omp_set_num_threads(16)
 !$omp parallel do schedule(dynamic, 1)
-do k = 1, FIGURES
-   call save_figure(k, 'p')
+do k = 1, FIGURES + SCRIPTS
+   if (k <= FIGURES) then
+      call save_figure(k, 'p')
+   else
+      call run_script(k - FIGURES, 'p')
+   endif
 enddo
 !$omp end parallel do
 differ = 0
@@ -47,6 +58,12 @@ do k = 1, FIGURES
    if (.not. same_files(file_name(k, 's'), file_name(k, 'p'))) then
       differ = differ + 1
       write(error_unit, '(A)') 'differs: '//file_name(k, 'p')
+   endif
+enddo
+do k = 1, SCRIPTS
+   if (.not. same_files(script_name(k, 's'), script_name(k, 'p'))) then
+      differ = differ + 1
+      write(error_unit, '(A)') 'differs: '//script_name(k, 'p')
    endif
 enddo
 do k = 1, FIGURES
@@ -57,7 +74,12 @@ do k = 1, FIGURES
       call remove(BASE//'_p'//two_digits(k)//'.pdf')
    endif
 enddo
-write(output_unit, '(A,I0,A,I0,A)') 'threads: ', FIGURES, ' figures on 16 threads, ', differ, ' differing'
+do k = 1, SCRIPTS
+   call remove(script_name(k, 's'))
+   call remove(script_name(k, 'p'))
+enddo
+write(output_unit, '(A,I0,A,I0,A,I0,A)') 'threads: ', FIGURES, ' figures and ', SCRIPTS, &
+                                       ' interpreters on 16 threads, ', differ, ' differing'
 if (differ == 0) then
    write(output_unit, '(A)') 'All tests passed'
 else
@@ -107,6 +129,48 @@ contains
    endselect
    call f%save(file_name(k, run))
    endsubroutine save_figure
+
+   subroutine run_script(k, run)
+   !< Run script `k` in an interpreter of its own, in run `run` (`s` one thread, `p` many): a function block called by
+   !< a plotted function, an assignment inside an expression counting the samples, `rand` seeded by `k`, the palette's
+   !< color of a value and an overflow mode, all written in the titles of an SVG.
+   integer,          intent(in) :: k      !< Script.
+   character(len=1), intent(in) :: run    !< Run.
+   character(len=1), parameter   :: nl = new_line('a') !< New line.
+   type(script_object)           :: s      !< Interpreter.
+   integer(I4P)                  :: iostat !< Status.
+   character(len=:), allocatable :: iomsg  !< Message.
+
+   call s%init(script_name(k, run))
+   ! numbers without a leading zero: 08 is an octal literal, an error (gnuplot's)
+   call s%run_text('function $scaled << EOF'//nl//'  return ARGV[1] * '//number(k)//' / 10.0'//nl//'EOF'//nl// &
+                   'n = 0; seed = rand('//number(k)//'); set samples 40 + '//number(k)//nl// &
+                   merge('set overflow undefined', 'set overflow float    ', mod(k, 2) == 0)//nl// &
+                   'set palette rgb '//two_digits(mod(k, 30) + 3)//',13,10; set cbrange [0:1]'//nl// &
+                   'f(x) = (n = n + 1, $scaled(sin(x)))'//nl// &
+                   'set title sprintf("k '//two_digits(k)//' rand %.12f %.12f palette %d", rand(0), rand(0), '// &
+                   'palette(0.'//two_digits(k)//'))'//nl// &
+                   'plot f(x) title "f", n * 0.01 title sprintf("n %d", n)', iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'script '//two_digits(k)//': '//iomsg
+   endsubroutine run_script
+
+   function number(k) result(text)
+   !< `k` as written in a script, without a leading zero.
+   integer, intent(in)           :: k    !< Number, 0 to 99.
+   character(len=:), allocatable :: text !< Digits.
+
+   text = trim(adjustl(two_digits(k)))
+   if (text(1:1) == '0' .and. len(text) > 1) text = text(2:)
+   endfunction number
+
+   function script_name(k, run) result(name)
+   !< The SVG of script `k` in run `run`.
+   integer,          intent(in) :: k    !< Script.
+   character(len=1), intent(in) :: run  !< Run.
+   character(len=:), allocatable :: name !< File name.
+
+   name = BASE//'_'//run//'i'//two_digits(k)//'.svg'
+   endfunction script_name
 
    function file_name(k, run) result(name)
    !< The file of figure `k` in run `run`.
