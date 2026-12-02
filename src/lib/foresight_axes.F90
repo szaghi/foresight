@@ -65,7 +65,7 @@ use foresight_font, only : font_object
 use foresight_time, only : now_seconds, strftime
 use foresight_smooth, only : sorted
 use foresight_enhanced, only : has_markup, markup_literal
-use foresight_expression, only : expression_object
+use foresight_expression, only : expression_host, expression_object
 use foresight_format, only : decimal_of, format_value, int_str, real_str
 use foresight_backend, only : axes_view, backend_object
 use foresight_palette, only : hex_color, named_color, palette_object, palette_words
@@ -1497,9 +1497,10 @@ contains
    self%zaxis%tics%mirror = .false.
    endsubroutine set_defaults
 
-   subroutine render(self, backend, x0, y0, width, height, font_size, canvas)
+   subroutine render(self, backend, x0, y0, width, height, font_size, canvas, host)
    !< Render the panel into the pixel box of top-left corner (`x0`, `y0`) and size `width` x `height`, on a page of
-   !< `canvas` width and height (the box when absent), where a user color box lies.
+   !< `canvas` width and height (the box when absent), where a user color box lies. `host` evaluates the link maps
+   !< (`set link ... via`, `set nonlinear`) that call function blocks or assign variables: the script drawing it.
    class(axes_object),    intent(inout) :: self      !< Panel.
    class(backend_object), intent(inout) :: backend   !< Output device.
    real(R8P),             intent(in)    :: x0        !< Box left side [px].
@@ -1508,6 +1509,7 @@ contains
    real(R8P),             intent(in)    :: height    !< Box height [px].
    real(R8P),             intent(in)    :: font_size !< Font size [px].
    real(R8P),             intent(in), optional :: canvas(2) !< Page width and height [px].
+   class(expression_host), intent(inout), optional :: host !< Interpreter of the link maps (a script's), if any.
    real(R8P)                            :: area(4)   !< Plot area: left, right, top, bottom [px].
    real(R8P)                            :: box(4)    !< Box left to the rest of the panel by an outside key:
                                                      !< left, top, width, height [px].
@@ -1612,7 +1614,7 @@ contains
    endif
    ! a 3D view: drawn apart (gnuplot's do_3dplot)
    if (self%three_d .and. .not. self%view3d%map) then
-      call self%render_view3d(backend, x0, y0, width, height, font_size)
+      call self%render_view3d(backend, x0, y0, width, height, font_size, host)
       return
    endif
    ! a map view's series as drawn (pm3d quadrangles, contour levels), before the key counts its entries: restored after
@@ -1701,10 +1703,10 @@ contains
       ! gnuplot's map view: the area its 3D layout, independent of the tick labels (the ranges only, for `ratio -1`)
       area = [x0 + 6.0_R8P * font_size, x0 + width - 2.0_R8P * font_size, y0 + 2.0_R8P * font_size, &
               y0 + height - 4.0_R8P * font_size]
-      call self%setup_axes(area, raw)
+      call self%setup_axes(area, raw, host)
       geo = self%map_geometry_of(x0, y0, width, height, font_size)
       area = geo%area
-      call self%setup_axes(area, raw)
+      call self%setup_axes(area, raw, host)
       if (backend%enhanced) call plain_ticks(self)
    endif
    ! ticks depend on the plot area size, margins on the tick labels: refine a first guess twice
@@ -1712,11 +1714,11 @@ contains
    associate(bx => box(1), by => box(2), bw => box(3), bh => box(4))
       area = [bx + 6.0_R8P * font_size, bx + bw - 2.0_R8P * font_size, &
               by + 2.0_R8P * font_size + above, by + bh - 4.0_R8P * font_size]
-      call self%setup_axes(area, raw)
+      call self%setup_axes(area, raw, host)
       if (backend%enhanced) call plain_ticks(self)
       self%x2_rise = x2labels_rise(self, backend, font_size)
       area = self%place_plot_area(backend, bx, by, bw, bh, font_size, above)
-      call self%setup_axes(area, raw)
+      call self%setup_axes(area, raw, host)
       if (backend%enhanced) call plain_ticks(self)
       self%x2_rise = x2labels_rise(self, backend, font_size)
       area = self%place_plot_area(backend, bx, by, bw, bh, font_size, above)
@@ -5252,7 +5254,7 @@ contains
       endsubroutine map_text
    endsubroutine draw_map_frame
 
-   subroutine render_view3d(self, backend, x0, y0, width, height, font_size)
+   subroutine render_view3d(self, backend, x0, y0, width, height, font_size, host)
    !< Render a 3D view of the panel into the pixel box of top-left corner (`x0`, `y0`) and size `width` x `height`, as
    !< gnuplot 6.0's do_3dplot draws it (foresight_view3d's view3d_setup): the x, y and z ranges of the series, the back
    !< of the box (its back edges and verticals, the ticks and their labels), the series projected on the page and drawn
@@ -5265,6 +5267,7 @@ contains
    real(R8P),             intent(in)    :: width     !< Box width [px].
    real(R8P),             intent(in)    :: height    !< Box height [px].
    real(R8P),             intent(in)    :: font_size !< Font size [px].
+   class(expression_host), intent(inout), optional :: host !< Interpreter of the link maps (a script's), if any.
    type(series_object), allocatable     :: raw(:)    !< Series as given, restored after.
    type(label_object), allocatable      :: notes(:)  !< Labels as given, restored after.
    real(R8P), allocatable               :: qx(:,:)   !< Hidden surface quadrangles, page abscissae (4, quadrangle).
@@ -5318,7 +5321,7 @@ contains
    enddo
    area = [x0 + 6.0_R8P * font_size, x0 + width - 2.0_R8P * font_size, y0 + 2.0_R8P * font_size, &
            y0 + height - 4.0_R8P * font_size]
-   call self%setup_axes(area, raw)
+   call self%setup_axes(area, raw, host)
    call view3d_zextent(self%series, self%zaxis%log, self%xaxis, self%yaxis, zr, zfound)
    ! `set zrange [..] noextend`: the autoscaled ends at the data
    self%zaxis%tight = self%zaxis%noextend
@@ -11818,7 +11821,7 @@ contains
    call backend%end_group
    endsubroutine draw_colorbox
 
-   subroutine setup_axes(self, area, raw)
+   subroutine setup_axes(self, area, raw, host)
    !< Effective ranges and ticks for the plot area: x from every series, each y axis from its own series and the points
    !< inside the x range, as gnuplot. The second y axis is active when it has data or both its ends are fixed; the second
    !< x axis also when its ticks are set, then on the range of the first one without data of its own (gnuplot).
@@ -11828,6 +11831,7 @@ contains
    class(axes_object),  intent(inout)        :: self    !< Panel.
    real(R8P),           intent(in)           :: area(4) !< Plot area: left, right, top, bottom [px].
    type(series_object), intent(in), optional :: raw(:)  !< Series of a polar panel, theta:r.
+   class(expression_host), intent(inout), optional :: host !< Interpreter of the link maps.
    real(R8P)                         :: radius    !< Disc radius of a polar panel [r units from the pole].
    real(R8P)                         :: xmin(2)   !< Smallest abscissa, per x axis.
    real(R8P)                         :: xmax(2)   !< Largest abscissa, per x axis.
@@ -11848,13 +11852,13 @@ contains
    call collect_labels
    call self%xaxis%setup(xmin(1), xmax(1), xfound(1), area(2) - area(1))
    if (self%nonlinear_x .and. .not. self%polar .and. allocated(self%link_maps)) &
-      call nonlinear_axis(self%xaxis, self%link_maps, 5_I4P, area(2) - area(1), xmin(1), xmax(1), xfound(1))
+      call nonlinear_axis(self%xaxis, self%link_maps, 5_I4P, area(2) - area(1), xmin(1), xmax(1), xfound(1), host)
    self%x2_active = .not. self%polar .and. (xfound(2) .or. (self%x2axis%min_fixed .and. self%x2axis%max_fixed) .or. &
                                             self%x2axis%tics%mode /= TICS_NONE)
    if (self%x2_active .and. self%link_x2) then
       ! gnuplot `set link x2`: the range of x; with `via`, ticks at nice x2 values placed at their x
       if (self%link_x2_via .and. allocated(self%link_maps)) then
-         call linked_axis(self%x2axis, self%xaxis, k=1_I4P, npx=area(2) - area(1), maps=self%link_maps)
+         call linked_axis(self%x2axis, self%xaxis, k=1_I4P, npx=area(2) - area(1), maps=self%link_maps, host=host)
       else
          call linked_axis(self%x2axis, self%xaxis, k=1_I4P, npx=area(2) - area(1))
       endif
@@ -11885,13 +11889,13 @@ contains
    enddo
    call self%yaxis%setup(ymin(1), ymax(1), found(1), area(4) - area(3))
    if (self%nonlinear_y .and. .not. self%polar .and. allocated(self%link_maps)) &
-      call nonlinear_axis(self%yaxis, self%link_maps, 7_I4P, area(4) - area(3), ymin(1), ymax(1), found(1))
+      call nonlinear_axis(self%yaxis, self%link_maps, 7_I4P, area(4) - area(3), ymin(1), ymax(1), found(1), host)
    self%y2_active = found(2) .or. (self%y2axis%min_fixed .and. self%y2axis%max_fixed)
    self%y2axis%tight = self%y2axis%noextend
    if (self%link_y2) then
       self%y2_active = self%y2axis%tics%mode /= TICS_NONE
       if (self%y2_active .and. self%link_y2_via .and. allocated(self%link_maps)) then
-         call linked_axis(self%y2axis, self%yaxis, k=3_I4P, npx=area(4) - area(3), maps=self%link_maps)
+         call linked_axis(self%y2axis, self%yaxis, k=3_I4P, npx=area(4) - area(3), maps=self%link_maps, host=host)
       elseif (self%y2_active) then
          call linked_axis(self%y2axis, self%yaxis, k=3_I4P, npx=area(4) - area(3))
       endif
@@ -12037,7 +12041,7 @@ contains
       endsubroutine axis_labels
    endsubroutine setup_axes
 
-   subroutine linked_axis(second, first, maps, k, npx)
+   subroutine linked_axis(second, first, maps, k, npx, host)
    !< The secondary axis `second` linked to `first` (gnuplot `set link`): the same range; with `maps` (`maps(k)`
    !< forward, `k + 1` inverse) its automatic ticks are those of the primary range, labelled by their mapped values (as
    !< gnuplot 6.0), its other ticks (a step, a list) made over the forward range in its own units and placed at their
@@ -12048,6 +12052,7 @@ contains
    type(expression_object), intent(in), optional :: maps(:) !< Maps (`via`), absent for the same axis.
    integer(I4P),      intent(in)    :: k      !< Forward map index.
    real(R8P),         intent(in)    :: npx    !< Axis length [px].
+   class(expression_host), intent(inout), optional :: host !< Interpreter of the maps.
    type(axis_object)                :: probe  !< Secondary axis over the mapped range.
    type(tic_item), allocatable      :: items(:) !< The mapped primary ticks.
    integer(I4P)                     :: n      !< Mapped primary ticks.
@@ -12064,8 +12069,8 @@ contains
    second%hi = first%hi
    second%log = first%log
    if (.not. present(maps)) return
-   a = maps(k)%value_at(first%lo)
-   b = maps(k)%value_at(first%hi)
+   a = maps(k)%value_at(first%lo, host=host)
+   b = maps(k)%value_at(first%hi, host=host)
    if (.not. (ieee_is_finite(a) .and. ieee_is_finite(b)) .or. a == b) return
    probe = second
    probe%tight = .true.
@@ -12083,7 +12088,7 @@ contains
       n = 0_I4P
       do t = 1_I4P, size(probe%ticks, kind=I4P)
          if (.not. probe%ticks(t)%major) cycle
-         v = maps(k)%value_at(probe%ticks(t)%value)
+         v = maps(k)%value_at(probe%ticks(t)%value, host=host)
          if (.not. ieee_is_finite(v)) cycle
          n = n + 1_I4P
          items(n)%value = v
@@ -12104,7 +12109,7 @@ contains
       call probe%setup(min(a, b), max(a, b), .true., npx)
       if (.not. allocated(probe%ticks)) return
       do t = 1_I4P, size(probe%ticks, kind=I4P)
-         v = maps(k + 1_I4P)%value_at(probe%ticks(t)%value)
+         v = maps(k + 1_I4P)%value_at(probe%ticks(t)%value, host=host)
          if (.not. ieee_is_finite(v)) cycle
          call push(second%ticks, tick_object(value=v, major=.true., label=probe%ticks(t)%label, &
                                              sup=probe%ticks(t)%sup))
@@ -12116,7 +12121,7 @@ contains
    allocate(second%ticks(0))
    if (.not. allocated(probe%ticks)) return
    do t = 1_I4P, size(probe%ticks, kind=I4P)
-      v = maps(k + 1_I4P)%value_at(probe%ticks(t)%value)
+      v = maps(k + 1_I4P)%value_at(probe%ticks(t)%value, host=host)
       if (.not. ieee_is_finite(v)) cycle
       if (v < min(first%lo, first%hi) - 1.0e-9_R8P * abs(first%hi - first%lo) .or. &
           v > max(first%lo, first%hi) + 1.0e-9_R8P * abs(first%hi - first%lo)) cycle
@@ -12125,7 +12130,7 @@ contains
    enddo
    endsubroutine linked_axis
 
-   subroutine nonlinear_axis(axis, maps, k, npx, dmin, dmax, found)
+   subroutine nonlinear_axis(axis, maps, k, npx, dmin, dmax, found, host)
    !< `axis` made nonlinear (gnuplot `set nonlinear`): placed linearly in the values of `maps(k)` (f, the hidden axis),
    !< `maps(k + 1)` (g) its inverse. The hidden axis takes the mapped data and ends and its own automatic range; the
    !< axis ends are g of its ends. Automatic ticks sit at the hidden axis' automatic ticks, labelled by g of them (as
@@ -12139,6 +12144,7 @@ contains
    real(R8P),               intent(in)    :: dmin    !< Smallest data value.
    real(R8P),               intent(in)    :: dmax    !< Largest data value.
    logical,                 intent(in)    :: found   !< Any data.
+   class(expression_host),  intent(inout), optional :: host !< Interpreter of the maps.
    integer(I4P), parameter                :: N = 2048_I4P !< Table intervals.
    type(axis_object)                      :: probe   !< The hidden axis, then the labeller of the ticks.
    type(tic_item), allocatable            :: items(:) !< Mapped hidden ticks.
@@ -12162,15 +12168,15 @@ contains
    probe%log = .false.
    probe%time = .false.
    if (allocated(probe%map_x)) deallocate(probe%map_x, probe%map_u, probe%map_f)
-   if (axis%min_fixed) probe%min_user = maps(k)%value_at(axis%min_user)
-   if (axis%max_fixed) probe%max_user = maps(k)%value_at(axis%max_user)
-   if (axis%plot_min_fixed) probe%plot_min = maps(k)%value_at(axis%plot_min)
-   if (axis%plot_max_fixed) probe%plot_max = maps(k)%value_at(axis%plot_max)
+   if (axis%min_fixed) probe%min_user = maps(k)%value_at(axis%min_user, host=host)
+   if (axis%max_fixed) probe%max_user = maps(k)%value_at(axis%max_user, host=host)
+   if (axis%plot_min_fixed) probe%plot_min = maps(k)%value_at(axis%plot_min, host=host)
+   if (axis%plot_max_fixed) probe%plot_max = maps(k)%value_at(axis%plot_max, host=host)
    a = 0.0_R8P
    b = 1.0_R8P
    if (found) then
-      a = maps(k)%value_at(dmin)
-      b = maps(k)%value_at(dmax)
+      a = maps(k)%value_at(dmin, host=host)
+      b = maps(k)%value_at(dmax, host=host)
    endif
    if (.not. (ieee_is_finite(a) .and. ieee_is_finite(b))) return
    call probe%setup(min(a, b), max(a, b), found, npx)
@@ -12196,8 +12202,8 @@ contains
    hlo = probe%lo
    hhi = probe%hi
    if (hlo == hhi) return
-   a = maps(k + 1_I4P)%value_at(hlo)
-   b = maps(k + 1_I4P)%value_at(hhi)
+   a = maps(k + 1_I4P)%value_at(hlo, host=host)
+   b = maps(k + 1_I4P)%value_at(hhi, host=host)
    if (.not. (ieee_is_finite(a) .and. ieee_is_finite(b))) return
    axis%lo = a
    axis%hi = b
@@ -12207,7 +12213,7 @@ contains
       allocate(items(size(probe%ticks)))
       m = 0_I4P
       do i = 1_I4P, size(probe%ticks, kind=I4P)
-         v = maps(k + 1_I4P)%value_at(probe%ticks(i)%value)
+         v = maps(k + 1_I4P)%value_at(probe%ticks(i)%value, host=host)
          if (.not. ieee_is_finite(v)) cycle
          if (.not. probe%ticks(i)%major) then
             call push(ticks, tick_object(value=v, major=.false., label='', sup=''))
@@ -12248,7 +12254,7 @@ contains
       call probe%setup(min(axis%lo, axis%hi), max(axis%lo, axis%hi), .true., npx)
       if (allocated(probe%ticks)) then
          do i = 1_I4P, size(probe%ticks, kind=I4P)
-            if (ieee_is_finite(maps(k)%value_at(probe%ticks(i)%value))) call push(ticks, probe%ticks(i))
+            if (ieee_is_finite(maps(k)%value_at(probe%ticks(i)%value, host=host))) call push(ticks, probe%ticks(i))
          enddo
       endif
    endif
@@ -12258,7 +12264,7 @@ contains
    do i = 0_I4P, N
       h = hlo + real(i, R8P) / real(N, R8P) * (hhi - hlo)
       tu = [tu, real(i, R8P) / real(N, R8P)]
-      tx = [tx, maps(k + 1_I4P)%value_at(h)]
+      tx = [tx, maps(k + 1_I4P)%value_at(h, host=host)]
    enddo
    do i = 1_I4P, N
       if (ieee_is_finite(tx(i)) .eqv. ieee_is_finite(tx(i + 1_I4P))) cycle
@@ -12267,7 +12273,7 @@ contains
       b = tu(i + 1_I4P)
       do j = 1_I4P, 60_I4P
          h = 0.5_R8P * (a + b)
-         v = maps(k + 1_I4P)%value_at(hlo + h * (hhi - hlo))
+         v = maps(k + 1_I4P)%value_at(hlo + h * (hhi - hlo), host=host)
          if (ieee_is_finite(v) .eqv. ieee_is_finite(tx(i))) then
             a = h
          else
@@ -12276,10 +12282,10 @@ contains
       enddo
       h = merge(a, b, ieee_is_finite(tx(i)))
       tu = [tu, h]
-      tx = [tx, maps(k + 1_I4P)%value_at(hlo + h * (hhi - hlo))]
+      tx = [tx, maps(k + 1_I4P)%value_at(hlo + h * (hhi - hlo), host=host)]
    enddo
    do i = 1_I4P, size(ticks, kind=I4P)
-      h = (maps(k)%value_at(ticks(i)%value) - hlo) / (hhi - hlo)
+      h = (maps(k)%value_at(ticks(i)%value, host=host) - hlo) / (hhi - hlo)
       if (.not. ieee_is_finite(h) .or. h < 0.0_R8P .or. h > 1.0_R8P) cycle
       tu = [tu, h]
       tx = [tx, ticks(i)%value]

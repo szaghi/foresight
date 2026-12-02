@@ -70,15 +70,7 @@ public :: saved_variable
 public :: symbols_object
 public :: value_list
 public :: value_object
-public :: block_hook
-public :: block_call_interface
-public :: store_hook
-public :: element_hook
-public :: element_fetch_hook
-public :: fetch_hook
-public :: voxel_hook
-public :: store_interface
-public :: fetch_interface
+public :: expression_host
 public :: push
 public :: overflow_mode
 public :: OVERFLOW_IGNORE
@@ -152,16 +144,16 @@ integer(I4P), parameter :: OP_RAND         = 48_I4P !< gnuplot's rand(x) of the 
 integer(I4P), parameter :: OP_SPECIAL      = 49_I4P !< A special function `MATH_FUNCTIONS(arg)` (foresight_mathlib) of
                                                     !< its `MATH_ARGS(arg)` arguments.
 integer(I4P), parameter :: OP_ASSIGN       = 50_I4P !< `name = value` inside an expression: the top stored in the user
-                                                    !< variable `stores(arg)` (`store_hook`), and kept.
-integer(I4P), parameter :: OP_FETCH        = 51_I4P !< Push the user variable `stores(arg)` as it is now (`fetch_hook`),
+                                                    !< variable `stores(arg)` (the host's `host_store`), and kept.
+integer(I4P), parameter :: OP_FETCH        = 51_I4P !< Push the user variable `stores(arg)` as it is now (`host_fetch`),
                                                     !< `v` its value when compiled if none (`calls` 1 when it had one).
 integer(I4P), parameter :: OP_ASSIGN_ELEMENT = 52_I4P !< `name[i] = value` inside an expression: the top stored in
                                                       !< element i (below it) of the array `stores(arg)`
-                                                      !< (`element_hook`); the index dropped, the value kept.
+                                                      !< (`host_element_store`); the index dropped, the value kept.
 integer(I4P), parameter :: OP_VOXEL         = 54_I4P !< `voxel(x, y, z)`: the three tops replaced by the active voxel
-                                                    !< grid's value there (`voxel_hook`), gnuplot 6.0's.
+                                                    !< grid's value there (`host_voxel`), gnuplot 6.0's.
 integer(I4P), parameter :: OP_FETCH_ELEMENT = 53_I4P !< Replace the top (an index) with that element of the array
-                                                     !< `stores(arg)` as it is now (`element_fetch_hook`).
+                                                     !< `stores(arg)` as it is now (`host_element_fetch`).
 
 ! functions of the data row: `strcol(N)` and `stringcolumn(N)` the text of a column, `columnhead(N)` and
 ! `columnheader(N)` the header text of a column (OP_STRCOL, OP_COLUMNHEAD)
@@ -197,7 +189,7 @@ integer(I4P), parameter :: E_INDEX      = 7_I4P !< An array index out of range.
 integer(I4P), parameter :: E_UNSET      = 8_I4P !< An array element never set.
 integer(I4P), parameter :: E_DEPTH      = 9_I4P !< Too many nested calls of recursive user functions.
 integer(I4P), parameter :: E_BITWISE    = 10_I4P !< A real or a string given to a bitwise operator.
-integer(I4P), parameter :: E_BLOCK      = 11_I4P !< A function block failed: its message in `block_message`.
+integer(I4P), parameter :: E_BLOCK      = 11_I4P !< A function block failed: its message in the host's `block_message`.
 integer(I4P), parameter :: E_UNDEF      = 12_I4P !< The value is gnuplot's undefined one (`print` shows `<undefined>`).
 integer(I4P), parameter :: E_UNINIT     = 13_I4P !< An operation on gnuplot's undefined value.
 integer(I4P), parameter :: E_SEED       = 14_I4P !< rand(x): x not an integer seed.
@@ -387,71 +379,86 @@ type :: expression_object
       procedure, pass(self) :: value_at     !< Value of a function at its variable value.
 endtype expression_object
 
+type, abstract :: expression_host
+   !< What runs the function blocks an expression calls and keeps the variables it assigns and reads as it runs: a
+   !< script interpreter (foresight_script's `script_object`), passed to `evaluate`, `value_at`, ... and to the
+   !< symbols' `constant`, `assign`, ... Absent, a function block is an error, an assignment inside an expression stores
+   !< nothing and a variable keeps the value it had when compiled: no module state, so independent interpreters may
+   !< run at once.
+   character(len=:), allocatable :: block_message !< Message of the last function block failure.
+   contains
+      procedure(host_block_interface),         deferred, pass(host) :: host_block         !< Run a function block.
+      procedure(host_store_interface),         deferred, pass(host) :: host_store         !< Store a user variable.
+      procedure(host_fetch_interface),         deferred, pass(host) :: host_fetch         !< A user variable now.
+      procedure(host_element_store_interface), deferred, pass(host) :: host_element_store !< Store an array element.
+      procedure(host_element_fetch_interface), deferred, pass(host) :: host_element_fetch !< An array element now.
+      procedure(host_voxel_interface),         deferred, pass(host) :: host_voxel         !< The active voxel grid.
+endtype expression_host
+
 abstract interface
-   recursive subroutine block_call_interface(name, args, result, ok, message)
+   recursive subroutine host_block_interface(host, name, args, result, ok, message)
    !< Run the function block `name` on `args` (gnuplot's ARGC, ARGV): its returned value; `ok` false if it failed
    !< (`message`, empty when it returned no value).
-   import :: value_object
-   character(len=*),              intent(in)  :: name    !< Block name.
-   type(value_object),            intent(in)  :: args(:) !< Arguments.
-   type(value_object),            intent(out) :: result  !< Returned value.
-   logical,                       intent(out) :: ok      !< A value returned.
-   character(len=:), allocatable, intent(out) :: message !< Error, empty if none.
-   endsubroutine block_call_interface
+   import :: expression_host, value_object
+   class(expression_host),        intent(inout) :: host    !< Interpreter.
+   character(len=*),              intent(in)    :: name    !< Block name.
+   type(value_object),            intent(in)    :: args(:) !< Arguments.
+   type(value_object),            intent(out)   :: result  !< Returned value.
+   logical,                       intent(out)   :: ok      !< A value returned.
+   character(len=:), allocatable, intent(out)   :: message !< Error, empty if none.
+   endsubroutine host_block_interface
 
-   subroutine store_interface(name, v)
+   subroutine host_store_interface(host, name, v)
    !< Set the user variable `name` to `v` (an assignment inside an expression, gnuplot's `(a = 2, a + 1)`).
-   import :: value_object
-   character(len=*),   intent(in) :: name !< Variable name.
-   type(value_object), intent(in) :: v    !< Value.
-   endsubroutine store_interface
+   import :: expression_host, value_object
+   class(expression_host), intent(inout) :: host !< Interpreter.
+   character(len=*),       intent(in)    :: name !< Variable name.
+   type(value_object),     intent(in)    :: v    !< Value.
+   endsubroutine host_store_interface
 
-   subroutine element_store_interface(name, i, v, ok)
+   subroutine host_fetch_interface(host, name, v, found)
+   !< Value of the user variable `name` now, `found` false if none.
+   import :: expression_host, value_object
+   class(expression_host), intent(inout) :: host  !< Interpreter.
+   character(len=*),       intent(in)    :: name  !< Variable name.
+   type(value_object),     intent(out)   :: v     !< Value.
+   logical,                intent(out)   :: found !< A variable of that name.
+   endsubroutine host_fetch_interface
+
+   subroutine host_element_store_interface(host, name, i, v, ok)
    !< Set element `i` of the user array `name` to `v` (`(A[i] = $2)` inside an expression), `ok` false if `i` is out
    !< of range.
-   import :: I8P, value_object
-   character(len=*),   intent(in)  :: name !< Array name.
-   integer(I8P),       intent(in)  :: i    !< Element.
-   type(value_object), intent(in)  :: v    !< Value.
-   logical,            intent(out) :: ok   !< Stored.
-   endsubroutine element_store_interface
+   import :: expression_host, I8P, value_object
+   class(expression_host), intent(inout) :: host !< Interpreter.
+   character(len=*),       intent(in)    :: name !< Array name.
+   integer(I8P),           intent(in)    :: i    !< Element.
+   type(value_object),     intent(in)    :: v    !< Value.
+   logical,                intent(out)   :: ok   !< Stored.
+   endsubroutine host_element_store_interface
 
-   subroutine element_fetch_interface(name, i, v, found, set)
+   subroutine host_element_fetch_interface(host, name, i, v, found, set)
    !< Element `i` of the user array `name` now, `found` false if no such array or `i` is out of range, `set` false if
    !< it has no value.
-   import :: I8P, value_object
-   character(len=*),   intent(in)  :: name  !< Array name.
-   integer(I8P),       intent(in)  :: i     !< Element.
-   type(value_object), intent(out) :: v     !< Value.
-   logical,            intent(out) :: found !< In range.
-   logical,            intent(out) :: set   !< With a value.
-   endsubroutine element_fetch_interface
+   import :: expression_host, I8P, value_object
+   class(expression_host), intent(inout) :: host  !< Interpreter.
+   character(len=*),       intent(in)    :: name  !< Array name.
+   integer(I8P),           intent(in)    :: i     !< Element.
+   type(value_object),     intent(out)   :: v     !< Value.
+   logical,                intent(out)   :: found !< In range.
+   logical,                intent(out)   :: set   !< With a value.
+   endsubroutine host_element_fetch_interface
 
-   subroutine voxel_interface(p, v, found)
+   subroutine host_voxel_interface(host, p, v, found)
    !< The active voxel grid's value at `p` (NaN out of its ranges), `found` false if no grid is active.
-   import :: R8P
-   real(R8P), intent(in)  :: p(3)  !< Point.
-   real(R8P), intent(out) :: v     !< Value.
-   logical,   intent(out) :: found !< A grid is active.
-   endsubroutine voxel_interface
-
-   subroutine fetch_interface(name, v, found)
-   !< Value of the user variable `name` now, `found` false if none.
-   import :: value_object
-   character(len=*),   intent(in)  :: name  !< Variable name.
-   type(value_object), intent(out) :: v     !< Value.
-   logical,            intent(out) :: found !< A variable of that name.
-   endsubroutine fetch_interface
+   import :: expression_host, R8P
+   class(expression_host), intent(inout) :: host  !< Interpreter.
+   real(R8P),              intent(in)    :: p(3)  !< Point.
+   real(R8P),              intent(out)   :: v     !< Value.
+   logical,                intent(out)   :: found !< A grid is active.
+   endsubroutine host_voxel_interface
 endinterface
 
-procedure(block_call_interface), pointer :: block_hook => null() !< The interpreter's runner of function blocks.
-procedure(store_interface),      pointer :: store_hook => null() !< The interpreter's store of a user variable.
-procedure(fetch_interface),      pointer :: fetch_hook => null() !< The interpreter's value of a user variable.
-procedure(voxel_interface),      pointer :: voxel_hook => null() !< The interpreter's active voxel grid.
-procedure(element_store_interface), pointer :: element_hook => null() !< The interpreter's store of an array element.
-procedure(element_fetch_interface), pointer :: element_fetch_hook => null() !< The interpreter's array element now.
 integer(I8P), save :: rand_seeds(2) = 1234567890_I8P !< gnuplot's rand seeds (L'Ecuyer's combined generator).
-character(len=:), allocatable :: block_message                   !< Message of the last function block failure.
 
 contains
    subroutine compile(self, text, iostat, iomsg, variable, degrees, symbols, sampled)
@@ -2307,7 +2314,7 @@ contains
       endfunction int_text
    endsubroutine compile_expression
 
-   recursive subroutine assign(self, name, text, iostat, iomsg, degrees)
+   recursive subroutine assign(self, name, text, iostat, iomsg, degrees, host)
    !< gnuplot `name = text`: the value of the expression now, integer, real or string, kept as a constant (a
    !< redefinition replaces it). Columns, undefined values (`1/0`), type errors and bad names are errors.
    class(symbols_object),         intent(inout), target :: self    !< Symbols.
@@ -2316,6 +2323,7 @@ contains
    integer(I4P),                  intent(out)          :: iostat  !< 0 on success.
    character(len=:), allocatable, intent(out)          :: iomsg   !< Error message.
    logical,                       intent(in), optional :: degrees !< Angles in degrees.
+   class(expression_host),        intent(inout), optional :: host    !< Interpreter (see `expression_host`).
    type(expression_object)                             :: e       !< Compiled expression.
    type(value_object)                                  :: v       !< Value.
    logical                                             :: defined !< Defined.
@@ -2331,13 +2339,13 @@ contains
       iomsg = 'columns are only valid in using, not in "'//name//' = '//text//'"'
       return
    endif
-   call run(e, [real(R8P) ::], 0_I4P, v, defined, error)
+   call run(e, [real(R8P) ::], 0_I4P, v, defined, error, host=host)
    ! gnuplot's undefined value assigns nothing
    if (.not. defined .and. error == E_UNDEF) return
    if (.not. defined) then
       iostat = 1_I4P
       if (error /= E_NONE) then
-         iomsg = error_text(error)//': '//name//' = '//text
+         iomsg = error_text(error, host)//': '//name//' = '//text
       else
          iomsg = 'undefined value: '//name//' = '//text
       endif
@@ -2409,7 +2417,7 @@ contains
    endif
    endsubroutine define
 
-   recursive subroutine constant(self, text, v, iostat, iomsg, degrees)
+   recursive subroutine constant(self, text, v, iostat, iomsg, degrees, host)
    !< Value of the constant expression `text` (numbers, user variables and functions, `pi`), as a range end
    !< `[0:2*pi]`; columns and undefined values are errors.
    class(symbols_object),         intent(in), target   :: self    !< Symbols.
@@ -2418,6 +2426,7 @@ contains
    integer(I4P),                  intent(out)          :: iostat  !< 0 on success.
    character(len=:), allocatable, intent(out)          :: iomsg   !< Error message.
    logical,                       intent(in), optional :: degrees !< Angles in degrees.
+   class(expression_host),        intent(inout), optional :: host    !< Interpreter (see `expression_host`).
    type(expression_object)                             :: e       !< Compiled expression.
    type(value_object)                                  :: value   !< Typed value.
    logical                                             :: defined !< Defined.
@@ -2431,12 +2440,12 @@ contains
       iomsg = 'columns are only valid in using, not in "'//text//'"'
       return
    endif
-   call run(e, [real(R8P) ::], 0_I4P, value, defined, error)
+   call run(e, [real(R8P) ::], 0_I4P, value, defined, error, host=host)
    if (defined .and. value%is_string) call numeric(value, defined, error)
    if (.not. defined) then
       iostat = 1_I4P
       if (error /= E_NONE) then
-         iomsg = error_text(error)//': '//text
+         iomsg = error_text(error, host)//': '//text
       else
          iomsg = 'undefined value: '//text
       endif
@@ -2445,7 +2454,7 @@ contains
    v = real_of(value)
    endsubroutine constant
 
-   recursive subroutine text_of(self, text, value, is_string, iostat, iomsg, degrees)
+   recursive subroutine text_of(self, text, value, is_string, iostat, iomsg, degrees, host)
    !< Value of the constant expression `text` as text: a string as it is (`is_string`), a number as gnuplot's `print`
    !< shows it (`3`, `2.5`, `100.0`, `1e+20`). Columns, undefined values and type errors are errors.
    class(symbols_object),         intent(in), target   :: self      !< Symbols.
@@ -2455,6 +2464,7 @@ contains
    integer(I4P),                  intent(out)          :: iostat    !< 0 on success.
    character(len=:), allocatable, intent(out)          :: iomsg     !< Error message.
    logical,                       intent(in), optional :: degrees   !< Angles in degrees.
+   class(expression_host),        intent(inout), optional :: host    !< Interpreter (see `expression_host`).
    type(expression_object)                             :: e         !< Compiled expression.
    type(value_object)                                  :: v         !< Typed value.
    logical                                             :: defined   !< Defined.
@@ -2469,7 +2479,7 @@ contains
       iomsg = 'columns are only valid in using, not in "'//text//'"'
       return
    endif
-   call run(e, [real(R8P) ::], 0_I4P, v, defined, error)
+   call run(e, [real(R8P) ::], 0_I4P, v, defined, error, host=host)
    if (.not. defined .and. error == E_UNDEF) then
       ! gnuplot's print of the undefined value
       value = '<undefined>'
@@ -2478,7 +2488,7 @@ contains
    if (.not. defined) then
       iostat = 1_I4P
       if (error /= E_NONE) then
-         iomsg = error_text(error)//': '//text
+         iomsg = error_text(error, host)//': '//text
       else
          iomsg = 'undefined value: '//text
       endif
@@ -2625,7 +2635,7 @@ contains
    endsubroutine string_of
 
    pure subroutine put(self, name, v)
-   !< Set the variable `name` to the typed value `v`, creating it: an assignment run by an expression (`store_hook`).
+   !< Set the variable `name` to the typed value `v`, creating it: an assignment run by an expression (`host_store`).
    class(symbols_object), intent(inout) :: self !< Symbols.
    character(len=*),      intent(in)    :: name !< Variable name.
    type(value_object),    intent(in)    :: v    !< Value.
@@ -2723,7 +2733,7 @@ contains
    if (present(is_int)) is_int = self%variables(k)%v%is_int
    endsubroutine value_of
 
-   recursive subroutine declare_array(self, name, size_text, items, iostat, iomsg, degrees)
+   recursive subroutine declare_array(self, name, size_text, items, iostat, iomsg, degrees, host)
    !< gnuplot `array name[size_text]`, its elements without a value, or with the values of the constant expressions
    !< `items` (`array A[3] = [1, 2, 3]`, `array A = [...]`, `size_text` empty: the items' number). A redeclaration
    !< replaces the array; a variable of the name is removed.
@@ -2734,6 +2744,7 @@ contains
    integer(I4P),                  intent(out)          :: iostat   !< 0 on success.
    character(len=:), allocatable, intent(out)          :: iomsg    !< Error message.
    logical,                       intent(in), optional :: degrees  !< Angles in degrees.
+   class(expression_host),        intent(inout), optional :: host    !< Interpreter (see `expression_host`).
    type(user_array)                                    :: a        !< New array.
    type(value_object)                                  :: v        !< Value.
    real(R8P)                                           :: r        !< Size.
@@ -2743,7 +2754,7 @@ contains
    call check_name(name, iostat, iomsg)
    if (iostat /= 0_I4P) return
    if (len_trim(size_text) > 0) then
-      call self%constant(size_text, r, iostat, iomsg, degrees=degrees)
+      call self%constant(size_text, r, iostat, iomsg, degrees=degrees, host=host)
       if (iostat /= 0_I4P) return
       if (r < 0.0_R8P .or. r > real(huge(1_I4P), R8P)) then
          iostat = 1_I4P
@@ -2769,7 +2780,7 @@ contains
    a%list%set = .false.
    if (present(items)) then
       do k = 1_I4P, size(items, kind=I4P)
-         call self%evaluate_constant(items(k), v, iostat, iomsg, degrees)
+         call self%evaluate_constant(items(k), v, iostat, iomsg, degrees, host=host)
          if (iostat /= 0_I4P) then
             iomsg = 'array '//name//': '//iomsg
             return
@@ -2784,7 +2795,7 @@ contains
    call push(self%arrays, a)
    endsubroutine declare_array
 
-   recursive subroutine assign_element(self, name, index_text, text, iostat, iomsg, degrees)
+   recursive subroutine assign_element(self, name, index_text, text, iostat, iomsg, degrees, host)
    !< gnuplot `name[index_text] = text`: the element of the array set to the value of the expression now.
    class(symbols_object),         intent(inout), target :: self       !< Symbols.
    character(len=*),              intent(in)           :: name       !< Array name.
@@ -2793,6 +2804,7 @@ contains
    integer(I4P),                  intent(out)          :: iostat     !< 0 on success.
    character(len=:), allocatable, intent(out)          :: iomsg      !< Error message.
    logical,                       intent(in), optional :: degrees    !< Angles in degrees.
+   class(expression_host),        intent(inout), optional :: host    !< Interpreter (see `expression_host`).
    type(value_object)                                  :: v          !< Value.
    type(value_object)                                  :: at         !< Index value.
    integer(I8P)                                        :: i          !< Index.
@@ -2805,7 +2817,7 @@ contains
       iomsg = name//' is not an array (array '//name//'[N] declares one)'
       return
    endif
-   call self%evaluate_constant(index_text, at, iostat, iomsg, degrees)
+   call self%evaluate_constant(index_text, at, iostat, iomsg, degrees, host=host)
    if (iostat /= 0_I4P) return
    call index_of(at, i, found)
    if (.not. found) then
@@ -2818,7 +2830,7 @@ contains
       iomsg = 'array index out of range: '//name//'['//index_text//']'
       return
    endif
-   call self%evaluate_constant(text, v, iostat, iomsg, degrees)
+   call self%evaluate_constant(text, v, iostat, iomsg, degrees, host=host)
    if (iostat /= 0_I4P) return
    self%arrays(k)%list%items(i) = v
    self%arrays(k)%list%set(i) = .true.
@@ -2880,7 +2892,7 @@ contains
    if (set) v = self%arrays(k)%list%items(i)
    endsubroutine get_element
 
-   recursive subroutine evaluate_constant(self, text, v, iostat, iomsg, degrees, undefined)
+   recursive subroutine evaluate_constant(self, text, v, iostat, iomsg, degrees, undefined, host)
    !< Typed value of the constant expression `text`: columns, undefined values and type errors are errors; with
    !< `undefined` gnuplot's undefined value is not (`v%is_undef`, a function block's `return A[9]`).
    class(symbols_object),         intent(in), target   :: self    !< Symbols.
@@ -2890,6 +2902,7 @@ contains
    character(len=:), allocatable, intent(out)          :: iomsg   !< Error message.
    logical,                       intent(in), optional :: degrees !< Angles in degrees.
    logical,                       intent(in), optional :: undefined !< gnuplot's undefined value accepted.
+   class(expression_host),        intent(inout), optional :: host    !< Interpreter (see `expression_host`).
    type(expression_object)                             :: e       !< Compiled expression.
    logical                                             :: defined !< Defined.
    integer(I4P)                                        :: error   !< Type error.
@@ -2901,7 +2914,7 @@ contains
       iomsg = 'columns are only valid in using, not in "'//text//'"'
       return
    endif
-   call run(e, [real(R8P) ::], 0_I4P, v, defined, error)
+   call run(e, [real(R8P) ::], 0_I4P, v, defined, error, host=host)
    if (.not. defined .and. error == E_UNDEF .and. present(undefined)) then
       if (undefined) then
          v%is_undef = .true.
@@ -2911,7 +2924,7 @@ contains
    if (.not. defined) then
       iostat = 1_I4P
       if (error /= E_NONE) then
-         iomsg = error_text(error)//': '//text
+         iomsg = error_text(error, host)//': '//text
       else
          iomsg = 'undefined value: '//text
       endif
@@ -3023,7 +3036,7 @@ contains
    if (k > 0_I4P) text = list_text(self%arrays(k)%list)
    endfunction array_text
 
-   recursive subroutine array_value(self, text, list, found, iostat, iomsg, degrees)
+   recursive subroutine array_value(self, text, list, found, iostat, iomsg, degrees, host)
    !< The elements of `text` if it is an array, `A`, or a slice, `A[i:j]` (gnuplot 6.0: ends known now, an empty or `*`
    !< end the first or the last element, clamped, `[]` when empty); `found` false for anything else (`A[i]`, `A + 1`).
    class(symbols_object),         intent(in), target   :: self    !< Symbols.
@@ -3033,6 +3046,7 @@ contains
    integer(I4P),                  intent(out)          :: iostat  !< 0 on success.
    character(len=:), allocatable, intent(out)          :: iomsg   !< Error message.
    logical,                       intent(in), optional :: degrees !< Angles in degrees.
+   class(expression_host),        intent(inout), optional :: host    !< Interpreter (see `expression_host`).
    character(len=*), parameter   :: NAME_CHARS = &
                                     UNAME_CHARS !< Name characters.
    character(len=:), allocatable :: t      !< Text, trimmed.
@@ -3065,11 +3079,12 @@ contains
             comma = top_comma(t(e + 1_I4P:len(t) - 1))
             args(2) = string_value(' ')
             if (comma == 0_I4P) then
-               call self%evaluate_constant(t(e + 1_I4P:len(t) - 1), args(1), iostat, iomsg, degrees=degrees)
+               call self%evaluate_constant(t(e + 1_I4P:len(t) - 1), args(1), iostat, iomsg, degrees=degrees, host=host)
             else
-               call self%evaluate_constant(t(e + 1_I4P:e + comma - 1_I4P), args(1), iostat, iomsg, degrees=degrees)
+               call self%evaluate_constant(t(e + 1_I4P:e + comma - 1_I4P), args(1), iostat, iomsg, degrees=degrees, &
+                                            host=host)
                if (iostat == 0_I4P) call self%evaluate_constant(t(e + comma + 1_I4P:len(t) - 1), args(2), iostat, &
-                                                                iomsg, degrees=degrees)
+                                                                iomsg, degrees=degrees, host=host)
             endif
             if (iostat /= 0_I4P) return
             if (.not. (args(1)%is_string .and. args(2)%is_string)) then
@@ -3126,7 +3141,7 @@ contains
          part = trim(adjustl(inner(colon + 1_I4P:)))
       endif
       if (len(part) == 0 .or. part == '*') cycle
-      call self%constant(part, r, iostat, iomsg, degrees=degrees)
+      call self%constant(part, r, iostat, iomsg, degrees=degrees, host=host)
       if (iostat /= 0_I4P) return
       if (abs(r) > real(huge(1_I4P), R8P)) r = sign(real(huge(1_I4P), R8P), r)
       ends(j) = int(r, I8P)
@@ -3233,13 +3248,14 @@ contains
    k = 0_I4P
    endfunction function_index
 
-   recursive function evaluate(self, row, point, cells, heads, place, real_part) result(v)
+   recursive function evaluate(self, row, point, cells, heads, place, real_part, host) result(v)
    !< Value on a data row: `row` holds its cells (NaN if missing), `point` is its point number (column 0).
    !<
    !< `cells` are the texts of the row cells (`strcol`), `heads` those of the first row of its dataset (`columnhead`),
    !< `place` its block within the dataset and its dataset (the pseudo-columns -1 and -2), all from 0; without them
    !< those functions and pseudo-columns are undefined. A complex value is undefined, or its real part with `real_part`
-   !< (gnuplot's fit).
+   !< (gnuplot's fit). `host` runs the function blocks and keeps the variables the expression assigns (see
+   !< `expression_host`).
    !<
    !< NaN if undefined. Every floating point operation is checked beforehand, so no IEEE exception is raised.
    class(expression_object), intent(in)           :: self     !< Expression.
@@ -3249,6 +3265,7 @@ contains
    type(name_object),        intent(in), optional :: heads(:) !< Header cell texts of the row's dataset.
    integer(I4P),             intent(in), optional :: place(2) !< Block within the dataset and dataset, from 0.
    logical,                  intent(in), optional :: real_part !< A complex value's real part, not undefined.
+   class(expression_host),   intent(inout), optional :: host  !< Interpreter.
    real(R8P)                                      :: v        !< Value.
    type(value_object)                             :: top      !< Typed value.
    logical                                        :: defined  !< Defined.
@@ -3264,7 +3281,7 @@ contains
          endif
       endif
    endif
-   call run(self, row, point, top, defined, cells=cells, heads=heads, place=place)
+   call run(self, row, point, top, defined, cells=cells, heads=heads, place=place, host=host)
    if (defined .and. top%is_string) call numeric(top, defined, err)
    if (defined) then
       ! a complex value: undefined beyond gnuplot's `set zero`, unless its real part is asked
@@ -3312,7 +3329,7 @@ contains
    endif
    endsubroutine set_time
 
-   recursive function evaluate_text(self, row, point, cells, heads, place) result(text)
+   recursive function evaluate_text(self, row, point, cells, heads, place, host) result(text)
    !< Text on a data row (arguments as `evaluate`), as gnuplot's label and tick label fields: a string value as it is;
    !< a number, the text of the first column the expression reads (gnuplot's `using 1:2:($2*2) with labels` writes
    !< the text of column 2), or the number as `%g` if it reads none; empty if undefined.
@@ -3322,6 +3339,7 @@ contains
    type(name_object),        intent(in), optional :: cells(:) !< Row cell texts.
    type(name_object),        intent(in), optional :: heads(:) !< Header cell texts of the row's dataset.
    integer(I4P),             intent(in), optional :: place(2) !< Block within the dataset and dataset, from 0.
+   class(expression_host),   intent(inout), optional :: host  !< Interpreter.
    character(len=:), allocatable                  :: text     !< Text.
    type(value_object)                             :: top      !< Typed value.
    logical                                        :: defined  !< Defined.
@@ -3334,7 +3352,7 @@ contains
       if (c <= size(cells, kind=I4P)) text = cells(c)%text
       return
    endif
-   call run(self, row, point, top, defined, cells=cells, heads=heads, place=place)
+   call run(self, row, point, top, defined, cells=cells, heads=heads, place=place, host=host)
    if (.not. defined) return
    if (top%is_string) then
       text = top%s
@@ -3350,7 +3368,7 @@ contains
    endif
    endfunction evaluate_text
 
-   recursive subroutine table_cell(self, row, point, text, is_string, cells, heads, place)
+   recursive subroutine table_cell(self, row, point, text, is_string, cells, heads, place, host)
    !< A field of gnuplot's `plot ... with table` on a data row (arguments as `evaluate`): a string as it is, a number
    !< as `%g`, `nan` if undefined.
    class(expression_object),      intent(in)           :: self      !< Expression.
@@ -3361,12 +3379,13 @@ contains
    type(name_object),             intent(in), optional :: cells(:)  !< Row cell texts.
    type(name_object),             intent(in), optional :: heads(:)  !< Header cell texts of the row's dataset.
    integer(I4P),                  intent(in), optional :: place(2)  !< Block within the dataset and dataset, from 0.
+   class(expression_host),        intent(inout), optional :: host   !< Interpreter.
    type(value_object)                                  :: top       !< Typed value.
    logical                                             :: defined   !< Defined.
 
    is_string = .false.
    text = 'nan'
-   call run(self, row, point, top, defined, cells=cells, heads=heads, place=place)
+   call run(self, row, point, top, defined, cells=cells, heads=heads, place=place, host=host)
    if (.not. defined) return
    if (top%is_string) then
       text = top%s
@@ -3387,7 +3406,7 @@ contains
    if (allocated(self%code)) uses = uses .or. any(self%code%op == OP_STRCOL) .or. any(self%code%op == OP_TIMECOLUMN)
    endfunction uses_text
 
-   recursive subroutine run(self, row, point, top, defined, error, cells, heads, place)
+   recursive subroutine run(self, row, point, top, defined, error, cells, heads, place, host)
    !< Run the stack code on a data row: `top` is the typed value, `defined` false if undefined; `error` the type error
    !< that made it undefined (E_NONE if none: a missing cell, a domain error); `cells`, `heads`, `place` as `evaluate`.
    class(expression_object), intent(in)            :: self                 !< Expression.
@@ -3399,6 +3418,7 @@ contains
    type(name_object),        intent(in),  optional :: cells(:)             !< Row cell texts.
    type(name_object),        intent(in),  optional :: heads(:)             !< Header cell texts of the dataset.
    integer(I4P),             intent(in),  optional :: place(2)             !< Block within the dataset and dataset.
+   class(expression_host),   intent(inout), optional :: host               !< Interpreter (see `expression_host`).
    type(value_object)             :: stack(max(1_I4P, self%depth)) !< Operand stack.
    type(value_object)             :: result                         !< Operation result.
    integer(I8P)                   :: c                              !< Column number.
@@ -3603,15 +3623,14 @@ contains
             stack(sp) = result
          case (OP_BLOCK)
             n = int(instruction%v%i, I4P)
-            if (.not. associated(block_hook)) then
+            if (.not. present(host)) then
                ok = .false.
                err = E_BLOCK
-               block_message = 'function blocks run in a script'
             else
-               call block_hook(self%blocks(instruction%arg)%text, stack(sp - n + 1_I4P:sp), result, ok, message)
+               call host%host_block(self%blocks(instruction%arg)%text, stack(sp - n + 1_I4P:sp), result, ok, message)
                if (.not. ok .and. len(message) > 0) then
                   err = E_BLOCK
-                  block_message = message
+                  host%block_message = message
                elseif (.not. ok) then
                   ! no return: gnuplot's undefined value
                   ok = .true.
@@ -3624,7 +3643,7 @@ contains
             stack(sp - instruction%arg) = stack(sp)
             sp = sp - instruction%arg
          case (OP_ASSIGN)
-            if (associated(store_hook)) call store_hook(self%stores(instruction%arg)%text, stack(sp))
+            if (present(host)) call host%host_store(self%stores(instruction%arg)%text, stack(sp))
          case (OP_VOXEL)
             block
                real(R8P) :: q(3)  !< The point.
@@ -3637,7 +3656,7 @@ contains
                if (ok) then
                   q = [real_of(stack(sp - 2_I4P)), real_of(stack(sp - 1_I4P)), real_of(stack(sp))]
                   found = .false.
-                  if (associated(voxel_hook)) call voxel_hook(q, v, found)
+                  if (present(host)) call host%host_voxel(q, v, found)
                   if (.not. found) then
                      ok = .false.
                      err = E_NOVOXEL
@@ -3655,8 +3674,8 @@ contains
                   logical :: set !< With a value.
 
                   set = .false.
-                  if (associated(element_fetch_hook)) &
-                     call element_fetch_hook(self%stores(instruction%arg)%text, c, stack(sp), ok, set)
+                  if (present(host)) call host%host_element_fetch(self%stores(instruction%arg)%text, c, stack(sp), ok, &
+                                                                  set)
                   if (.not. ok) then
                      err = E_INDEX
                   elseif (.not. set) then
@@ -3669,7 +3688,7 @@ contains
             if (.not. ok) then
                err = E_NONNUMERIC
             else
-               if (associated(element_hook)) call element_hook(self%stores(instruction%arg)%text, c, stack(sp), ok)
+               if (present(host)) call host%host_element_store(self%stores(instruction%arg)%text, c, stack(sp), ok)
                if (.not. ok) err = E_INDEX
             endif
             if (ok) then
@@ -3682,7 +3701,7 @@ contains
                logical :: found !< The variable has a value.
 
                found = .false.
-               if (associated(fetch_hook)) call fetch_hook(self%stores(instruction%arg)%text, stack(sp), found)
+               if (present(host)) call host%host_fetch(self%stores(instruction%arg)%text, stack(sp), found)
                if (.not. found) then
                   stack(sp) = instruction%v
                   if (instruction%calls == 0_I4P) then
@@ -3937,15 +3956,16 @@ contains
    self%code(1) = instruction
    endsubroutine single_instruction
 
-   recursive function value_at(self, x, real_part) result(v)
+   recursive function value_at(self, x, real_part, host) result(v)
    !< Value of an expression compiled with a dummy variable at the variable value `x`; NaN if undefined (a complex
    !< value too, unless `real_part`: its real part).
    class(expression_object), intent(in)           :: self      !< Expression.
    real(R8P),                intent(in)           :: x         !< Variable value.
    logical,                  intent(in), optional :: real_part !< A complex value's real part.
+   class(expression_host),   intent(inout), optional :: host   !< Interpreter (see `expression_host`).
    real(R8P)                                      :: v         !< Value.
 
-   v = self%evaluate([x], 0_I4P, real_part=present_true(real_part))
+   v = self%evaluate([x], 0_I4P, real_part=present_true(real_part), host=host)
    endfunction value_at
 
    pure function present_true(flag) result(yes)
@@ -5032,10 +5052,11 @@ contains
    endselect
    endsubroutine bitwise
 
-   pure function error_text(error) result(text)
-   !< Message of a type error.
-   integer(I4P), intent(in)      :: error !< Error code.
-   character(len=:), allocatable :: text  !< Message.
+   pure function error_text(error, host) result(text)
+   !< Message of a type error; a function block's from the `host` that ran it.
+   integer(I4P),           intent(in)           :: error !< Error code.
+   class(expression_host), intent(in), optional :: host  !< Interpreter.
+   character(len=:), allocatable                :: text  !< Message.
 
    select case (error)
    case (E_NONNUMERIC)
@@ -5059,8 +5080,11 @@ contains
    case (E_BITWISE)
       text = 'non-integer passed to boolean operator'
    case (E_BLOCK)
-      text = 'function block'
-      if (allocated(block_message)) text = block_message
+      text = 'function blocks run in a script'
+      if (present(host)) then
+         text = 'function block'
+         if (allocated(host%block_message)) text = host%block_message
+      endif
    case (E_UNDEF)
       text = 'undefined value'
    case (E_UNINIT)

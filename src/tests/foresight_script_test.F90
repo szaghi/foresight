@@ -45,7 +45,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(327)                           !< Per-check outcome.
+logical                       :: test_passed(330)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8346,6 +8346,7 @@ call check_key3d_rows
 call check_paxis_labels
 call check_key_auto_rows
 call check_compression
+call check_expression_host
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9883,6 +9884,67 @@ contains
    open(newunit=unit, file=pdf)
    close(unit, status='delete')
    endsubroutine check_compression
+
+   subroutine check_expression_host
+   !< Checks 328-330 (#12 3.1): link maps run in the interpreter drawing the figure, its host while it saves. Function
+   !< blocks in `set link x2 via ... inverse ...` (328) and in `set nonlinear x via ... inverse ...` (329), called from
+   !< inside the save, draw what the same maps written inline draw; a copy of the figure saved by the library, without
+   !< an interpreter, draws its inline link maps as the script did (330).
+   character(len=1), parameter   :: nl = new_line('a')                       !< New line.
+   character(len=*), parameter   :: svg = 'foresight_script_test_host.svg'  !< Output.
+   character(len=*), parameter   :: blocks = 'function $dbl << EOF'//nl//'  return ARGV[1] * 2'//nl//'EOF'//nl// &
+                                             'function $half << EOF'//nl//'  return ARGV[1] / 2.0'//nl//'EOF'//nl// &
+                                             'function $root << EOF'//nl//'  return sqrt(ARGV[1])'//nl//'EOF'//nl// &
+                                             'function $sq << EOF'//nl//'  return ARGV[1]**2'//nl//'EOF'//nl
+                                                                            !< The maps as function blocks.
+   character(len=*), parameter   :: link = 'set term svg; set output "'//svg//'"; set x2tics; set xrange [1:5]; '
+                                                                            !< Link plot settings.
+   character(len=*), parameter   :: nonlinear = 'set term svg; set output "'//svg//'"; set xrange [1:100]; '
+                                                                            !< Nonlinear plot settings.
+   character(len=:), allocatable :: inline                                  !< Inline maps' drawing.
+   character(len=:), allocatable :: through                                 !< Function blocks' drawing.
+   type(figure_object)           :: copy                                    !< The figure without its interpreter.
+   integer(I4P)                  :: unit                                    !< File unit.
+
+   call interpreter%init(svg)
+   call interpreter%run_text(link//'set link x2 via x*2 inverse x/2.0; plot x', iostat, iomsg)
+   test_passed(328) = iostat == 0_I4P
+   inline = read_text(svg)
+   copy = interpreter%figure
+   call interpreter%init(svg)
+   call interpreter%run_text(blocks//link//'set link x2 via $dbl(x) inverse $half(x); plot x', iostat, iomsg)
+   test_passed(328) = test_passed(328) .and. iostat == 0_I4P
+   through = read_text(svg)
+   ! the maps ran: x2 ticks 2, 3, ..., 10 placed at x = 1, 1.5, ..., 5 (their labels are not read: nvfortran 26.9
+   ! writes the automatic labels of a linked axis empty, before #12 too)
+   associate(x2 => interpreter%figure%panels(1)%x2axis)
+      test_passed(328) = test_passed(328) .and. len(inline) > 0 .and. inline == through .and. allocated(x2%ticks)
+      if (test_passed(328)) test_passed(328) = count(x2%ticks%major) == 9 .and. &
+                                               any(abs(x2%ticks%value - 5.0_R8P) < 1.0e-9_R8P) .and. &
+                                               any(abs(x2%ticks%value - 1.5_R8P) < 1.0e-9_R8P)
+   endassociate
+   if (.not. test_passed(328)) write(error_unit, '(A)') 'check 328: link x2 via function blocks'
+   call interpreter%init(svg)
+   call interpreter%run_text(nonlinear//'set nonlinear x via sqrt(x) inverse x**2; plot x', iostat, iomsg)
+   test_passed(329) = iostat == 0_I4P
+   inline = read_text(svg)
+   call interpreter%init(svg)
+   call interpreter%run_text(blocks//nonlinear//'set nonlinear x via $root(x) inverse $sq(x); plot x', iostat, iomsg)
+   test_passed(329) = test_passed(329) .and. iostat == 0_I4P
+   through = read_text(svg)
+   test_passed(329) = test_passed(329) .and. len(inline) > 0 .and. inline == through .and. index(inline, '>16</text>') > 0
+   if (.not. test_passed(329)) write(error_unit, '(A)') 'check 329: nonlinear x via function blocks'
+   ! the inline link's figure, saved by the library: no interpreter, its maps still drawn
+   call interpreter%init(svg)
+   call interpreter%run_text(link//'set link x2 via x*2 inverse x/2.0; plot x', iostat, iomsg)
+   inline = read_text(svg)
+   call copy%save(svg)
+   through = read_text(svg)
+   test_passed(330) = iostat == 0_I4P .and. len(inline) > 0 .and. inline == through
+   if (.not. test_passed(330)) write(error_unit, '(A)') 'check 330: a library figure with link maps'
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_expression_host
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.

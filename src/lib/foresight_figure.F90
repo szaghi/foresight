@@ -36,6 +36,7 @@ use foresight_font, only : font_object, font_of
 use foresight_contour, only : CONTOUR_BSPLINE, CONTOUR_CUBIC, CONTOUR_LINEAR, LEVELS_AUTO, LEVELS_DISCRETE, &
                               LEVELS_INCREMENTAL
 use foresight_enhanced, only : markup_plain
+use foresight_expression, only : expression_host
 use foresight_math, only : has_math
 use foresight_deflate, only : DEFLATE_BEST, DEFLATE_FAST
 use foresight_dgrid3d, only : grid_series, DGRID_BOX, DGRID_CAUCHY, DGRID_EXP, DGRID_GAUSS, DGRID_HANN, DGRID_QNORM, &
@@ -128,6 +129,9 @@ type :: figure_object
    logical                        :: spacing_chars(2) = .false.   !< That space is in characters.
    logical                        :: gnuplot_labels = .false. !< gnuplot's default tick labels, `% h` per label
                                                                !< (the scripts'), on every axis of every panel.
+   class(expression_host), pointer :: host => null() !< The interpreter of the link maps while a script saves or
+                                                     !< measures the figure (it points it at itself around them and
+                                                     !< back to null): a map may call its function blocks.
    contains
       procedure, pass(self) :: clear           !< Remove the series of the current panel, keeping the settings.
       procedure, pass(self) :: image           !< gnuplot `plot ... with image`, a grid of values.
@@ -3537,14 +3541,15 @@ contains
                   screen = panel%margin_screen
                   panel%margin_user = layout_area(rc)
                   panel%margin_screen = .true.
-                  call panel%render(backend, real(rc(2), R8P) * cell(1), layout_top + real(rc(1), R8P) * cell(2), cell(1), &
-                                    cell(2), self%font_size, canvas=page)
+                  call render_panel(panel, backend, real(rc(2), R8P) * cell(1), &
+                                    layout_top + real(rc(1), R8P) * cell(2), cell(1), cell(2), self%font_size, page, &
+                                    self%host)
                   panel%margin_user = kept
                   panel%margin_screen = screen
                endblock
             else
-               call panel%render(backend, real(rc(2), R8P) * cell(1), layout_top + real(rc(1), R8P) * cell(2), cell(1), &
-                                 cell(2), self%font_size, canvas=page)
+               call render_panel(panel, backend, real(rc(2), R8P) * cell(1), layout_top + real(rc(1), R8P) * cell(2), &
+                                 cell(1), cell(2), self%font_size, page, self%host)
             endif
          else
             panel%box3d = [panel%origin(1), panel%origin(2), panel%size(1), panel%size(2)]
@@ -3555,10 +3560,10 @@ contains
 
                band = top
                if (self%gnuplot_labels) band = 0.0_R8P
-               call panel%render(backend, panel%origin(1) * page(1), &
+               call render_panel(panel, backend, panel%origin(1) * page(1), &
                                  band + (1.0_R8P - panel%origin(2) - panel%size(2)) * (page(2) - band), &
-                                 panel%size(1) * page(1), panel%size(2) * (page(2) - band), self%font_size, &
-                                 canvas=page)
+                                 panel%size(1) * page(1), panel%size(2) * (page(2) - band), self%font_size, page, &
+                                 self%host)
             endblock
          endif
       endassociate
@@ -3600,6 +3605,25 @@ contains
       m(3) = m(4) + h
       endfunction layout_area
    endsubroutine render
+
+   subroutine render_panel(panel, backend, x0, y0, width, height, font_size, canvas, host)
+   !< `panel%render` on a page of `canvas` size, its link maps evaluated by `host` when associated (a script's save).
+   class(axes_object),              intent(inout) :: panel     !< Panel.
+   class(backend_object),           intent(inout) :: backend   !< Output device.
+   real(R8P),                       intent(in)    :: x0        !< Box left side [px].
+   real(R8P),                       intent(in)    :: y0        !< Box top side [px].
+   real(R8P),                       intent(in)    :: width     !< Box width [px].
+   real(R8P),                       intent(in)    :: height    !< Box height [px].
+   real(R8P),                       intent(in)    :: font_size !< Font size [px].
+   real(R8P),                       intent(in)    :: canvas(2) !< Page width and height [px].
+   class(expression_host), pointer, intent(in)    :: host      !< Interpreter of the link maps, null for none.
+
+   if (associated(host)) then
+      call panel%render(backend, x0, y0, width, height, font_size, canvas=canvas, host=host)
+   else
+      call panel%render(backend, x0, y0, width, height, font_size, canvas=canvas)
+   endif
+   endsubroutine render_panel
 
    function place(x, y, system, caller) result(p)
    !< The position (`x`, `y`) in `system` (`first` when absent; one word for both coordinates, or two: x then y);

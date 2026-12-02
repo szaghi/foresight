@@ -73,6 +73,16 @@ interpreter, which runs its lines. Values carry gnuplot's integer, real, string 
 floating point operation is checked before it runs (zero divisor, domain, overflow), because Fortran's `.and.`
 does not short-circuit. So evaluation never raises an IEEE exception, and the debug build, trapping them, proves it.
 
+**An expression reaches its interpreter through an argument.** Code that runs an expression passes the interpreter
+running it as `host`, an `expression_host` (`foresight_expression`): it runs the function blocks the expression
+calls, stores the variables it assigns (`(a = 2, a + 1)`, `A[i] = $2`), reads them back and answers `voxel()`.
+`script_object` extends it and passes itself to `evaluate`, `value_at` and the symbols' `constant`, `assign`, ...
+A figure keeps compiled expressions of its own, the link maps of `set link ... via` and `set nonlinear`, evaluated
+while it is drawn: a script points the figure's `host` at itself around its save and back to null after, and the
+figure hands it to its panels' `render`, down to the maps. Without a host (the library, a `fit` of Fortran code,
+code run while compiling) a function block is an error and an assignment stores nothing. No module variable
+holds the interpreter running.
+
 **Data in the unit square.** Data are mapped to [0, 1] per axis (after the log transform) and drawn inside a clipped
 area. An interactive device zooms by changing one view transform; the text device rasterises the same coordinates.
 Coordinates are written with 6 decimals, which allows zooming by about 10⁵ before the steps show.

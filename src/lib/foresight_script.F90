@@ -123,8 +123,7 @@ use foresight_axes, only : axes_names, axes_object, contour_label, surface_conto
                            spider_words, POLAR_STYLES, colormap_object
 use foresight_datafile, only : datafile_object
 use foresight_voxel, only : vgrid_object
-use foresight_expression, only : voxel_hook
-use foresight_expression, only : block_hook, element_fetch_hook, element_hook, fetch_hook, store_hook, expression_object, &
+use foresight_expression, only : expression_host, expression_object, &
                                  list_text, push, &
                                  saved_array, saved_variable, &
                                  symbols_object, value_list, value_object, overflow_mode, OVERFLOW_IGNORE, &
@@ -253,8 +252,8 @@ type :: watch_object
    real(R8P), allocatable :: hits(:,:)        !< Hits (2, hit): x and y.
 endtype watch_object
 
-type :: script_object
-   !< Script interpreter state.
+type, extends(expression_host) :: script_object
+   !< Script interpreter state; the host of the expressions it runs (function blocks, assigned variables, voxels).
    type(figure_object)             :: figure                   !< Figure being built.
    character(len=:), allocatable   :: output                   !< Current output file.
    logical                         :: output_set = .false.     !< Output set by `set output`.
@@ -400,6 +399,13 @@ type :: script_object
       procedure, pass(self), private :: voxel_option  !< `set vgrid`, `set vxrange`..., `set isosurface`.
       procedure, pass(self), private :: voxel_statement !< `unset vgrid`, `vclear`, `voxel(...) =`, `vfill`.
       procedure, pass(self), private :: voxel_items   !< splot items of voxel grids as datablocks.
+      ! expression_host: what the expressions it runs reach
+      procedure, pass(host) :: host_block => run_block              !< Run a function block.
+      procedure, pass(host) :: host_store => store_variable         !< Store a user variable.
+      procedure, pass(host) :: host_fetch => fetch_variable         !< A user variable now.
+      procedure, pass(host) :: host_element_store => store_element  !< Store an array element.
+      procedure, pass(host) :: host_element_fetch => fetch_element  !< An array element now.
+      procedure, pass(host) :: host_voxel => fetch_voxel            !< The active voxel grid.
 endtype script_object
 
 type, extends(fit_model) :: script_model
@@ -410,6 +416,8 @@ type, extends(fit_model) :: script_model
    real(R8P), allocatable         :: x(:)     !< Abscissae.
    logical                        :: degrees = .false. !< Angles in degrees.
    type(symbols_object)           :: symbols  !< User variables and functions, a copy of the script's.
+   class(expression_host), pointer :: host => null() !< The script fitting, the host of the model's expressions (its
+                                                     !< function blocks, the variables they assign) during the fit.
    real(R8P), allocatable         :: xs(:,:)  !< Independent variables of each point (point, variable), several.
    character(len=:), allocatable  :: vars     !< Their names, blank separated (columns 1, 2, ... of a row).
    contains
@@ -417,7 +425,6 @@ type, extends(fit_model) :: script_model
       procedure, pass(self) :: slopes => script_model_slopes !< Slopes at the abscissae (`xyerrors`).
 endtype script_model
 
-class(script_object), pointer :: active => null() !< The interpreter running (function blocks run in it).
 
 contains
    subroutine init(self, output, theme)
@@ -503,12 +510,6 @@ contains
       if (output(len(output) - 3:) == '.svg') self%term_name = 'svg'
    endif
    call gnuplot_values(self)
-   block_hook => run_block
-   store_hook => store_variable
-   element_hook => store_element
-   element_fetch_hook => fetch_element
-   fetch_hook => fetch_variable
-   voxel_hook => fetch_voxel
    call default_styles(self)
    endsubroutine init
 
@@ -541,30 +542,32 @@ contains
    call self%symbols%set_string('GPVAL_MACHINE', text)
    endsubroutine gnuplot_values
 
-   subroutine store_variable(name, v)
-   !< An assignment run by an expression (foresight_expression's `store_hook`), `(a = 2, a + 1)`: the variable of the
-   !< active interpreter set.
+   subroutine store_variable(host, name, v)
+   !< An assignment run by an expression (expression_host's `host_store`), `(a = 2, a + 1)`: the variable set.
+   class(script_object), intent(inout) :: host !< Interpreter.
    character(len=*),   intent(in) :: name !< Variable name.
    type(value_object), intent(in) :: v    !< Value.
 
-   if (associated(active)) call active%symbols%put(name, v)
+   call host%symbols%put(name, v)
    endsubroutine store_variable
 
-   subroutine store_element(name, i, v, ok)
-   !< An array element assigned by an expression (foresight_expression's `element_hook`), `(A[$0+1] = $2)`: the element
-   !< of the active interpreter's array set, `ok` false if out of range.
+   subroutine store_element(host, name, i, v, ok)
+   !< An array element assigned by an expression (expression_host's `host_element_store`), `(A[$0+1] = $2)`: the
+   !< element set, `ok` false if out of range.
+   class(script_object), intent(inout) :: host !< Interpreter.
    character(len=*),   intent(in)  :: name !< Array name.
    integer(I8P),       intent(in)  :: i    !< Element.
    type(value_object), intent(in)  :: v    !< Value.
    logical,            intent(out) :: ok   !< Stored.
 
    ok = .false.
-   if (associated(active)) call active%symbols%set_element(name, i, v, ok)
+   call host%symbols%set_element(name, i, v, ok)
    endsubroutine store_element
 
-   subroutine fetch_element(name, i, v, found, set)
-   !< An array element read when an expression runs that assigns elements of it (foresight_expression's
-   !< `element_fetch_hook`): the element of the active interpreter's array.
+   subroutine fetch_element(host, name, i, v, found, set)
+   !< An array element read when an expression runs that assigns elements of it (expression_host's
+   !< `host_element_fetch`).
+   class(script_object), intent(inout) :: host  !< Interpreter.
    character(len=*),   intent(in)  :: name  !< Array name.
    integer(I8P),       intent(in)  :: i     !< Element.
    type(value_object), intent(out) :: v     !< Value.
@@ -574,24 +577,26 @@ contains
    v = value_object()
    found = .false.
    set = .false.
-   if (associated(active)) call active%symbols%get_element(name, i, v, found, set)
+   call host%symbols%get_element(name, i, v, found, set)
    endsubroutine fetch_element
 
-   subroutine fetch_variable(name, v, found)
-   !< The value of a variable an expression assigns, read when it runs (foresight_expression's `fetch_hook`).
+   subroutine fetch_variable(host, name, v, found)
+   !< The value of a variable an expression assigns, read when it runs (expression_host's `host_fetch`).
+   class(script_object), intent(inout) :: host  !< Interpreter.
    character(len=*),   intent(in)  :: name  !< Variable name.
    type(value_object), intent(out) :: v     !< Value.
    logical,            intent(out) :: found !< A variable of that name.
 
    v = value_object()
    found = .false.
-   if (associated(active)) call active%symbols%get(name, v, found)
+   call host%symbols%get(name, v, found)
    endsubroutine fetch_variable
 
-   recursive subroutine run_block(name, args, result, ok, message)
-   !< gnuplot 6.0 function block `name` called on `args` (foresight_expression's `block_hook`): its body run by the
-   !< active interpreter with ARGC and ARGV the arguments (restored after), the variables made `local` restored when it
-   !< ends; the value of its `return`, `ok` false if none (undefined) or if it failed (`message`).
+   recursive subroutine run_block(host, name, args, result, ok, message)
+   !< gnuplot 6.0 function block `name` called on `args` (expression_host's `host_block`): its body run by the
+   !< interpreter with ARGC and ARGV the arguments (restored after), the variables made `local` restored when it ends;
+   !< the value of its `return`, `ok` false if none (undefined) or if it failed (`message`).
+   class(script_object),          intent(inout) :: host      !< Interpreter.
    character(len=*),              intent(in)  :: name       !< Block name.
    type(value_object),            intent(in)  :: args(:)    !< Arguments.
    type(value_object),            intent(out) :: result     !< Returned value.
@@ -611,28 +616,24 @@ contains
 
    ok = .false.
    message = ''
-   if (.not. associated(active)) then
-      message = 'function blocks run in a script'
-      return
-   endif
-   if (active%block_depth >= 250_I4P) then
+   if (host%block_depth >= 250_I4P) then
       message = 'recursion depth limit exceeded'
       return
    endif
-   call active%symbols%string_of(name, body, found)
-   if (.not. found .or. .not. active%symbols%is_block(name)) then
+   call host%symbols%string_of(name, body, found)
+   if (.not. found .or. .not. host%symbols%is_block(name)) then
       message = 'Not a function block: '//name
       return
    endif
-   call active%symbols%save_variable('ARGC', saved_argc)
-   call active%symbols%save_array('ARGV', saved_argv)
-   call active%symbols%set_value('ARGC', real(size(args), R8P), is_int=.true.)
+   call host%symbols%save_variable('ARGC', saved_argc)
+   call host%symbols%save_array('ARGV', saved_argv)
+   call host%symbols%set_value('ARGC', real(size(args), R8P), is_int=.true.)
    allocate(argv%items(size(args)), argv%set(size(args)))
    do k = 1_I4P, size(args, kind=I4P)
       argv%items(k) = args(k)
    enddo
    argv%set = .true.
-   call active%symbols%store_array('ARGV', argv, iostat, msg)
+   call host%symbols%store_array('ARGV', argv, iostat, msg)
    ! named parameters (`function $F(a, b) << EOD`): `local NAME = ARGV[k]` for each argument given, as gnuplot
    if (len(body) > 8) then
       if (body(1:8) == '#params ') then
@@ -659,27 +660,27 @@ contains
          endblock
       endif
    endif
-   first = size(active%locals, kind=I4P)
-   active%block_depth = active%block_depth + 1_I4P
-   active%returned = .false.
-   call active%run_text(body, iostat, msg, source=name)
-   if (active%loop_signal == 3_I4P) active%loop_signal = 0_I4P
-   returned = active%returned
-   if (returned) result = active%return_value
-   active%returned = .false.
-   do k = size(active%locals, kind=I4P), first + 1_I4P, -1_I4P
-      call active%symbols%restore_array(active%locals(k)%a)
-      call active%symbols%restore(active%locals(k)%v)
+   first = size(host%locals, kind=I4P)
+   host%block_depth = host%block_depth + 1_I4P
+   host%returned = .false.
+   call host%run_text(body, iostat, msg, source=name)
+   if (host%loop_signal == 3_I4P) host%loop_signal = 0_I4P
+   returned = host%returned
+   if (returned) result = host%return_value
+   host%returned = .false.
+   do k = size(host%locals, kind=I4P), first + 1_I4P, -1_I4P
+      call host%symbols%restore_array(host%locals(k)%a)
+      call host%symbols%restore(host%locals(k)%v)
    enddo
-   if (size(active%locals, kind=I4P) > first) then
+   if (size(host%locals, kind=I4P) > first) then
       ! through a temporary (nvfortran 26.9: see foresight_tokens push)
       allocate(kept(first))
-      if (first > 0_I4P) kept(:) = active%locals(1:first)
-      call move_alloc(kept, active%locals)
+      if (first > 0_I4P) kept(:) = host%locals(1:first)
+      call move_alloc(kept, host%locals)
    endif
-   call active%symbols%restore(saved_argc)
-   call active%symbols%restore_array(saved_argv)
-   active%block_depth = active%block_depth - 1_I4P
+   call host%symbols%restore(saved_argc)
+   call host%symbols%restore_array(saved_argv)
+   host%block_depth = host%block_depth - 1_I4P
    if (iostat /= 0_I4P) then
       message = msg
       return
@@ -773,7 +774,6 @@ contains
    integer(I4P)                                        :: pending_line  !< First line of the pending line.
    type(token_object), allocatable                     :: binary_files(:) !< Scratch files of binary inline data.
 
-   active => self
    ! after quit (or exit status N), nothing more runs
    if (self%loop_signal == 4_I4P) return
    here_function = .false.
@@ -1046,8 +1046,6 @@ contains
    character(len=:), allocatable                :: text      !< String argument.
    integer(I4P)                                 :: i         !< Token counter.
 
-   ! function blocks called by the expressions run in this interpreter
-   active => self
    ! blocks, flow control (their bodies are expanded statement by statement, when they run)
    command = leading_word(statement)
    ! gnuplot's palette(z): the current panel's palette over its color axis as it stands (the last plot's, -10 to 10
@@ -1135,7 +1133,8 @@ contains
             type(value_object) :: v !< Returned value.
 
             call self%symbols%evaluate_constant(text, v, iostat, iomsg, &
-                                                degrees=self%figure%panels(self%figure%current)%degrees, undefined=.true.)
+                                                degrees=self%figure%panels(self%figure%current)%degrees, undefined=.true., &
+                                                      host=self)
             if (iostat /= 0_I4P) then
                iomsg = 'return: '//iomsg
                return
@@ -1292,7 +1291,7 @@ contains
                 iostat, iomsg)
    elseif (command == 'array') then
       call array_command(self%symbols, after_command(statement), self%figure%panels(self%figure%current)%degrees, &
-                         iostat, iomsg)
+                         iostat, iomsg, host=self)
    elseif (keyword(command, 'clear', 2_I4P)) then
       ! gnuplot's `clear`: in a multiplot, the area of the next plot (its origin and size) painted with the page color
       ! before it is drawn; otherwise nothing to do, a plot replacing the page
@@ -1386,7 +1385,7 @@ contains
    !< The string expression starting at token `i`, as gnuplot takes one wherever a string goes: a quoted string, or
    !< an expression of strings, string variables and functions (`"run".i.".dat"`, `sprintf("p = %.2f", p)`, `name`). On
    !< return `i` is its last token. A number is an error.
-   class(script_object),          intent(in)    :: self      !< Interpreter.
+   class(script_object),          intent(inout) :: self      !< Interpreter.
    type(token_object),            intent(in)    :: tokens(:) !< Tokens.
    integer(I4P),                  intent(inout) :: i         !< First token in, last token out.
    character(len=:), allocatable, intent(out)   :: text      !< String.
@@ -1415,7 +1414,7 @@ contains
       endif
    endif
    call self%symbols%text_of(expression_source(tokens(i:last)), text, is_string, iostat, iomsg, &
-                             degrees=self%figure%panels(self%figure%current)%degrees)
+                             degrees=self%figure%panels(self%figure%current)%degrees, host=self)
    if (iostat /= 0_I4P) return
    if (.not. is_string) then
       call fail('a string is expected, found the number '//text, iostat, iomsg)
@@ -1428,7 +1427,7 @@ contains
    function font_spec(self, tokens, i, font, iostat, iomsg, terminal) result(ok)
    !< The font after the `font` word at token `i` (gnuplot `font "family:Bold:Italic,size"`, a string expression),
    !< `i` left on its last token; a text element's size in px (`element_scale`), the `terminal`'s as given.
-   class(script_object),          intent(in)    :: self      !< Interpreter.
+   class(script_object),          intent(inout) :: self      !< Interpreter.
    type(token_object),            intent(in)    :: tokens(:) !< Tokens.
    integer(I4P),                  intent(inout) :: i         !< The `font` word in, the spec's last token out.
    type(font_object),             intent(out)   :: font      !< Font.
@@ -1473,7 +1472,7 @@ contains
 
    function string_argument(self, tokens, text, iostat, iomsg) result(ok)
    !< Optional string expression after an option (`set title "T"`, `set output name . ".svg"`); absent means empty.
-   class(script_object),          intent(in)  :: self      !< Interpreter.
+   class(script_object),          intent(inout) :: self      !< Interpreter.
    type(token_object),            intent(in)  :: tokens(:) !< Option tokens.
    character(len=:), allocatable, intent(out) :: text      !< String.
    integer(I4P),                  intent(out) :: iostat    !< 0 on success.
@@ -1501,7 +1500,7 @@ contains
    function text_color(self, tokens, i, color, iostat, iomsg) result(ok)
    !< `tc|textcolor COLOR` with `tc` at token `i`, left on the color's last token: `lt N` (linetype N's color), else as
    !< a line color (`rgb "red"`, `"#rrggbb"`, a number); palette colors refused.
-   class(script_object),          intent(in)    :: self      !< Interpreter.
+   class(script_object),          intent(inout) :: self      !< Interpreter.
    type(token_object),            intent(in)    :: tokens(:) !< Statement tokens.
    integer(I4P),                  intent(inout) :: i         !< Token counter.
    character(len=*),              intent(inout) :: color     !< Color read.
@@ -1529,7 +1528,7 @@ contains
             integer(I4P) :: n !< Linetype.
 
             i = i + 1_I4P
-            ok = next_integer(tokens, i, n, iostat, iomsg, self%symbols)
+            ok = next_integer(tokens, i, n, iostat, iomsg, self%symbols, host=self)
             if (.not. ok) return
             color = default_color(max(n, 1_I4P), self%figure%panels(self%figure%current)%linecolors)
          endblock
@@ -1538,7 +1537,7 @@ contains
    endif
    copy = tokens
    copy(i)%text = 'lc'
-   ok = line_option(copy, i, probe, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, self%symbols)
+   ok = line_option(copy, i, probe, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)
    if (.not. ok) return
    if (allocated(probe%lc)) then
       if (index(probe%lc, '*') == 1) then
@@ -1690,7 +1689,7 @@ contains
    subroutine for_values(self, text, var, values, words, iostat, iomsg)
    !< The values of a `for` clause: `var = a:b[:c]` (integers, bounds truncated, `c` 1 by default) or `var in "w1 w2"`
    !< (the words of a string expression, `words` true).
-   class(script_object),            intent(in)  :: self      !< Interpreter.
+   class(script_object),            intent(inout) :: self    !< Interpreter.
    character(len=*),                intent(in)  :: text      !< Clause, brackets removed.
    character(len=:), allocatable,   intent(out) :: var       !< Loop variable.
    type(token_object), allocatable, intent(out) :: values(:) !< Values, as text.
@@ -1716,7 +1715,7 @@ contains
       words = .true.
       var = trim(adjustl(text(1:e - 1_I4P)))
       call self%symbols%text_of(trim(adjustl(text(e + 4_I4P:))), list, is_string, iostat, iomsg, &
-                                degrees=self%figure%panels(self%figure%current)%degrees)
+                                degrees=self%figure%panels(self%figure%current)%degrees, host=self)
       if (iostat /= 0_I4P) return
       if (.not. is_string) then
          call fail('a string of words is expected after in', iostat, iomsg)
@@ -1742,7 +1741,7 @@ contains
             return
          endif
          call self%symbols%constant(trim(parts(j)), x, iostat, iomsg, &
-                                    degrees=self%figure%panels(self%figure%current)%degrees)
+                                    degrees=self%figure%panels(self%figure%current)%degrees, host=self)
          if (iostat /= 0_I4P) return
          if (abs(x) >= 9.0e18_R8P) then
             call fail('bound out of range', iostat, iomsg)
@@ -1987,7 +1986,7 @@ contains
 
    subroutine truth_of(self, condition, holds, iostat, iomsg)
    !< Whether the constant expression `condition` holds (a number other than 0; a string is an error).
-   class(script_object),          intent(in)  :: self      !< Interpreter.
+   class(script_object),          intent(inout) :: self    !< Interpreter.
    character(len=*),              intent(in)  :: condition !< Condition.
    logical,                       intent(out) :: holds     !< True.
    integer(I4P),                  intent(out) :: iostat    !< 0 on success.
@@ -1998,13 +1997,13 @@ contains
 
    holds = .false.
    call self%symbols%text_of(condition, text, is_string, iostat, iomsg, &
-                             degrees=self%figure%panels(self%figure%current)%degrees)
+                             degrees=self%figure%panels(self%figure%current)%degrees, host=self)
    if (iostat /= 0_I4P) return
    if (is_string) then
       call fail('a string used as a condition: '//condition, iostat, iomsg)
       return
    endif
-   call self%symbols%constant(condition, v, iostat, iomsg, degrees=self%figure%panels(self%figure%current)%degrees)
+   call self%symbols%constant(condition, v, iostat, iomsg, degrees=self%figure%panels(self%figure%current)%degrees, host=self)
    holds = v /= 0.0_R8P
    endsubroutine truth_of
 
@@ -2091,17 +2090,17 @@ contains
       word = tokens(i)%text
       if (keyword(word, 'using', 1_I4P)) then
          if (.not. next_word(tokens, i, spec, iostat, iomsg)) return
-         call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols)
+         call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols, host=self)
          if (iostat /= 0_I4P) return
       elseif (keyword(word, 'index', 1_I4P)) then
-         if (.not. next_integer(tokens, i, set_index, iostat, iomsg, self%symbols)) return
+         if (.not. next_integer(tokens, i, set_index, iostat, iomsg, self%symbols, host=self)) return
       elseif (keyword(word, 'every', 2_I4P)) then
          if (.not. next_word(tokens, i, word, iostat, iomsg)) return
-         call parse_every(word, every, iostat, iomsg, self%symbols)
+         call parse_every(word, every, iostat, iomsg, self%symbols, host=self)
          if (iostat /= 0_I4P) return
       elseif (word == 'skip') then
          ! gnuplot's `skip N`: the first N lines of the file not read
-         if (.not. next_integer(tokens, i, skip, iostat, iomsg, self%symbols)) return
+         if (.not. next_integer(tokens, i, skip, iostat, iomsg, self%symbols, host=self)) return
       elseif (keyword(word, 'matrix', 3_I4P)) then
          ! the values of a matrix (every: columns, rows), as one column
          is_matrix = .true.
@@ -2153,7 +2152,7 @@ contains
    if (is_matrix) fields = plain_columns([1_I4P])
    if (.not. allocated(fields) .and. self%symbols%is_array(file)) then
       ! an array: its values, as gnuplot's
-      call parse_using('2', fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols)
+      call parse_using('2', fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols, host=self)
       if (iostat /= 0_I4P) return
    endif
    if (.not. allocated(fields)) then
@@ -2198,7 +2197,7 @@ contains
       endblock
    else
       call data%table(fields, set_index, every, values, header=any(fields%name_count() > 0_I4P) .or. &
-                      self%column_headers .or. data%header_row)
+                      self%column_headers .or. data%header_row, host=self)
    endif
    ! the variables of an earlier stats with this prefix are forgotten first, as gnuplot
    do k = 1_I4P, size(BASES, kind=I4P)
@@ -2340,7 +2339,7 @@ contains
          endif
          if (len(part) == 0 .or. part == '*') cycle
          call self%symbols%constant(part, ranges(e, n), iostat, iomsg, &
-                                    degrees=self%figure%panels(self%figure%current)%degrees)
+                                    degrees=self%figure%panels(self%figure%current)%degrees, host=self)
          if (iostat /= 0_I4P) then
             iomsg = 'stats: range: '//iomsg
             return
@@ -2514,12 +2513,12 @@ contains
       endif
       ! an array or a slice of one prints as gnuplot's [1,2,"x"]
       call self%symbols%array_value(parts(k)%text, elements, listed, iostat, iomsg, &
-                                    degrees=self%figure%panels(self%figure%current)%degrees)
+                                    degrees=self%figure%panels(self%figure%current)%degrees, host=self)
       if (iostat == 0_I4P .and. listed) then
          value = list_text(elements)
       elseif (iostat == 0_I4P) then
          call self%symbols%text_of(parts(k)%text, value, is_string, iostat, iomsg, &
-                                   degrees=self%figure%panels(self%figure%current)%degrees)
+                                   degrees=self%figure%panels(self%figure%current)%degrees, host=self)
       endif
       if (iostat /= 0_I4P) then
          iomsg = 'print: '//iomsg
@@ -2563,7 +2562,7 @@ contains
    !< set to the result, with `P_err` (`set fit errorvariables`) and FIT_NDF, FIT_WSSR, FIT_STDFIT, FIT_P, FIT_NITER,
    !< FIT_CONVERGED. The report goes to the standard error with `set fit results|brief`, to a file with `set fit
    !< logfile`; silent by default. On failure the parameters keep their values.
-   class(script_object),          intent(inout) :: self      !< Interpreter.
+   class(script_object),          intent(inout), target :: self !< Interpreter (the host of the model).
    type(token_object),            intent(in)    :: tokens(:) !< Tokens after `fit`.
    character(len=*),              intent(in)    :: statement !< The whole statement.
    integer(I4P),                  intent(out)   :: iostat    !< 0 on success.
@@ -2636,7 +2635,7 @@ contains
                word = trim(adjustl(tokens(i)%text(colon + 1_I4P:)))
             endif
             if (len(word) == 0 .or. word == '*') cycle
-            call self%symbols%constant(word, range(k, nranges), iostat, iomsg)
+            call self%symbols%constant(word, range(k, nranges), iostat, iomsg, host=self)
             if (iostat /= 0_I4P) then
                iomsg = 'fit: range: '//iomsg
                return
@@ -2677,17 +2676,17 @@ contains
       word = tokens(i)%text
       if (keyword(word, 'using', 1_I4P)) then
          if (.not. next_word(tokens, i, spec, iostat, iomsg)) return
-         call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols)
+         call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols, host=self)
          if (iostat /= 0_I4P) return
       elseif (keyword(word, 'index', 1_I4P)) then
-         if (.not. next_integer(tokens, i, set_index, iostat, iomsg, self%symbols)) return
+         if (.not. next_integer(tokens, i, set_index, iostat, iomsg, self%symbols, host=self)) return
       elseif (keyword(word, 'every', 2_I4P)) then
          if (.not. next_word(tokens, i, word, iostat, iomsg)) return
-         call parse_every(word, every, iostat, iomsg, self%symbols)
+         call parse_every(word, every, iostat, iomsg, self%symbols, host=self)
          if (iostat /= 0_I4P) return
       elseif (word == 'skip') then
          ! gnuplot's `skip N`: the first N lines of the file not read
-         if (.not. next_integer(tokens, i, skip, iostat, iomsg, self%symbols)) return
+         if (.not. next_integer(tokens, i, skip, iostat, iomsg, self%symbols, host=self)) return
       elseif (is_word(word, 'yerr yerro yerror yerrors zerr zerro zerror zerrors')) then
          weighted = .true.
          unit = .false.
@@ -2733,7 +2732,7 @@ contains
                      eq = index(left, '=', kind=I4P)
                      if (eq == 0_I4P) cycle
                      call self%symbols%assign(trim(adjustl(left(1:eq - 1_I4P))), trim(adjustl(left(eq + 1_I4P:))), &
-                                              iostat, iomsg)
+                                              iostat, iomsg, host=self)
                      if (iostat /= 0_I4P) then
                         close(u)
                         iomsg = 'fit: parameter file "'//tokens(i)%text//'": '//iomsg
@@ -2832,7 +2831,7 @@ contains
       return
    endif
    call data%table(fields, set_index, every, values, header=any(fields%name_count() > 0_I4P) .or. self%column_headers &
-                   .or. data%header_row)
+                   .or. data%header_row, host=self)
    allocate(use(size(values, 1)))
    use = .true.
    do k = 1_I4P, nvar + 1_I4P + merge(1_I4P, 0_I4P, weighted)
@@ -2901,6 +2900,7 @@ contains
    endif
    fitted%degrees = self%figure%panels(self%figure%current)%degrees
    fitted%symbols = self%symbols
+   fitted%host => self
    if (xyerr) then
       call levenberg_marquardt(fitted, z, err, start, options, result, weighted, xerr=xerr)
    else
@@ -3003,14 +3003,14 @@ contains
       ok = ios == 0_I4P
       if (.not. ok) return
       do q = 1_I4P, size(self%xs, 1, kind=I4P)
-         f(q) = e%evaluate(self%xs(q, :), q - 1_I4P, real_part=.true.)
+         f(q) = e%evaluate(self%xs(q, :), q - 1_I4P, real_part=.true., host=self%host)
       enddo
    else
       call e%compile(self%text, ios, msg, variable=self%vars, degrees=self%degrees, symbols=self%symbols)
       ok = ios == 0_I4P
       if (.not. ok) return
       do q = 1_I4P, size(self%x, kind=I4P)
-         f(q) = e%value_at(self%x(q), real_part=.true.)
+         f(q) = e%value_at(self%x(q), real_part=.true., host=self%host)
       enddo
    endif
    ! a complex value counts by its real part, as gnuplot's fit
@@ -3041,7 +3041,7 @@ contains
    if (ios /= 0_I4P) return
    do q = 1_I4P, size(self%x, kind=I4P)
       h = max(0.001_R8P * abs(self%x(q)), 8.0e-8_R8P * (abs(self%x(q)) + 1.0e-8_R8P))
-      dfdx(q) = (e%value_at(self%x(q) + h, real_part=.true.) - f(q)) / h
+      dfdx(q) = (e%value_at(self%x(q) + h, real_part=.true., host=self%host) - f(q)) / h
    enddo
    ok = all(ieee_is_finite(dfdx))
    endsubroutine script_model_slopes
@@ -3175,7 +3175,7 @@ contains
       done = .true.
       rhs = s(k + 1_I4P:)
       call self%symbols%assign_element(name, list, trim(adjustl(rhs)), iostat, iomsg, &
-                                       degrees=self%figure%panels(self%figure%current)%degrees)
+                                       degrees=self%figure%panels(self%figure%current)%degrees, host=self)
       return
    endif
    if (s(k:k) == '(') then
@@ -3210,14 +3210,14 @@ contains
    else
       ! an array or a slice of one makes an array, gnuplot's B = A[2:3]
       call self%symbols%array_value(rhs, elements, listed, iostat, iomsg, &
-                                    degrees=self%figure%panels(self%figure%current)%degrees)
+                                    degrees=self%figure%panels(self%figure%current)%degrees, host=self)
       if (iostat /= 0_I4P) return
       if (listed) then
          call self%symbols%store_array(name, elements, iostat, iomsg)
          return
       endif
       call self%symbols%assign(name, trim(adjustl(rhs)), iostat, iomsg, &
-                               degrees=self%figure%panels(self%figure%current)%degrees)
+                               degrees=self%figure%panels(self%figure%current)%degrees, host=self)
    endif
    endfunction assignment
 
@@ -4822,13 +4822,13 @@ contains
       enddo
       call self%load_data(data, file, iostat, iomsg)
       if (iostat /= 0_I4P) return
-      call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols)
+      call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols, host=self)
       if (iostat /= 0_I4P) return
       if (size(fields) < 3) then
          call fail('plot: sparse matrix needs using x:y:value', iostat, iomsg)
          return
       endif
-      call data%table(fields, -1_I4P, [1_I4P, 1_I4P, 0_I4P, 0_I4P, -1_I4P, -1_I4P], values)
+      call data%table(fields, -1_I4P, [1_I4P, 1_I4P, 0_I4P, 0_I4P, -1_I4P, -1_I4P], values, host=self)
       allocate(grid(size(fields), shape(1) * shape(2)))
       grid = ieee_value(1.0_R8P, ieee_quiet_nan)
       do j = 0_I4P, shape(2) - 1_I4P
@@ -5770,7 +5770,7 @@ contains
             logical                       :: is_string !< A string.
 
             call self%symbols%text_of(written, value, is_string, status, message, &
-                                      degrees=self%figure%panels(self%figure%current)%degrees)
+                                      degrees=self%figure%panels(self%figure%current)%degrees, host=self)
             if (status == 0_I4P .and. is_string) then
                is_function = .false.
                file = value
@@ -6100,10 +6100,10 @@ contains
             endif
             if (pseudo > 0_I4P) then
                call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, &
-                                self%symbols, sampled=sampled)
+                                self%symbols, sampled=sampled, host=self)
             else
                call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, &
-                                self%symbols)
+                                self%symbols, host=self)
             endif
             if (iostat /= 0_I4P) return
          elseif (keyword(word, 'matrix', 3_I4P) .or. keyword(word, 'nonuniform', 4_I4P)) then
@@ -6127,10 +6127,10 @@ contains
             set_index = named_index(tokens(i)%text)
             if (iostat /= 0_I4P) return
          elseif (keyword(word, 'index', 1_I4P)) then
-            if (.not. next_integer(tokens, i, set_index, iostat, iomsg, self%symbols)) return
+            if (.not. next_integer(tokens, i, set_index, iostat, iomsg, self%symbols, host=self)) return
          elseif (keyword(word, 'every', 2_I4P)) then
             if (.not. next_word(tokens, i, word, iostat, iomsg)) return
-            call parse_every(word, every, iostat, iomsg, self%symbols)
+            call parse_every(word, every, iostat, iomsg, self%symbols, host=self)
             if (iostat /= 0_I4P) return
          elseif (word == 'skip') then
             ! gnuplot's `skip N`: the first N lines of the file not read
@@ -6138,7 +6138,7 @@ contains
                call fail('plot: "skip" applies to data files, not to the function "'//written//'"', iostat, iomsg)
                return
             endif
-            if (.not. next_integer(tokens, i, skip, iostat, iomsg, self%symbols)) return
+            if (.not. next_integer(tokens, i, skip, iostat, iomsg, self%symbols, host=self)) return
          elseif (keyword(word, 'with', 1_I4P)) then
             if (.not. next_word(tokens, i, word, iostat, iomsg)) return
             with = canonical_style(word)
@@ -6424,7 +6424,7 @@ contains
                real(R8P)               :: v     !< Style number.
                type(line_style_object) :: probe !< The style.
 
-               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) then
+               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) then
                   iomsg = 'plot: fc ls: '//iomsg
                   return
                endif
@@ -6445,7 +6445,7 @@ contains
                copy = tokens
                copy(i)%text = 'lt'
                if (.not. line_option(copy, i, probe, iostat, iomsg, &
-                                     self%figure%panels(self%figure%current)%linecolors, self%symbols)) then
+                                     self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)) then
                   iomsg = 'plot: fc lt: '//iomsg
                   return
                endif
@@ -6462,7 +6462,7 @@ contains
                copy = tokens
                copy(i)%text = 'lc'
                if (.not. line_option(copy, i, probe, iostat, iomsg, &
-                                     self%figure%panels(self%figure%current)%linecolors, self%symbols)) then
+                                     self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)) then
                   iomsg = 'plot: fc: '//iomsg
                   return
                endif
@@ -6604,7 +6604,7 @@ contains
             if (i < size(tokens, kind=I4P)) then
                if (tokens(i + 1_I4P)%text == 'expand') then
                   i = i + 1_I4P
-                  if (.not. next_real(tokens, i, hull_expand, iostat, iomsg, self%symbols)) then
+                  if (.not. next_real(tokens, i, hull_expand, iostat, iomsg, self%symbols, host=self)) then
                      iomsg = 'plot: expand: '//iomsg
                      return
                   endif
@@ -6619,7 +6619,7 @@ contains
             zsort_item = .true.
          elseif (word == 'expand' .and. hull > 0_I4P) then
             ! `expand D` of a hull after other options (`concavehull smooth path expand D`)
-            if (.not. next_real(tokens, i, hull_expand, iostat, iomsg, self%symbols)) then
+            if (.not. next_real(tokens, i, hull_expand, iostat, iomsg, self%symbols, host=self)) then
                iomsg = 'plot: expand: '//iomsg
                return
             endif
@@ -6647,7 +6647,7 @@ contains
             block
                real(R8P) :: v !< Style number.
 
-               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) then
+               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) then
                   iomsg = 'plot: ls: '//iomsg
                   return
                endif
@@ -6673,7 +6673,7 @@ contains
                   read(tokens(i + 1_I4P)%text, *) item_lt
             endif
             if (.not. line_option(tokens, i, line, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, &
-                                  self%symbols)) then
+                                  self%symbols, host=self)) then
                iomsg = 'plot: '//iomsg
                return
             endif
@@ -6903,7 +6903,7 @@ contains
             using = 'using'
             sampled = names
             call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, &
-                             self%symbols, sampled=names)
+                             self%symbols, sampled=names, host=self)
             if (iostat /= 0_I4P) then
                iomsg = 'splot: '//iomsg
                return
@@ -7398,25 +7398,25 @@ contains
       endif
       if (label_col > 0_I4P) then
          if (label_col2 > 0_I4P) &
-            call data%table(fields, set_index, every, values, header=headed, labels=labels2, label=label_field2)
+            call data%table(fields, set_index, every, values, header=headed, labels=labels2, label=label_field2, host=self)
          if (tic_col > 0_I4P) &
-            call data%table(fields, set_index, every, values, header=headed, labels=ticlabels, label=tic_field)
+            call data%table(fields, set_index, every, values, header=headed, labels=ticlabels, label=tic_field, host=self)
          if (z_read .and. (smooth3d_on() .or. dz_read)) then
             call data%table([fields, wfield, zfield], set_index, every, values, header=headed, labels=xlabels, &
-                            label=label_field, sets=row_sets)
+                            label=label_field, sets=row_sets, host=self)
          elseif (z_read) then
             call data%table([fields, zfield], set_index, every, values, header=headed, labels=xlabels, &
-                            label=label_field, sets=row_sets)
+                            label=label_field, sets=row_sets, host=self)
          else
-            call data%table(fields, set_index, every, values, header=headed, labels=xlabels, label=label_field)
+            call data%table(fields, set_index, every, values, header=headed, labels=xlabels, label=label_field, host=self)
          endif
       else
          if (z_read .and. (smooth3d_on() .or. dz_read)) then
-            call data%table([fields, wfield, zfield], set_index, every, values, header=headed, sets=row_sets)
+            call data%table([fields, wfield, zfield], set_index, every, values, header=headed, sets=row_sets, host=self)
          elseif (z_read) then
-            call data%table([fields, zfield], set_index, every, values, header=headed, sets=row_sets)
+            call data%table([fields, zfield], set_index, every, values, header=headed, sets=row_sets, host=self)
          else
-            call data%table(fields, set_index, every, values, header=headed)
+            call data%table(fields, set_index, every, values, header=headed, host=self)
          endif
          if (allocated(xlabels)) deallocate(xlabels)
       endif
@@ -7496,7 +7496,7 @@ contains
                   integer(I4P) :: r !< Row.
 
                   do r = 1_I4P, size(x, kind=I4P)
-                     x(r) = panel%link_maps(2)%value_at(x(r))
+                     x(r) = panel%link_maps(2)%value_at(x(r), host=self)
                   enddo
                endblock
             endif
@@ -7508,7 +7508,7 @@ contains
                   integer(I4P) :: r !< Row.
 
                   do r = 1_I4P, size(y, kind=I4P)
-                     y(r) = panel%link_maps(4)%value_at(y(r))
+                     y(r) = panel%link_maps(4)%value_at(y(r), host=self)
                   enddo
                endblock
             endif
@@ -8116,7 +8116,7 @@ contains
          return
       endif
       call self%symbols%evaluate_constant(value, typed, iostat, iomsg, &
-                                          degrees=self%figure%panels(self%figure%current)%degrees)
+                                          degrees=self%figure%panels(self%figure%current)%degrees, host=self)
       if (iostat /= 0_I4P) then
          iomsg = 'plot: watch: '//iomsg
          return
@@ -8256,14 +8256,14 @@ contains
       spec = rest
       if (len(sampled) > 0 .and. pseudo /= 4_I4P) then
          call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols, &
-                          sampled=sampled)
+                          sampled=sampled, host=self)
          if (iostat == 0_I4P) call parse_using(zspec, zfields, iostat, iomsg, &
                                                self%figure%panels(self%figure%current)%degrees, self%symbols, &
-                                               sampled=sampled)
+                                               sampled=sampled, host=self)
       else
-         call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols)
+         call parse_using(spec, fields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, self%symbols, host=self)
          if (iostat == 0_I4P) call parse_using(zspec, zfields, iostat, iomsg, &
-                                               self%figure%panels(self%figure%current)%degrees, self%symbols)
+                                               self%figure%panels(self%figure%current)%degrees, self%symbols, host=self)
       endif
       if (iostat /= 0_I4P) then
          iomsg = 'splot: '//iomsg
@@ -8276,10 +8276,10 @@ contains
       if (len(smooth3d) > 0) then
          if (smooth3d == 'acsplines' .and. n >= 4_I4P) then
             call parse_using(trim(parts(4)), zfields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, &
-                             self%symbols)
+                             self%symbols, host=self)
          else
             call parse_using('(1)', zfields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, &
-                             self%symbols)
+                             self%symbols, host=self)
          endif
          if (iostat /= 0_I4P) then
             iomsg = 'splot: '//iomsg
@@ -8289,10 +8289,10 @@ contains
       elseif (with == 'vectors' .and. n >= 6_I4P) then
          if (len(sampled) > 0 .and. pseudo /= 4_I4P) then
             call parse_using(trim(parts(6)), zfields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, &
-                             self%symbols, sampled=sampled)
+                             self%symbols, sampled=sampled, host=self)
          else
             call parse_using(trim(parts(6)), zfields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, &
-                             self%symbols)
+                             self%symbols, host=self)
          endif
          if (iostat /= 0_I4P) then
             iomsg = 'splot: '//iomsg
@@ -8584,10 +8584,10 @@ contains
       header = header .or. data%header_row
       if (has_table_if) then
          call data%table_lines(used, set_index, every, header, self%table_sep, is_datablock(self%table_file), lines, &
-                               condition=table_if, markdown=markdown, titles=heads)
+                               condition=table_if, markdown=markdown, titles=heads, host=self)
       else
          call data%table_lines(used, set_index, every, header, self%table_sep, is_datablock(self%table_file), lines, &
-                               markdown=markdown, titles=heads)
+                               markdown=markdown, titles=heads, host=self)
       endif
       if (is_datablock(self%table_file)) then
          call self%symbols%string_of(self%table_file, old, found)
@@ -8850,7 +8850,7 @@ contains
             if (i < size(tokens, kind=I4P)) then
                if (tokens(i + 1_I4P)%text == 'bs') then
                   i = i + 1_I4P
-                  if (.not. next_integer(tokens, i, bs, iostat, iomsg, self%symbols)) return
+                  if (.not. next_integer(tokens, i, bs, iostat, iomsg, self%symbols, host=self)) return
                   if (bs < 0_I4P .or. bs > size(self%textbox_drawn, kind=I4P) - 1_I4P) then
                      call fail('plot: labels boxed bs N: N from 0 to '// &
                                int_str(int(size(self%textbox_drawn) - 1, I8P)), iostat, iomsg)
@@ -9074,7 +9074,7 @@ contains
          endif
          i = i + 1_I4P
          piece = tokens(i)%text
-         call self%symbols%constant(piece, v, iostat, iomsg, degrees=self%figure%panels(self%figure%current)%degrees)
+         call self%symbols%constant(piece, v, iostat, iomsg, degrees=self%figure%panels(self%figure%current)%degrees, host=self)
          if (iostat /= 0_I4P) then
             iomsg = 'plot: size: '//iomsg
             return
@@ -9103,7 +9103,7 @@ contains
             return
          endif
       endif
-      if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols)) return
+      if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols, host=self)) return
       ok = .true.
       if (.not. allocated(self%arrow_styles)) return
       do j = 1_I4P, size(self%arrow_styles, kind=I4P)
@@ -9424,7 +9424,7 @@ contains
                endif
                if (.not. to_number(piece, binrange(e))) then
                   status = 1_I4P
-                  if (len(piece) > 0) call self%symbols%constant(piece, binrange(e), status, message)
+                  if (len(piece) > 0) call self%symbols%constant(piece, binrange(e), status, message, host=self)
                   if (status /= 0_I4P) then
                      call fail('plot: binrange needs two numbers, found "['//text//']"', iostat, iomsg)
                      return
@@ -9902,7 +9902,7 @@ contains
       do while (i <= size(tokens, kind=I4P))
          if (tokens(i)%kind == TOKEN_COMMA) exit
          if (is_word(tokens(i)%text, 'lt linetype')) then
-            if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols)) return
+            if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols, host=self)) return
             if (n < 1_I4P) then
                call fail('plot: newhistogram: the linetype starts at 1', iostat, iomsg)
                return
@@ -9917,7 +9917,7 @@ contains
                group_fs = group_fs//' '//tokens(i)%text
             enddo
          elseif (tokens(i)%text == 'at') then
-            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) return
             start = v
          else
             call fail('plot: newhistogram: unsupported option "'//tokens(i)%text//'" ("title", lt N, fs FILL, at X)', &
@@ -10262,7 +10262,7 @@ contains
          call fail('plot: image needs using x:y:z (or a matrix file)', iostat, iomsg)
          return
       endif
-      call data%table(fields, set_index, every, points)
+      call data%table(fields, set_index, every, points, host=self)
       call regular_grid(points(:, 1), points(:, 2), points(:, 3), xs, ys, z, problem)
       if (len(problem) > 0) then
          call fail('plot: image of "'//file//'": '//problem, iostat, iomsg)
@@ -10354,7 +10354,7 @@ contains
                    iostat, iomsg)
          return
       endif
-      call data%table(fields, set_index, every, points)
+      call data%table(fields, set_index, every, points, host=self)
       if (size(fields) == 3) then
          ! one 32-bit ARGB value per pixel (gnuplot's): its bytes the channels, the alpha inverted (gnuplot's "alpha
          ! channel convention": AA = 0 opaque), on the 0-255 scale whatever rgbmax
@@ -10623,8 +10623,8 @@ contains
                enddo
                xs(n) = hi
                do j = 1_I4P, n
-                  ys(j) = yfunctions(f)%value_at(xs(j))
-                  xs(j) = functions(f)%value_at(xs(j))
+                  ys(j) = yfunctions(f)%value_at(xs(j), host=self)
+                  xs(j) = functions(f)%value_at(xs(j), host=self)
                enddo
                call panel%resample(slots(f), xs, ys)
             enddo
@@ -10646,7 +10646,7 @@ contains
             xs(n) = hi
             do f = 1_I4P, size(functions, kind=I4P)
                do j = 1_I4P, n
-                  ys(j) = functions(f)%value_at(xs(j))
+                  ys(j) = functions(f)%value_at(xs(j), host=self)
                enddo
                call panel%resample(slots(f), xs, ys)
             enddo
@@ -10680,7 +10680,7 @@ contains
                                       good)
                      if (.not. good) cycle
                      do j = 1_I4P, n
-                        ys(j) = functions(f)%value_at(grid(j))
+                        ys(j) = functions(f)%value_at(grid(j), host=self)
                      enddo
                      call panel%resample(slots(f), grid, ys)
                   endblock
@@ -10690,9 +10690,9 @@ contains
                if (.not. ok(merge(2_I4P, 1_I4P, series%x2))) cycle
                do j = 1_I4P, n
                   if (series%x2) then
-                     ys(j) = functions(f)%value_at(xs2(j))
+                     ys(j) = functions(f)%value_at(xs2(j), host=self)
                   else
-                     ys(j) = functions(f)%value_at(xs(j))
+                     ys(j) = functions(f)%value_at(xs(j), host=self)
                   endif
                enddo
                if (sharpens(f)) then
@@ -10701,9 +10701,9 @@ contains
                      real(R8P), allocatable :: sy(:) !< Sharpened values.
 
                      if (series%x2) then
-                        call sharpened(functions(f), xs2, ys, sx, sy)
+                        call sharpened(functions(f), xs2, ys, sx, sy, host=self)
                      else
-                        call sharpened(functions(f), xs, ys, sx, sy)
+                        call sharpened(functions(f), xs, ys, sx, sy, host=self)
                      endif
                      call panel%resample(slots(f), sx, sy)
                   endblock
@@ -10823,7 +10823,7 @@ contains
          typed%s = arg%text
       else
          call self%symbols%evaluate_constant(tokens(i)%text, typed, iostat, iomsg, &
-                                             degrees=self%figure%panels(self%figure%current)%degrees)
+                                             degrees=self%figure%panels(self%figure%current)%degrees, host=self)
          if (iostat /= 0_I4P) then
             iomsg = 'call: '//iomsg
             return
@@ -11210,7 +11210,7 @@ contains
    !< segment (within 3e-8) dropped; WATCH_N holds hit k as the complex x + iy; with `set style watchpoint labels`,
    !< each hit gets a label "x : y" (the axes' tick formats, %.3h for gnuplot's default) with a point, tagged
    !< WATCH_TAG + k (`nlabels` of them, unset by the caller after the output).
-   class(script_object),          intent(inout) :: self    !< Interpreter.
+   class(script_object),          intent(inout), target :: self !< Interpreter (the host of the figure's link maps).
    integer(I4P),                  intent(out)   :: nlabels !< Labels added.
    integer(I4P),                  intent(out)   :: iostat  !< 0 on success.
    character(len=:), allocatable, intent(out)   :: iomsg   !< Error message.
@@ -11225,7 +11225,10 @@ contains
    iostat = 0_I4P
    iomsg = ''
    nlabels = 0_I4P
+   ! the link maps (`set link ... via`, `set nonlinear`) may call this interpreter's function blocks
+   self%figure%host => self
    call self%figure%measure
+   self%figure%host => null()
    do k = 1_I4P, size(self%watches, kind=I4P)
       associate(w => self%watches(k))
          if (allocated(w%hits)) deallocate(w%hits)
@@ -11420,7 +11423,7 @@ contains
             write(error_unit, '(A)') 'Plot title:'//TAB//title
             last = w%series
          endif
-         call self%symbols%evaluate_constant('sprintf("%.4g", '//real_text(w%target)//')', typed, iostat, iomsg)
+         call self%symbols%evaluate_constant('sprintf("%.4g", '//real_text(w%target)//')', typed, iostat, iomsg, host=self)
          if (iostat /= 0_I4P) return
          write(error_unit, '(A)') TAB//'Watch '//trim(int_str(int(w%number, I8P)))//' target '//'xyz'(w%axis:w%axis)// &
                                   ' = '//typed%s//' '//TAB//'('//trim(int_str(int(size(w%hits, 2), I8P)))//' hits)'
@@ -11431,9 +11434,9 @@ contains
                character(len=:), allocatable :: both !< "x : y" expression.
 
                both = hit_text(self, w, j)
-               call self%symbols%evaluate_constant(both(1:index(both, '." : ".') - 1), xs, iostat, iomsg)
+               call self%symbols%evaluate_constant(both(1:index(both, '." : ".') - 1), xs, iostat, iomsg, host=self)
                if (iostat /= 0_I4P) return
-               call self%symbols%evaluate_constant(both(index(both, '." : ".') + 7:), ys, iostat, iomsg)
+               call self%symbols%evaluate_constant(both(index(both, '." : ".') + 7:), ys, iostat, iomsg, host=self)
                if (iostat /= 0_I4P) return
                write(error_unit, '(A)') TAB//TAB//'hit '//trim(int_str(int(j, I8P)))//TAB//'x '//xs%s//'  y '//ys%s
             endblock
@@ -11490,7 +11493,7 @@ contains
    else
       last = expression_end(tokens, 1_I4P)
       call self%symbols%constant(expression_source(tokens(1:last)), seconds, iostat, iomsg, &
-                                 degrees=self%figure%panels(self%figure%current)%degrees)
+                                 degrees=self%figure%panels(self%figure%current)%degrees, host=self)
       if (iostat /= 0_I4P) then
          iomsg = 'pause: '//iomsg
          return
@@ -12211,13 +12214,13 @@ contains
                character(len=:), allocatable :: message !< Not a constant.
                integer(I4P)                  :: status  !< Constant status.
 
-               call self%symbols%constant(tokens(i)%text, v, status, message)
+               call self%symbols%constant(tokens(i)%text, v, status, message, host=self)
                found = status == 0_I4P
             endblock
          endif
          if (to_number(tokens(i)%text, v) .or. scan(tokens(i)%text(1:1), '0123456789(') > 0 .or. found) then
             k = i - 1_I4P
-            if (.not. next_integer(tokens, k, tag, iostat, iomsg, self%symbols)) return
+            if (.not. next_integer(tokens, k, tag, iostat, iomsg, self%symbols, host=self)) return
             if (tag < 1_I4P) then
                call fail('set '//option//': the tag must be positive', iostat, iomsg)
                return
@@ -12382,7 +12385,7 @@ contains
       integer(I4P)       :: j     !< Style counter.
       type(arrow_object) :: style !< The style.
 
-      if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols)) return
+      if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols, host=self)) return
       do j = 1_I4P, size(self%arrow_styles, kind=I4P)
          if (self%arrow_styles(j)%tag == n) then
             style = self%arrow_styles(j)
@@ -12680,7 +12683,7 @@ contains
             if (i < size(tokens, kind=I4P)) then
                if (tokens(i + 1_I4P)%text == 'by') then
                   i = i + 1_I4P
-                  if (.not. next_real(tokens, i, label%rotate, iostat, iomsg, self%symbols)) return
+                  if (.not. next_real(tokens, i, label%rotate, iostat, iomsg, self%symbols, host=self)) return
                endif
             endif
          elseif (word == 'front' .or. word == 'back') then
@@ -12704,7 +12707,7 @@ contains
                if (.not. is_line_option(tokens(i + 1_I4P)%text)) exit
                i = i + 1_I4P
                if (.not. line_option(tokens, i, line, iostat, iomsg, self%figure%panels(self%figure%current)% &
-                                     linecolors, self%symbols)) return
+                                     linecolors, self%symbols, host=self)) return
             enddo
             if (allocated(line%pt)) label%pt = line%pt
             if (allocated(line%ps)) label%ps = line%ps
@@ -12719,7 +12722,7 @@ contains
                if (i < size(tokens, kind=I4P)) then
                   if (tokens(i + 1_I4P)%text == 'bs') then
                      i = i + 1_I4P
-                     if (.not. next_integer(tokens, i, bs, iostat, iomsg, self%symbols)) return
+                     if (.not. next_integer(tokens, i, bs, iostat, iomsg, self%symbols, host=self)) return
                      if (bs < 0_I4P .or. bs > 3_I4P) then
                         call fail('set label: boxed bs N: N from 0 to 3', iostat, iomsg)
                         return
@@ -12818,7 +12821,7 @@ contains
                integer(I4P)            :: n     !< Line style.
                type(line_style_object) :: probe !< Its line.
 
-               if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols, host=self)) return
                call apply_line_style(self%line_styles, n, probe, self%figure%panels(self%figure%current)%linecolors)
                if (allocated(probe%lc)) arrow%color = probe%lc
                if (allocated(probe%lw)) arrow%lw = probe%lw
@@ -12836,7 +12839,7 @@ contains
             arrow%front = word == 'front'
          elseif (is_line_option(word)) then
             if (.not. line_option(tokens, i, line, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, &
-                                  self%symbols)) return
+                                  self%symbols, host=self)) return
             if (allocated(line%lc)) arrow%color = line%lc
             if (allocated(line%lw)) arrow%lw = line%lw
             if (allocated(line%dt)) then
@@ -12966,7 +12969,7 @@ contains
             if (iostat == 0_I4P) call self%range_value(trim(adjustl(tokens(i)%text(k + 1_I4P:))), object%arc(2), iostat, &
                                                        iomsg)
          elseif (word == 'angle') then
-            if (.not. next_real(tokens, i, object%angle, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(tokens, i, object%angle, iostat, iomsg, self%symbols, host=self)) return
          elseif (word == 'units') then
             i = i + 1_I4P
             if (i <= size(tokens, kind=I4P)) then
@@ -12990,7 +12993,7 @@ contains
                real(R8P)               :: v     !< Style number.
                type(line_style_object) :: probe !< A style.
 
-               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) then
+               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) then
                   iomsg = 'set object: fc ls: '//iomsg
                   return
                endif
@@ -13045,7 +13048,7 @@ contains
                      character(len=32) :: text !< Its text.
 
                      k = i - 1_I4P
-                     if (next_real(tokens, k, v, iostat, iomsg, self%symbols)) then
+                     if (next_real(tokens, k, v, iostat, iomsg, self%symbols, host=self)) then
                         i = k
                         write(text, '(G0)') v
                         fill = fill//' '//trim(adjustl(text))
@@ -13078,9 +13081,9 @@ contains
                return
             endif
          elseif (word == 'lw' .or. keyword(word, 'linewidth', 5_I4P)) then
-            if (.not. next_real(tokens, i, object%style%linewidth, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(tokens, i, object%style%linewidth, iostat, iomsg, self%symbols, host=self)) return
          elseif (word == 'dt' .or. keyword(word, 'dashtype', 5_I4P)) then
-            if (.not. next_integer(tokens, i, k, iostat, iomsg, self%symbols)) return
+            if (.not. next_integer(tokens, i, k, iostat, iomsg, self%symbols, host=self)) return
             if (k < 1_I4P .or. k > 5_I4P) then
                call fail('set '//option//': dash types 1 to 5', iostat, iomsg)
                return
@@ -13136,7 +13139,7 @@ contains
       copy = tokens
       if (.not. (copy(i)%text == 'lt' .or. keyword(copy(i)%text, 'linetype', 5_I4P))) copy(i)%text = 'lc'
       if (.not. line_option(copy, i, probe, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, &
-                            self%symbols)) return
+                            self%symbols, host=self)) return
       if (allocated(probe%lc)) color = probe%lc
       palette_read = probe%palette
       if (present(palette_ok)) then
@@ -13185,7 +13188,7 @@ contains
    subroutine range_value(self, text, v, iostat, iomsg)
    !< Value of a range end: a number, a constant expression (`2*pi`, user variables), or a string: a time read with the
    !< timefmt (`set xrange ["2024-03-01":"2024-03-02"]` on a time axis).
-   class(script_object),          intent(in)  :: self      !< Interpreter.
+   class(script_object),          intent(inout) :: self    !< Interpreter.
    character(len=*),              intent(in)  :: text      !< End text.
    real(R8P),                     intent(out) :: v         !< Value.
    integer(I4P),                  intent(out) :: iostat    !< 0 on success.
@@ -13198,14 +13201,14 @@ contains
    iomsg = ''
    if (to_number(text, v)) return
    call self%symbols%text_of(text, value, is_string, iostat, iomsg, &
-                             degrees=self%figure%panels(self%figure%current)%degrees)
+                             degrees=self%figure%panels(self%figure%current)%degrees, host=self)
    if (iostat /= 0_I4P) return
    if (is_string) then
       call strptime(self%timefmt, value, v, ok)
       if (.not. ok) call fail('the time "'//value//'" does not match the timefmt "'//self%timefmt//'"', iostat, iomsg)
       return
    endif
-   call self%symbols%constant(text, v, iostat, iomsg, degrees=self%figure%panels(self%figure%current)%degrees)
+   call self%symbols%constant(text, v, iostat, iomsg, degrees=self%figure%panels(self%figure%current)%degrees, host=self)
    endsubroutine range_value
 
    subroutine set_time_data(self, option, on)
@@ -13285,8 +13288,9 @@ contains
    endsubroutine register_file
 
    subroutine save_output(self, iostat, iomsg)
-   !< Render the figure to the current output; the format follows its extension.
-   class(script_object),          intent(inout) :: self    !< Interpreter.
+   !< Render the figure to the current output; the format follows its extension. The figure's link maps run in this
+   !< interpreter meanwhile (they may call its function blocks): its `host`, null again after.
+   class(script_object),          intent(inout), target :: self !< Interpreter.
    integer(I4P),                  intent(out)   :: iostat  !< 0 on success.
    character(len=:), allocatable, intent(out)   :: iomsg   !< Error message.
    integer(I4P)                                 :: refresh !< Figure refresh to restore.
@@ -13295,7 +13299,9 @@ contains
    iomsg = ''
    if (self%term_name == 'unknown') then
       ! nothing written: the figure laid out for its ranges
+      self%figure%host => self
       call self%figure%measure
+      self%figure%host => null()
       call plot_ranges(self)
       return
    endif
@@ -13310,7 +13316,9 @@ contains
    self%figure%clear_screen = self%live_refresh > 0_I4P
    refresh = self%figure%refresh
    if (refresh == 0_I4P) call self%figure%set_refresh(self%live_refresh)
+   self%figure%host => self
    call self%figure%save(self%output, iostat=iostat, iomsg=iomsg)
+   self%figure%host => null()
    call self%figure%set_refresh(refresh)
    if (iostat /= 0_I4P) return
    self%drew = .true.
@@ -13478,7 +13486,7 @@ contains
          v = 1.0_R8P
          if (size(tokens) > 1) then
             i = 1_I4P
-            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) then
+            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) then
                iomsg = 'set pointsize: '//iomsg
                return
             endif
@@ -14380,7 +14388,7 @@ contains
                   real(R8P)    :: v !< Depth.
 
                   i = 1_I4P
-                  if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) return
+                  if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) return
                   panel%boxdepth = v
                   if (.not. no_more(tokens, i + 1_I4P, iostat, iomsg)) return
                endblock
@@ -14400,7 +14408,7 @@ contains
          endif
          i = 2_I4P
          if (tokens(2)%text == 'auto') then
-            if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols)) return
+            if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols, host=self)) return
             panel%cfill_mode = 0_I4P
             panel%cfill_n = max(1_I4P, min(n, 100_I4P))
          elseif (tokens(2)%text == 'ztics') then
@@ -14410,7 +14418,7 @@ contains
          elseif (keyword(tokens(2)%text, 'palette', 3_I4P)) then
             panel%cfill_lt = -1_I4P
          elseif (keyword(tokens(2)%text, 'firstlinetype', 5_I4P)) then
-            if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols)) return
+            if (.not. next_integer(tokens, i, n, iostat, iomsg, self%symbols, host=self)) return
             panel%cfill_lt = n
          else
             call fail('set contourfill: unrecognized option "'//tokens(2)%text//'"', iostat, iomsg)
@@ -14507,7 +14515,7 @@ contains
          if (i > size(tokens, kind=I4P)) return
          last = expression_end(tokens, i)
          call self%symbols%constant(expression_source(tokens(i:last)), v, iostat, iomsg, &
-                                    degrees=self%figure%panels(self%figure%current)%degrees)
+                                    degrees=self%figure%panels(self%figure%current)%degrees, host=self)
          if (iostat /= 0_I4P) then
             iomsg = 'set pointintervalbox: '//iomsg
             return
@@ -14572,12 +14580,12 @@ contains
             case ('defaults')
                view%hidden_offset = 1_I4P
             case ('offset')
-               if (.not. next_integer(tokens, i, k, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(tokens, i, k, iostat, iomsg, self%symbols, host=self)) return
                view%hidden_offset = k
             case ('nooffset')
                view%hidden_offset = 0_I4P
             case ('trianglepattern', 'undefined')
-               if (.not. next_integer(tokens, i, k, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(tokens, i, k, iostat, iomsg, self%symbols, host=self)) return
             case ('noundefined', 'altdiagonal', 'noaltdiagonal', 'bentover', 'nobentover', 'front', 'back')
                continue
             case default
@@ -14637,7 +14645,7 @@ contains
       endif
       last = expression_end(tokens, i)
       call self%symbols%constant(expression_source(tokens(i:last)), v, iostat, iomsg, &
-                                 degrees=self%figure%panels(self%figure%current)%degrees)
+                                 degrees=self%figure%panels(self%figure%current)%degrees, host=self)
       if (iostat /= 0_I4P) then
          iomsg = 'set multiplot: '//iomsg
          return
@@ -14849,7 +14857,7 @@ contains
                s = s + 1_I4P
                copy = tokens
                copy(s)%text = 'lc'
-               if (.not. line_option(copy, s, probe, iostat, iomsg, panel%linecolors, self%symbols)) return
+               if (.not. line_option(copy, s, probe, iostat, iomsg, panel%linecolors, self%symbols, host=self)) return
                if (.not. allocated(probe%lc)) cycle
                if (index(probe%lc, '*') == 1) then
                   call fail('set style histogram title: variable and palette colors do not apply', iostat, iomsg)
@@ -14858,12 +14866,12 @@ contains
                panel%hist_title_color = probe%lc
             elseif (tokens(s + 1_I4P)%text == 'offset') then
                s = s + 1_I4P
-               if (.not. next_real(tokens, s, v(1), iostat, iomsg, self%symbols)) return
+               if (.not. next_real(tokens, s, v(1), iostat, iomsg, self%symbols, host=self)) return
                v(2) = 0.0_R8P
                if (s < size(tokens, kind=I4P)) then
                   if (tokens(s + 1_I4P)%kind == TOKEN_COMMA) then
                      s = s + 1_I4P
-                     if (.not. next_real(tokens, s, v(2), iostat, iomsg, self%symbols)) return
+                     if (.not. next_real(tokens, s, v(2), iostat, iomsg, self%symbols, host=self)) return
                   endif
                endif
                panel%hist_title_offset = v
@@ -14907,7 +14915,7 @@ contains
             elseif (is_word(tokens(s)%text, 'front back')) then
                continue
             elseif (is_line_option(tokens(s)%text)) then
-               if (.not. line_option(tokens, s, probe, iostat, iomsg, panel%linecolors, self%symbols)) return
+               if (.not. line_option(tokens, s, probe, iostat, iomsg, panel%linecolors, self%symbols, host=self)) return
                if (allocated(probe%lc)) then
                   if (index(probe%lc, '*') == 1) then
                      call fail('set errorbars: variable and palette colors do not apply', iostat, iomsg)
@@ -15113,19 +15121,19 @@ contains
                      i = i + 1_I4P
                   endif
                endif
-               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) then
+               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) then
                   iomsg = 'set jitter: overlap: '//iomsg
                   return
                endif
                panel%jitter_overlap = v
             elseif (tokens(i)%text == 'spread') then
-               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) then
+               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) then
                   iomsg = 'set jitter: spread: '//iomsg
                   return
                endif
                panel%jitter_spread = merge(v, 1.0_R8P, v > 0.0_R8P)
             elseif (tokens(i)%text == 'wrap') then
-               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) then
+               if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) then
                   iomsg = 'set jitter: wrap: '//iomsg
                   return
                endif
@@ -15173,7 +15181,7 @@ contains
             elseif (is_word(tokens(i)%text, 'rotate norotate')) then
                panel%stamp_rotate = tokens(i)%text == 'rotate'
             elseif (tokens(i)%text == 'offset') then
-               if (.not. next_real(tokens, i, v(1), iostat, iomsg, self%symbols)) then
+               if (.not. next_real(tokens, i, v(1), iostat, iomsg, self%symbols, host=self)) then
                   iomsg = 'set timestamp: offset: '//iomsg
                   return
                endif
@@ -15181,7 +15189,7 @@ contains
                if (i < size(tokens, kind=I4P)) then
                   if (tokens(i + 1_I4P)%kind == TOKEN_COMMA) then
                      i = i + 1_I4P
-                     if (.not. next_real(tokens, i, v(2), iostat, iomsg, self%symbols)) then
+                     if (.not. next_real(tokens, i, v(2), iostat, iomsg, self%symbols, host=self)) then
                         iomsg = 'set timestamp: offset: '//iomsg
                         return
                      endif
@@ -15196,7 +15204,7 @@ contains
             else
                copy = tokens
                copy(i)%text = 'lc'
-               if (.not. line_option(copy, i, probe, iostat, iomsg, panel%linecolors, self%symbols)) return
+               if (.not. line_option(copy, i, probe, iostat, iomsg, panel%linecolors, self%symbols, host=self)) return
                if (allocated(probe%lc)) then
                   if (index(probe%lc, '*') == 1 .or. len(probe%lc) > len(panel%stamp_color)) then
                      call fail('set timestamp: textcolor: variable and palette colors do not apply', iostat, iomsg)
@@ -15226,7 +15234,7 @@ contains
             graph(k) = tokens(i + 1_I4P)%text == 'graph'
             i = i + 1_I4P
          endif
-         if (.not. next_real(tokens, i, v(k), iostat, iomsg, self%symbols)) then
+         if (.not. next_real(tokens, i, v(k), iostat, iomsg, self%symbols, host=self)) then
             iomsg = 'set offsets: '//iomsg
             return
          endif
@@ -15288,7 +15296,7 @@ contains
       block
          real(R8P) :: v !< Linetype, as read.
 
-         if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) then
+         if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) then
             iomsg = 'set linetype: '//iomsg
             return
          endif
@@ -15309,7 +15317,7 @@ contains
             return
          endif
          if (.not. line_option(tokens, i, lt, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, &
-                               self%symbols)) then
+                               self%symbols, host=self)) then
             iomsg = 'set linetype: '//iomsg
             return
          endif
@@ -15414,17 +15422,17 @@ contains
             if (k < size(tokens, kind=I4P)) then
                if (is_word(tokens(k + 1_I4P)%text, 'character char')) k = k + 1_I4P
             endif
-            if (.not. next_real(tokens, k, offset(1), iostat, iomsg, self%symbols)) return
+            if (.not. next_real(tokens, k, offset(1), iostat, iomsg, self%symbols, host=self)) return
             offset(2) = 0.0_R8P
             if (k < size(tokens, kind=I4P)) then
                if (tokens(k + 1_I4P)%kind == TOKEN_COMMA) then
                   k = k + 1_I4P
-                  if (.not. next_real(tokens, k, offset(2), iostat, iomsg, self%symbols)) return
+                  if (.not. next_real(tokens, k, offset(2), iostat, iomsg, self%symbols, host=self)) return
                   ! a third (z) offset is gnuplot's 3D one
                   if (k < size(tokens, kind=I4P)) then
                      if (tokens(k + 1_I4P)%kind == TOKEN_COMMA) then
                         k = k + 1_I4P
-                        if (.not. next_real(tokens, k, z, iostat, iomsg, self%symbols)) return
+                        if (.not. next_real(tokens, k, z, iostat, iomsg, self%symbols, host=self)) return
                      endif
                   endif
                endif
@@ -15452,7 +15460,7 @@ contains
                      panel%label_parallel(axis) = .true.
                   elseif (tokens(k + 1_I4P)%text == 'by') then
                      k = k + 1_I4P
-                     if (.not. next_real(tokens, k, panel%label_rotate(axis), iostat, iomsg, self%symbols)) then
+                     if (.not. next_real(tokens, k, panel%label_rotate(axis), iostat, iomsg, self%symbols, host=self)) then
                         iomsg = 'set '//tokens(1)%text//': rotate by: '//iomsg
                         return
                      endif
@@ -15510,13 +15518,13 @@ contains
       if (k <= size(toks, kind=I4P)) then
          if (to_number(toks(k)%text, v) .or. scan(toks(k)%text(1:1), '(') > 0) then
             k = k - 1_I4P
-            if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+            if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
             new%rows = n
             new%cols = n
             if (k < size(toks, kind=I4P)) then
                if (toks(k + 1_I4P)%kind == TOKEN_COMMA) then
                   k = k + 1_I4P
-                  if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+                  if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                   new%cols = n
                endif
             endif
@@ -15529,7 +15537,7 @@ contains
             new%mode = DGRID_QNORM
             if (k < size(toks, kind=I4P)) then
                if (to_number(toks(k + 1_I4P)%text, v)) then
-                  if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+                  if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                   new%norm = n
                endif
             endif
@@ -15556,12 +15564,12 @@ contains
             endif
             if (k < size(toks, kind=I4P)) then
                if (to_number(toks(k + 1_I4P)%text, v) .or. toks(k + 1_I4P)%text(1:1) == '(') then
-                  if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols)) return
+                  if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)) return
                   new%scale = v
                   if (k < size(toks, kind=I4P)) then
                      if (toks(k + 1_I4P)%kind == TOKEN_COMMA) then
                         k = k + 1_I4P
-                        if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols)) return
+                        if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)) return
                         new%scale(2) = v
                      endif
                   endif
@@ -15608,10 +15616,10 @@ contains
          k = 2_I4P
          do while (k <= size(toks, kind=I4P))
             if (keyword(toks(k)%text, 'points', 1_I4P)) then
-               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                cnt%npoints = max(1_I4P, n)
             elseif (keyword(toks(k)%text, 'firstlinetype', 5_I4P)) then
-               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                cnt%firstlinetype = n
             elseif (keyword(toks(k)%text, 'sorted', 4_I4P)) then
                cnt%sorted = .true.
@@ -15624,7 +15632,7 @@ contains
             elseif (keyword(toks(k)%text, 'bspline', 1_I4P)) then
                cnt%kind = CONTOUR_BSPLINE
             elseif (keyword(toks(k)%text, 'order', 1_I4P)) then
-               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                if (n < 2_I4P .or. n > 10_I4P) then
                   call fail('set cntrparam: bspline order must be in [2..10] range', iostat, iomsg)
                   return
@@ -15641,7 +15649,7 @@ contains
                   ! the numbers comma separated to the end
                   allocate(list(0))
                   do
-                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols)) then
+                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)) then
                         iomsg = 'set cntrparam: '//iomsg
                         return
                      endif
@@ -15673,13 +15681,13 @@ contains
                   cnt%levels_kind = LEVELS_AUTO
                   if (k < size(toks, kind=I4P)) then
                      if (toks(k + 1_I4P)%kind == TOKEN_WORD .and. .not. is_cntrparam_word(toks(k + 1_I4P)%text)) then
-                        if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+                        if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                         cnt%levels = n
                      endif
                   endif
                else
                   k = k - 1_I4P
-                  if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+                  if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                   if (cnt%levels_kind /= LEVELS_DISCRETE) cnt%levels = n
                endif
             else
@@ -15718,10 +15726,10 @@ contains
             elseif (keyword(toks(k)%text, 'onecolor', 3_I4P)) then
                cnt%onecolor = .true.
             elseif (toks(k)%text == 'start') then
-               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                cnt%label_start = n
             elseif (keyword(toks(k)%text, 'interval', 3_I4P)) then
-               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                cnt%label_interval = n
             else
                call fail('set cntrlabel: unexpected "'//toks(k)%text//'" (format, font, start, interval, onecolor)', &
@@ -15768,7 +15776,7 @@ contains
                pm%at = toks(k)%text
                if (k == 3_I4P) pm%implicit = .true.
             elseif (keyword(w, 'interpolate', 6_I4P)) then
-               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                pm%interp(1) = n
                if (k >= size(toks, kind=I4P)) then
                   call fail('set pm3d: interpolate needs N,M', iostat, iomsg)
@@ -15779,7 +15787,7 @@ contains
                   return
                endif
                k = k + 1_I4P
-               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(toks, k, n, iostat, iomsg, self%symbols, host=self)) return
                pm%interp(2) = n
             elseif (keyword(w, 'corners2color', 9_I4P) .or. w == 'c2c') then
                if (k == size(toks, kind=I4P)) then
@@ -15848,7 +15856,7 @@ contains
                      type(line_style_object) :: probe !< Line properties read.
 
                      if (.not. line_option(toks, k, probe, iostat, iomsg, &
-                                           self%figure%panels(self%figure%current)%linecolors, self%symbols)) then
+                                           self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)) then
                         iomsg = 'set pm3d: border: '//iomsg
                         return
                      endif
@@ -15898,15 +15906,15 @@ contains
                do while (k < size(toks, kind=I4P))
                   if (toks(k + 1_I4P)%text == 'primary') then
                      k = k + 1_I4P
-                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols)) return
+                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)) return
                      pm%strength = min(1.0_R8P, max(0.0_R8P, v))
                   elseif (keyword(toks(k + 1_I4P)%text, 'specular', 4_I4P)) then
                      k = k + 1_I4P
-                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols)) return
+                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)) return
                      pm%spec = min(1.0_R8P, max(0.0_R8P, v))
                   elseif (toks(k + 1_I4P)%text == 'spec2') then
                      k = k + 1_I4P
-                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols)) return
+                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)) return
                      pm%spec2 = min(1.0_R8P, max(0.0_R8P, v))
                   else
                      exit
@@ -15918,15 +15926,15 @@ contains
                   select case (toks(k + 1_I4P)%text)
                   case ('rot_x')
                      k = k + 1_I4P
-                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols)) return
+                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)) return
                      pm%spot_rot(1) = v
                   case ('rot_z')
                      k = k + 1_I4P
-                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols)) return
+                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)) return
                      pm%spot_rot(2) = v
                   case ('Phong')
                      k = k + 1_I4P
-                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols)) return
+                     if (.not. next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)) return
                      pm%spot_phong = abs(v)
                   case ('default')
                      k = k + 1_I4P
@@ -15943,7 +15951,7 @@ contains
                         copy = toks
                         copy(k)%text = 'lc'
                         if (.not. line_option(copy, k, probe, iostat, iomsg, &
-                                              self%figure%panels(self%figure%current)%linecolors, self%symbols)) then
+                                              self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)) then
                            iomsg = 'set pm3d spotlight: '//iomsg
                            return
                         endif
@@ -15991,7 +15999,7 @@ contains
                   return
                endif
                i = 3_I4P
-               if (.not. next_real(toks, i, view%map_scale, iostat, iomsg, self%symbols)) return
+               if (.not. next_real(toks, i, view%map_scale, iostat, iomsg, self%symbols, host=self)) return
             endif
             if (.not. no_more(toks, i + 1_I4P, iostat, iomsg)) return
          case ('equal')
@@ -16009,7 +16017,7 @@ contains
             view%equal = 0_I4P
          case ('azimuth')
             i = 2_I4P
-            if (.not. next_real(toks, i, view%azimuth, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(toks, i, view%azimuth, iostat, iomsg, self%symbols, host=self)) return
             if (.not. no_more(toks, i + 1_I4P, iostat, iomsg)) return
          case ('projection')
             if (size(toks) < 3) then
@@ -16037,7 +16045,7 @@ contains
                   call fail('set view: at most ROT_X, ROT_Z, SCALE, SCALE_Z', iostat, iomsg)
                   return
                endif
-               if (.not. next_real(toks, i, v, iostat, iomsg, self%symbols)) then
+               if (.not. next_real(toks, i, v, iostat, iomsg, self%symbols, host=self)) then
                   iomsg = 'set view: '//iomsg
                   return
                endif
@@ -16086,11 +16094,11 @@ contains
          endif
          if (toks(2)%text == 'at') then
             i = 2_I4P
-            if (.not. next_real(toks, i, view%xyplane_z, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(toks, i, view%xyplane_z, iostat, iomsg, self%symbols, host=self)) return
             view%xyplane_at = .true.
          else
             if (toks(2)%text == 'relative') i = 2_I4P
-            if (.not. next_real(toks, i, view%ticslevel, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(toks, i, view%ticslevel, iostat, iomsg, self%symbols, host=self)) return
             view%xyplane_at = .false.
          endif
          if (.not. no_more(toks, i + 1_I4P, iostat, iomsg)) return
@@ -16146,7 +16154,7 @@ contains
                   if (tokens(i)%text == 'char') systems(1) = 'character'
                endif
             endif
-            if (.not. next_real(tokens, i, offset(1), iostat, iomsg, self%symbols)) return
+            if (.not. next_real(tokens, i, offset(1), iostat, iomsg, self%symbols, host=self)) return
             ! the second coordinate in the first's system unless given (gnuplot's get_position_type); without it 0
             systems(2) = systems(1)
             offset(2) = 0.0_R8P
@@ -16161,7 +16169,7 @@ contains
                      if (tokens(i)%text == 'char') systems(2) = 'character'
                   endif
                endif
-               if (.not. next_real(tokens, i, offset(2), iostat, iomsg, self%symbols)) return
+               if (.not. next_real(tokens, i, offset(2), iostat, iomsg, self%symbols, host=self)) return
             endif
          case ('font')
             if (.not. font_spec(self, tokens, i, self%figure%panels(self%figure%current)%title_font, iostat, iomsg)) then
@@ -16282,10 +16290,10 @@ contains
          case ('opaque', 'noopaque')
             call self%figure%set_key_style(opaque=tokens(i)%text == 'opaque')
          case ('samplen')
-            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) return
             call self%figure%set_key_style(samplen=max(0.0_R8P, v))
          case ('width')
-            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) return
             call self%figure%set_key_style(width=v)
          case ('offset')
             ! each coordinate in characters (the default), screen or graph fractions; y in the system of x unless
@@ -16307,7 +16315,7 @@ contains
                      i = i + 1_I4P
                   endselect
                endif
-               if (.not. next_real(tokens, i, xy(1), iostat, iomsg, self%symbols)) return
+               if (.not. next_real(tokens, i, xy(1), iostat, iomsg, self%symbols, host=self)) return
                if (i >= size(tokens, kind=I4P)) then
                   call fail('set key: offset X,Y expected', iostat, iomsg)
                   return
@@ -16331,7 +16339,7 @@ contains
                      i = i + 1_I4P
                   endselect
                endif
-               if (.not. next_real(tokens, i, xy(2), iostat, iomsg, self%symbols)) return
+               if (.not. next_real(tokens, i, xy(2), iostat, iomsg, self%symbols, host=self)) return
                call self%figure%set_key_style(offset=xy)
                self%figure%panels(self%figure%current)%key_offset_unit = units
             endblock
@@ -16397,15 +16405,15 @@ contains
             endassociate
          case ('spacing')
             ! the row spacing, in rows
-            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) return
             self%figure%panels(self%figure%current)%key_spacing = max(0.0_R8P, v)
          case ('height')
             ! characters added to the key height
-            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) return
             self%figure%panels(self%figure%current)%key_height = v
          case ('col', 'cols', 'colu', 'colum', 'column', 'columns')
             ! gnuplot `columns N`: the key in N columns, filled top down
-            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) return
+            if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) return
             self%figure%panels(self%figure%current)%key_columns = min(100_I4P, max(0_I4P, nint(v, I4P)))
          case ('maxrow', 'maxrows', 'maxcol', 'maxcols', 'maxcolu', 'maxcolum', 'maxcolumn', 'maxcolumns')
             ! the most rows of a vertical key, the most columns of a horizontal one; `auto` as many as fit
@@ -16420,7 +16428,7 @@ contains
                   if (keyword(tokens(i + 1_I4P)%text, 'automatic', 1_I4P)) then
                      i = i + 1_I4P
                   else
-                     if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) return
+                     if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) return
                      most = max(0_I4P, nint(v, I4P))
                   endif
                endif
@@ -16454,7 +16462,7 @@ contains
                copy = tokens
                copy(i)%text = 'lc'
                if (.not. line_option(copy, i, probe, iostat, iomsg, self%figure%panels(self%figure%current)% &
-                                     linecolors, self%symbols)) return
+                                     linecolors, self%symbols, host=self)) return
                if (allocated(probe%lc)) then
                   if (index(probe%lc, '*') == 1) then
                      call fail('set key textcolor: palette colors do not apply', iostat, iomsg)
@@ -16469,11 +16477,11 @@ contains
                type(line_style_object) :: probe !< Line read.
 
                if (tokens(i)%text == 'ls' .or. tokens(i)%text == 'linestyle') then
-                  if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) return
+                  if (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) return
                   call apply_line_style(self%line_styles, nint(v, I4P), probe, &
                                         self%figure%panels(self%figure%current)%linecolors)
                elseif (.not. line_option(tokens, i, probe, iostat, iomsg, self%figure%panels(self%figure%current)% &
-                                         linecolors, self%symbols)) then
+                                         linecolors, self%symbols, host=self)) then
                   return
                endif
                associate(panel => self%figure%panels(self%figure%current))
@@ -16761,9 +16769,9 @@ contains
          iomsg = 'set nonlinear: inverse: '//iomsg
          return
       endif
-      logs = near(fwd%value_at(10.0_R8P), 1.0_R8P) .and. near(fwd%value_at(1000.0_R8P), 3.0_R8P) .and. &
-             near(fwd%value_at(0.01_R8P), -2.0_R8P) .and. near(inv%value_at(2.0_R8P), 100.0_R8P) .and. &
-             near(inv%value_at(-1.0_R8P), 0.1_R8P)
+      logs = near(fwd%value_at(10.0_R8P, host=self), 1.0_R8P) .and. near(fwd%value_at(1000.0_R8P, host=self), 3.0_R8P) .and. &
+             near(fwd%value_at(0.01_R8P, host=self), -2.0_R8P) .and. near(inv%value_at(2.0_R8P, host=self), 100.0_R8P) .and. &
+             near(inv%value_at(-1.0_R8P, host=self), 0.1_R8P)
       if (.not. logs) then
          call fail('set nonlinear '//tokens(2)%text//': only a base 10 logarithm (via log10(z) inverse 10**z) is '// &
                    'supported', iostat, iomsg)
@@ -17006,7 +17014,7 @@ contains
                   i = i + 1_I4P
                   if (.not. next_word(tokens, i, word, iostat, iomsg)) return
                   call parse_using(word, pfields, iostat, iomsg, self%figure%panels(self%figure%current)%degrees, &
-                                   self%symbols)
+                                   self%symbols, host=self)
                   if (iostat /= 0_I4P) return
                elseif (keyword(word, 'index', 1_I4P)) then
                   i = i + 1_I4P
@@ -17014,7 +17022,7 @@ contains
                elseif (keyword(word, 'every', 2_I4P)) then
                   i = i + 1_I4P
                   if (.not. next_word(tokens, i, word, iostat, iomsg)) return
-                  call parse_every(word, pevery, iostat, iomsg, self%symbols)
+                  call parse_every(word, pevery, iostat, iomsg, self%symbols, host=self)
                   if (iostat /= 0_I4P) return
                else
                   exit
@@ -17055,7 +17063,7 @@ contains
             do g = 1_I4P, 1025_I4P
                grays(g) = real(g - 1_I4P, R8P) / 1024.0_R8P
                do c = 1_I4P, 3_I4P
-                  comps(c, g) = fe(c)%value_at(grays(g))
+                  comps(c, g) = fe(c)%value_at(grays(g), host=self)
                   if (comps(c, g) /= comps(c, g)) then
                      call fail('set palette functions: undefined at gray = '//gnuplot_real(grays(g)), iostat, iomsg)
                      return
@@ -17089,7 +17097,7 @@ contains
       if (.not. allocated(pfields)) then
          ! gnuplot's default: gray:r:g:b if the rows have a 4th column, else r:g:b
          pfields = plain_columns([1_I4P, 2_I4P, 3_I4P, 4_I4P])
-         call pdata%table(pfields, pindex, pevery, rows, header=self%column_headers)
+         call pdata%table(pfields, pindex, pevery, rows, header=self%column_headers, host=self)
          ! rows without a 4th column are skipped (gnuplot): none left means r:g:b
          if (size(rows, 1) == 0) then
             pfields = plain_columns([1_I4P, 2_I4P, 3_I4P])
@@ -17102,7 +17110,7 @@ contains
          return
       endif
       ! `set datafile columnheaders`: the first row a header, as gnuplot's df_open of the palette file
-      call pdata%table(pfields, pindex, pevery, rows, header=self%column_headers)
+      call pdata%table(pfields, pindex, pevery, rows, header=self%column_headers, host=self)
       n = size(rows, 1, kind=I4P)
       if (n == 0_I4P) then
          call fail('set palette file: no colors in "'//file//'"', iostat, iomsg)
@@ -17246,7 +17254,7 @@ contains
 
             do j = 1_I4P, 2_I4P
                q = 2_I4P * j - 1_I4P
-               if (.not. next_real(tokens, q, pair(j), iostat, iomsg, self%symbols)) then
+               if (.not. next_real(tokens, q, pair(j), iostat, iomsg, self%symbols, host=self)) then
                   call fail('set '//option//': two numbers X,Y expected', iostat, iomsg)
                   return
                endif
@@ -17279,7 +17287,7 @@ contains
             character(len=:), allocatable :: message !< Not a constant.
             integer(I4P)                  :: status  !< Constant status.
 
-            call self%symbols%constant(trim(tokens(2)%text), v, status, message)
+            call self%symbols%constant(trim(tokens(2)%text), v, status, message, host=self)
             if (status /= 0_I4P) then
                call fail('set paxis: an axis number is expected, found "'//tokens(2)%text//'"', iostat, iomsg)
                return
@@ -17362,12 +17370,12 @@ contains
             if (verify(tokens(k)%text(1:1), '0123456789') == 0) then
                ! next_integer reads the token after its index
                k = k - 1_I4P
-               if (.not. next_integer(tokens, k, n, iostat, iomsg, self%symbols)) return
+               if (.not. next_integer(tokens, k, n, iostat, iomsg, self%symbols, host=self)) return
                if (n > 5_I4P .and. n < 1000_I4P) grid%theta_segments = n
                if (k < size(tokens, kind=I4P)) then
                   if (tokens(k + 1_I4P)%kind == TOKEN_COMMA) then
                      k = k + 1_I4P
-                     if (.not. next_integer(tokens, k, n, iostat, iomsg, self%symbols)) return
+                     if (.not. next_integer(tokens, k, n, iostat, iomsg, self%symbols, host=self)) return
                      if (n > 1_I4P .and. n < 101_I4P) grid%r_segments = n
                   endif
                endif
@@ -17380,7 +17388,7 @@ contains
                grid%mode = index('qgceb', tokens(k)%text(1:1), kind=I4P)
                if (tokens(k)%text == 'qnorm' .and. k < size(tokens, kind=I4P)) then
                   if (verify(tokens(k + 1_I4P)%text(1:1), '0123456789') == 0) then
-                     if (.not. next_integer(tokens, k, n, iostat, iomsg, self%symbols)) return
+                     if (.not. next_integer(tokens, k, n, iostat, iomsg, self%symbols, host=self)) return
                      if (n > 0_I4P .and. n < 25_I4P) grid%norm_q = n
                   endif
                endif
@@ -17392,7 +17400,7 @@ contains
                   endif
                endif
             case ('scale')
-               if (.not. next_real(tokens, k, v, iostat, iomsg, self%symbols)) return
+               if (.not. next_real(tokens, k, v, iostat, iomsg, self%symbols, host=self)) return
                grid%scale = v
                if (.not. grid%scale > 0.0_R8P) grid%scale = 1.0_R8P
             case ('theta', 'r')
@@ -17412,7 +17420,8 @@ contains
                      part = trim(adjustl(tokens(k + 1_I4P)%text(index(tokens(k + 1_I4P)%text, ':') + 1:)))
                   endif
                   if (len(part) == 0 .or. part == '*') cycle
-                  call self%symbols%constant(part, v, iostat, iomsg, degrees=self%figure%panels(self%figure%current)%degrees)
+                  call self%symbols%constant(part, v, iostat, iomsg, degrees=self%figure%panels(self%figure%current)%degrees, &
+                        host=self)
                   if (iostat /= 0_I4P) then
                      iomsg = 'set polar grid: '//iomsg
                      return
@@ -17565,7 +17574,7 @@ contains
                   i = i + 1_I4P
                   v = -1.0_R8P
                   tokens_black = .false.
-               elseif (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols)) then
+               elseif (.not. next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)) then
                   return
                endif
                if (nint(v) == 0) then
@@ -17578,7 +17587,7 @@ contains
                endif
             else
                if (.not. line_option(tokens, i, style, iostat, iomsg, &
-                                     self%figure%panels(self%figure%current)%linecolors, self%symbols)) return
+                                     self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)) return
                if (allocated(style%lc)) call self%figure%set_grid(lc=style%lc)
                if (keyword(w, 'linewidth', 5_I4P) .or. w == 'lw') call self%figure%set_grid(lw=style%lw)
                if (keyword(w, 'dashtype', 5_I4P) .or. w == 'dt') call self%figure%set_grid(dt=style%dt)
@@ -17897,7 +17906,7 @@ contains
                   integer(I4P)                  :: last    !< Last token of the expression.
 
                   last = expression_end(tokens, i)
-                  call self%symbols%constant(expression_source(tokens(i:last)), v, status, message)
+                  call self%symbols%constant(expression_source(tokens(i:last)), v, status, message, host=self)
                   if (status /= 0_I4P) then
                      call fail('set border: unsupported option "'//tokens(i)%text//'" (MASK, polar, front, back, '// &
                                'behind, lt, lc, lw, dt)', iostat, iomsg)
@@ -17944,10 +17953,10 @@ contains
             if (toks(k + 1_I4P)%text == 'black') then
                k = k + 1_I4P
             else
-               ok = next_real(toks, k, v, iostat, iomsg, self%symbols)
+               ok = next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)
             endif
          else
-            ok = next_real(toks, k, v, iostat, iomsg, self%symbols)
+            ok = next_real(toks, k, v, iostat, iomsg, self%symbols, host=self)
          endif
          if (.not. ok) return
          select case (nint(v))
@@ -17960,7 +17969,7 @@ contains
          endselect
          return
       endif
-      ok = line_option(toks, k, style, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, self%symbols)
+      ok = line_option(toks, k, style, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)
       if (.not. ok) return
       if (keyword(w, 'linewidth', 5_I4P) .or. w == 'lw') then
          call apply_line(what, axes, lw=style%lw)
@@ -18150,7 +18159,7 @@ contains
          screen = .true.
          i = i + 2_I4P
       endif
-      ok = next_real(tokens, i, v, iostat, iomsg, self%symbols)
+      ok = next_real(tokens, i, v, iostat, iomsg, self%symbols, host=self)
       if (.not. ok) then
          iomsg = 'set '//option//': '//iomsg
          return
@@ -18236,7 +18245,7 @@ contains
                   if (toks(i)%text == 'rotate' .and. i + 1_I4P < size(toks, kind=I4P)) then
                      if (toks(i + 1_I4P)%text == 'by') then
                         i = i + 1_I4P
-                        if (.not. next_real(toks, i, angle, iostat, iomsg, self%symbols)) return
+                        if (.not. next_real(toks, i, angle, iostat, iomsg, self%symbols, host=self)) return
                         by = .true.
                      endif
                   endif
@@ -18441,7 +18450,7 @@ contains
             return
          endif
       elseif (toks(i)%text == 'offset') then
-         if (.not. next_real(toks, i, v(1), iostat, iomsg, self%symbols)) then
+         if (.not. next_real(toks, i, v(1), iostat, iomsg, self%symbols, host=self)) then
             iomsg = 'set '//option//': offset: '//iomsg
             return
          endif
@@ -18449,7 +18458,7 @@ contains
          if (i < size(toks, kind=I4P)) then
             if (toks(i + 1_I4P)%kind == TOKEN_COMMA) then
                i = i + 1_I4P
-               if (.not. next_real(toks, i, v(2), iostat, iomsg, self%symbols)) then
+               if (.not. next_real(toks, i, v(2), iostat, iomsg, self%symbols, host=self)) then
                   iomsg = 'set '//option//': offset: '//iomsg
                   return
                endif
@@ -18912,7 +18921,7 @@ contains
             after = b + after - 1_I4P
             if (scan(text(after:after), OPERATORS) > 0) cycle
             call self%symbols%evaluate_constant(text(1:b - 1_I4P), v, status, msg, &
-                                                degrees=self%figure%panels(self%figure%current)%degrees)
+                                                degrees=self%figure%panels(self%figure%current)%degrees, host=self)
             if (status == 0_I4P .and. v%is_string) then
                item%labelled = .true.
                item%label = v%s
@@ -18939,7 +18948,7 @@ contains
          return
       endif
       item%major = .true.
-      call self%symbols%constant(text, v, iostat, iomsg, degrees=self%figure%panels(self%figure%current)%degrees)
+      call self%symbols%constant(text, v, iostat, iomsg, degrees=self%figure%panels(self%figure%current)%degrees, host=self)
       if (iostat == 0_I4P) then
          item%value = v
          return
@@ -18950,7 +18959,7 @@ contains
          read(text(blank + 1_I4P:), *, iostat=ios) level
          if (ios == 0_I4P .and. verify(text(blank + 1_I4P:), '0123456789') == 0) then
             call self%symbols%constant(trim(text(1:blank - 1_I4P)), v, iostat, iomsg, &
-                                       degrees=self%figure%panels(self%figure%current)%degrees)
+                                       degrees=self%figure%panels(self%figure%current)%degrees, host=self)
             if (iostat == 0_I4P) then
                item%value = v
                item%major = level /= 1_I4P
@@ -19072,7 +19081,7 @@ contains
       endif
       last = expression_end(tokens, i)
       call self%symbols%constant(expression_source(tokens(i:last)), v, iostat, iomsg, &
-                                 degrees=self%figure%panels(self%figure%current)%degrees)
+                                 degrees=self%figure%panels(self%figure%current)%degrees, host=self)
       ok = iostat == 0_I4P
       if (.not. ok) then
          iomsg = 'set '//option//': '//iomsg
@@ -19841,7 +19850,7 @@ contains
          endif
          if (option == 'pixmap') then
             j = 1_I4P
-            if (.not. next_integer(tokens, j, n, iostat, iomsg, self%symbols)) return
+            if (.not. next_integer(tokens, j, n, iostat, iomsg, self%symbols, host=self)) return
             call self%figure%unset_pixmap(n)
          else
             call self%figure%unset_pixmap()
@@ -19860,7 +19869,7 @@ contains
          endif
          if (size(tokens) == 2) then
             j = 1_I4P
-            if (.not. next_integer(tokens, j, n, iostat, iomsg, self%symbols)) return
+            if (.not. next_integer(tokens, j, n, iostat, iomsg, self%symbols, host=self)) return
          endif
          if (keyword(option, 'label', 3_I4P)) then
             if (size(tokens) == 2) then
@@ -20450,7 +20459,7 @@ contains
       endif
       self%loop_signal = 3_I4P
    case ('message', 'error')
-      call self%symbols%text_of(rest, text, is_string, iostat, iomsg)
+      call self%symbols%text_of(rest, text, is_string, iostat, iomsg, host=self)
       if (iostat /= 0_I4P) then
          iomsg = 'exit '//word//': '//iomsg
          return
@@ -20462,7 +20471,7 @@ contains
       write(error_unit, '(A)') text
       self%loop_signal = 3_I4P
    case ('status')
-      call self%symbols%constant(rest, v, iostat, iomsg)
+      call self%symbols%constant(rest, v, iostat, iomsg, host=self)
       if (iostat /= 0_I4P) then
          iomsg = 'exit status: '//iomsg
          return
@@ -21221,9 +21230,10 @@ contains
    enddo
    endsubroutine split_range
 
-   subroutine array_command(symbols, text, degrees, iostat, iomsg)
+   subroutine array_command(symbols, text, degrees, iostat, iomsg, host)
    !< gnuplot `array NAME[N]`, `array NAME[N] = [E1, E2, ...]`, `array NAME = [E1, ...]`: `text` follows `array`.
    type(symbols_object),          intent(inout) :: symbols  !< Symbols.
+   class(expression_host), intent(inout), optional :: host !< Interpreter running the expressions (function blocks).
    character(len=*),              intent(in)    :: text     !< Text after `array`.
    logical,                       intent(in)    :: degrees  !< Angles in degrees.
    integer(I4P),                  intent(out)   :: iostat   !< 0 on success.
@@ -21275,7 +21285,7 @@ contains
          call fail('array '//name//': a size [N] or the elements = [...] are expected', iostat, iomsg)
          return
       endif
-      call symbols%declare_array(name, size_text, iostat=iostat, iomsg=iomsg, degrees=degrees)
+      call symbols%declare_array(name, size_text, iostat=iostat, iomsg=iomsg, degrees=degrees, host=host)
       return
    endif
    if (s(1:1) /= '=') then
@@ -21293,7 +21303,7 @@ contains
          type(value_list) :: elements !< Its elements.
          logical          :: found    !< An array or a slice.
 
-         call symbols%array_value(s, elements, found, iostat, iomsg, degrees)
+         call symbols%array_value(s, elements, found, iostat, iomsg, degrees, host=host)
          if (iostat /= 0_I4P) return
          if (found .and. len(size_text) == 0) then
             call symbols%store_array(name, elements, iostat, iomsg)
@@ -21317,7 +21327,7 @@ contains
    do k = 1_I4P, size(parts, kind=I4P)
       items(k) = parts(k)%text
    enddo
-   call symbols%declare_array(name, size_text, items, iostat, iomsg, degrees)
+   call symbols%declare_array(name, size_text, items, iostat, iomsg, degrees, host=host)
    endsubroutine array_command
 
    subroutine default_styles(self)
@@ -21784,7 +21794,7 @@ contains
    found = len(word) > 0 .and. index(' '//words//' ', ' '//word//' ') > 0
    endfunction is_word
 
-   function next_integer(tokens, i, value, iostat, iomsg, symbols) result(ok)
+   function next_integer(tokens, i, value, iostat, iomsg, symbols, host) result(ok)
    !< Advance `i` to the next token, which must be an integer.
    type(token_object),            intent(in)    :: tokens(:) !< Tokens.
    integer(I4P),                  intent(inout) :: i         !< Token counter.
@@ -21792,6 +21802,7 @@ contains
    integer(I4P),                  intent(out)   :: iostat    !< 0 on success.
    character(len=:), allocatable, intent(out)   :: iomsg     !< Error message.
    type(symbols_object),          intent(in), optional :: symbols !< User variables: a constant expression too.
+   class(expression_host), intent(inout), optional :: host !< Interpreter running the expressions (function blocks).
    logical                                      :: ok        !< Success.
    character(len=:), allocatable                :: word      !< Token text.
 
@@ -21809,7 +21820,7 @@ contains
          character(len=:), allocatable :: message !< Not a constant.
          integer(I4P)                  :: status  !< Constant status.
 
-         call symbols%constant(word, v, status, message)
+         call symbols%constant(word, v, status, message, host=host)
          if (status == 0_I4P) ok = abs(v) < 2.0e9_R8P
          if (ok) ok = v == aint(v)
          if (ok) value = int(v, I4P)
@@ -21858,7 +21869,7 @@ contains
    enddo
    endfunction clip_words
 
-   function next_real(tokens, i, value, iostat, iomsg, symbols) result(ok)
+   function next_real(tokens, i, value, iostat, iomsg, symbols, host) result(ok)
    !< Advance `i` to the next token, which must be a number.
    type(token_object),            intent(in)    :: tokens(:) !< Tokens.
    integer(I4P),                  intent(inout) :: i         !< Token counter.
@@ -21866,6 +21877,7 @@ contains
    integer(I4P),                  intent(out)   :: iostat    !< 0 on success.
    character(len=:), allocatable, intent(out)   :: iomsg     !< Error message.
    type(symbols_object),          intent(in), optional :: symbols !< User variables: a constant expression too.
+   class(expression_host), intent(inout), optional :: host !< Interpreter running the expressions (function blocks).
    logical                                      :: ok        !< Success.
    character(len=:), allocatable                :: word      !< Token text.
 
@@ -21879,7 +21891,7 @@ contains
          character(len=:), allocatable :: message !< Not a constant.
          integer(I4P)                  :: status  !< Constant status.
 
-         call symbols%constant(word, value, status, message)
+         call symbols%constant(word, value, status, message, host=host)
          ok = status == 0_I4P
       endblock
    endif
@@ -22029,7 +22041,7 @@ contains
    enddo
    endsubroutine split_using
 
-   subroutine parse_using(spec, fields, iostat, iomsg, degrees, symbols, sampled)
+   subroutine parse_using(spec, fields, iostat, iomsg, degrees, symbols, sampled, host)
    !< `using` specification: 1 to 6 colon separated fields, each a column number (0 is the point number) or a
    !< parenthesized expression (with the user variables and functions of `symbols`), as in gnuplot; `sampled` names the
    !< sample variables of a pseudo-file (columns 1 and 2).
@@ -22040,6 +22052,7 @@ contains
    logical,                              intent(in)  :: degrees   !< Angles of the expressions in degrees.
    type(symbols_object),                 intent(inout) :: symbols !< User variables and functions.
    character(len=*),           optional, intent(in)  :: sampled   !< Sample variables of a pseudo-file.
+   class(expression_host), intent(inout), optional :: host !< Interpreter running the expressions (function blocks).
    type(expression_object)                           :: field     !< Current field.
    character(len=:), allocatable                     :: text      !< Current field text (a copy: nvfortran 26.9
                                                                   !< blanks an associate name of a substring).
@@ -22126,7 +22139,7 @@ contains
          call symbols%learn_assigned(field)
          ! an expression starting with a parenthesis is read whole, `($1+$2+$3)/3`, as gnuplot's (its expression
          ! parser takes all of it)
-      elseif (constant_column(text)) then
+      elseif (constant_column(text, host)) then
          ! a constant expression, `using 1:i` in a plot for: a number is the column, a string a header name
          continue
       else
@@ -22151,9 +22164,11 @@ contains
       endfunction is_quoted
 
 
-      function constant_column(expression) result(ok)
+      function constant_column(expression, host) result(ok)
       !< Whether `expression` is a constant giving a column (a whole number >= 0) or a header name; `field` set to it.
-      character(len=*), intent(in)  :: expression !< Field text.
+      !< `host` an argument: nvfortran 26.9 misreads host optional dummies in internal procedures.
+      character(len=*),       intent(in)              :: expression !< Field text.
+      class(expression_host), intent(inout), optional :: host       !< Interpreter running it.
       logical                       :: ok         !< A constant column.
       character(len=:), allocatable :: value      !< Its value.
       character(len=:), allocatable :: message    !< Not a constant.
@@ -22162,14 +22177,14 @@ contains
       real(R8P)                     :: v          !< Number.
 
       ok = .false.
-      call symbols%text_of(expression, value, is_string, status, message, degrees=degrees)
+      call symbols%text_of(expression, value, is_string, status, message, degrees=degrees, host=host)
       if (status /= 0_I4P) return
       if (is_string) then
          call field%set_name(value)
          ok = .true.
          return
       endif
-      call symbols%constant(expression, v, status, message, degrees=degrees)
+      call symbols%constant(expression, v, status, message, degrees=degrees, host=host)
       if (status /= 0_I4P) return
       if (v < 0.0_R8P .or. v > 1.0e9_R8P .or. v /= aint(v)) return
       call field%set_column(int(v, I4P))
@@ -22434,7 +22449,7 @@ contains
                                HEX(mod(code, 16_I8P) + 1_I8P:mod(code, 16_I8P) + 1_I8P)
    endfunction argb_color
 
-   function line_option(tokens, i, line, iostat, iomsg, colors, symbols) result(ok)
+   function line_option(tokens, i, line, iostat, iomsg, colors, symbols, host) result(ok)
    !< Parse the line property at `tokens(i)` and its value into `line`, leaving `i` on the value's last token:
    !< `lc [rgb] "color"`, `lc N`, `lc [rgb] variable` (the color column marker), `lc palette [z|cb V|frac F]` (markers,
    !< the value in `line%palette`), `lt N` (linetype color N), `lw W`,
@@ -22446,6 +22461,7 @@ contains
    character(len=:), allocatable, intent(out)   :: iomsg     !< Error message.
    character(len=9),              intent(in), optional :: colors(:) !< Active linetype colors (`set colorsequence`).
    type(symbols_object),          intent(in), optional :: symbols   !< User variables: `lc i`, `lw w`.
+   class(expression_host), intent(inout), optional :: host !< Interpreter running the expressions (function blocks).
    logical                                      :: ok        !< Success.
    character(len=:), allocatable                :: word      !< Property word.
    integer(I4P)                                 :: number    !< Integer value.
@@ -22488,11 +22504,11 @@ contains
                   i = i + 1_I4P
                case ('cb')
                   i = i + 1_I4P
-                  ok = next_real(tokens, i, line%palette, iostat, iomsg, symbols)
+                  ok = next_real(tokens, i, line%palette, iostat, iomsg, symbols, host=host)
                   line%lc = trim(LC_PALETTE_CB)
                case ('frac')
                   i = i + 1_I4P
-                  ok = next_real(tokens, i, line%palette, iostat, iomsg, symbols)
+                  ok = next_real(tokens, i, line%palette, iostat, iomsg, symbols, host=host)
                   if (ok .and. (line%palette < 0.0_R8P .or. line%palette > 1.0_R8P)) then
                      call fail('lc palette frac needs a fraction from 0 to 1', iostat, iomsg)
                      ok = .false.
@@ -22518,12 +22534,12 @@ contains
             real(R8P) :: v !< Color number.
 
             i = i - 1_I4P
-            ok = next_real(tokens, i, v, iostat, iomsg, symbols)
+            ok = next_real(tokens, i, v, iostat, iomsg, symbols, host=host)
             if (ok) line%lc = argb_color(v)
          endblock
       else
          i = i - 1_I4P
-         ok = next_integer(tokens, i, number, iostat, iomsg, symbols)
+         ok = next_integer(tokens, i, number, iostat, iomsg, symbols, host=host)
          if (ok) line%lc = default_color(number, colors)
       endif
    elseif (word == 'lt' .or. keyword(word, 'linetype', 5_I4P)) then
@@ -22535,7 +22551,7 @@ contains
             return
          endif
       endif
-      ok = next_integer(tokens, i, number, iostat, iomsg, symbols)
+      ok = next_integer(tokens, i, number, iostat, iomsg, symbols, host=host)
       if (ok) then
          ! the special linetypes are solid: no dashes of the item's default linetype (gnuplot)
          if (number < 0_I4P .and. number >= -3_I4P) line%dt = 1_I4P
@@ -22553,7 +22569,7 @@ contains
          endselect
       endif
    elseif (word == 'lw' .or. keyword(word, 'linewidth', 5_I4P)) then
-      ok = next_real(tokens, i, value, iostat, iomsg, symbols)
+      ok = next_real(tokens, i, value, iostat, iomsg, symbols, host=host)
       if (ok) line%lw = value
    elseif (word == 'dt' .or. keyword(word, 'dashtype', 5_I4P)) then
       ! a number, a dash string (`dt "-."`, or a string variable, `dt new`) or the lengths (`dt (50,6,2,6)`)
@@ -22571,7 +22587,7 @@ contains
             elseif (tokens(i + 1_I4P)%kind == TOKEN_WORD .and. tokens(i + 1_I4P)%text(1:1) == '(') then
                spec = tokens(i + 1_I4P)%text
             elseif (tokens(i + 1_I4P)%kind == TOKEN_WORD .and. present(symbols)) then
-               call symbols%text_of(tokens(i + 1_I4P)%text, spec, is_string, status, message)
+               call symbols%text_of(tokens(i + 1_I4P)%text, spec, is_string, status, message, host=host)
                if (status /= 0_I4P .or. .not. is_string) spec = ''
                if (status == 0_I4P .and. is_string .and. len(spec) == 0) spec = ' '
             endif
@@ -22591,13 +22607,13 @@ contains
             if (.not. ok) call fail('dt: a dash pattern of . - _ and blanks, or (solid, empty, ...) lengths, is '// &
                                     'expected, found "'//tokens(i)%text//'"', iostat, iomsg)
          else
-            ok = next_integer(tokens, i, number, iostat, iomsg, symbols)
+            ok = next_integer(tokens, i, number, iostat, iomsg, symbols, host=host)
             if (ok) line%dt = number
          endif
       endblock
    elseif (word == 'pi' .or. keyword(word, 'pointinterval', 6_I4P)) then
       ! a point every |N|, a negative N with the line blanked under the points (gnuplot)
-      ok = next_integer(tokens, i, number, iostat, iomsg, symbols)
+      ok = next_integer(tokens, i, number, iostat, iomsg, symbols, host=host)
       if (ok .and. number == 0_I4P) then
          call fail('pointinterval: N not 0 is expected', iostat, iomsg)
          ok = .false.
@@ -22605,7 +22621,7 @@ contains
       if (ok) line%pi = number
    elseif (word == 'pn' .or. keyword(word, 'pointnumber', 6_I4P)) then
       ! about N points evenly spread (the negative N's line gap not drawn), as gnuplot
-      ok = next_integer(tokens, i, number, iostat, iomsg, symbols)
+      ok = next_integer(tokens, i, number, iostat, iomsg, symbols, host=host)
       if (ok) line%pn = abs(number)
    elseif ((word == 'pt' .or. keyword(word, 'pointtype', 6_I4P)) .and. string_next()) then
       ! gnuplot `pt "c"`: the first character of the string as the point
@@ -22613,14 +22629,14 @@ contains
       line%pt_char = first_character(tokens(i)%text)
       ok = .true.
    elseif (word == 'pt' .or. keyword(word, 'pointtype', 6_I4P)) then
-      ok = next_integer(tokens, i, number, iostat, iomsg, symbols)
+      ok = next_integer(tokens, i, number, iostat, iomsg, symbols, host=host)
       if (ok .and. number < 0_I4P) then
          call fail('pt needs a point type >= 0, not '//int_str(int(number, I8P)), iostat, iomsg)
          ok = .false.
       endif
       if (ok) line%pt = number
    else
-      ok = next_real(tokens, i, value, iostat, iomsg, symbols)
+      ok = next_real(tokens, i, value, iostat, iomsg, symbols, host=host)
       if (ok) line%ps = value
    endif
    contains
@@ -22678,7 +22694,7 @@ contains
    ry = real(rows - 1_I4P, R8P)
    endsubroutine matrix_every
 
-   subroutine parse_every(spec, every, iostat, iomsg, symbols)
+   subroutine parse_every(spec, every, iostat, iomsg, symbols, host)
    !< gnuplot `every point_incr:block_incr:start_point:start_block:end_point:end_block`; empty or missing fields keep
    !< their defaults (1, 1, 0, 0, no end, no end); with `symbols` a field may be an expression, `every ::j:0:j:0`.
    character(len=*),              intent(in)           :: spec     !< Specification.
@@ -22686,6 +22702,7 @@ contains
    integer(I4P),                  intent(out)          :: iostat   !< 0 on success.
    character(len=:), allocatable, intent(out)          :: iomsg    !< Error message.
    type(symbols_object),          intent(in), optional :: symbols  !< User variables and functions.
+   class(expression_host), intent(inout), optional :: host !< Interpreter running the expressions (function blocks).
    integer(I4P)                                        :: start    !< Field start.
    integer(I4P)                                        :: colon    !< Field end.
    integer(I4P)                                        :: f        !< Field counter.
@@ -22711,7 +22728,7 @@ contains
          endif
          ok = f <= 6_I4P
          if (ok .and. len_trim(spec(start:colon - 1_I4P)) > 0) then
-            call symbols%constant(spec(start:colon - 1_I4P), v, iostat, iomsg)
+            call symbols%constant(spec(start:colon - 1_I4P), v, iostat, iomsg, host=host)
             if (iostat /= 0_I4P) then
                iomsg = 'plot: every: '//iomsg
                return
@@ -22871,7 +22888,7 @@ contains
    ok = len(names) > 0 .and. len(bad) == 0
    endfunction valid_axes
 
-   subroutine sharpened(func, x, y, sx, sy)
+   subroutine sharpened(func, x, y, sx, sy, host)
    !< gnuplot 6.0's sharpen filter: the samples `x`, `y` of `func` with the truncated extrema added, found by a
    !< golden section search between the neighbours of a sample lower (higher) than the two on each side where the
    !< 5-term Savitzky-Golay second derivative two samples away is negative (positive), as gnuplot (filters.c).
@@ -22880,6 +22897,7 @@ contains
    real(R8P),               intent(in)               :: y(:)  !< Sample values.
    real(R8P), allocatable,  intent(out)              :: sx(:) !< Abscissae, ascending.
    real(R8P), allocatable,  intent(out)              :: sy(:) !< Values.
+   class(expression_host), intent(inout), optional :: host !< Interpreter running the expressions (function blocks).
    real(R8P), parameter                              :: BIG = 1.0e300_R8P !< gnuplot's VERYLARGE stand-in.
    real(R8P), allocatable                            :: p(:)  !< Values for the search: infinities large, other
                                                               !< undefined values 0.
@@ -22921,7 +22939,7 @@ contains
          endif
          hx = x(i)
          hy = p(i)
-         call golden(pass == 2_I4P, x(i - 1_I4P), x(i + 1_I4P), hx, hy)
+         call golden(pass == 2_I4P, x(i - 1_I4P), x(i + 1_I4P), hx, hy, host)
          sx = [sx, hx]
          sy = [sy, hy]
       enddo
@@ -22951,14 +22969,15 @@ contains
       d = (2.0_R8P * p(c - 2_I4P) - p(c - 1_I4P) - 2.0_R8P * p(c) - p(c + 1_I4P) + 2.0_R8P * p(c + 2_I4P)) / 7.0_R8P
       endfunction fpp
 
-      subroutine golden(maximize, xlow, xhigh, xhit, yhit)
+      subroutine golden(maximize, xlow, xhigh, xhit, yhit, host)
       !< Golden section search of the minimum (maximum) of `func` in [xlow, xhigh] from `xhit`, as gnuplot's
-      !< bisect_hit.
+      !< bisect_hit; `host` an argument (nvfortran 26.9 misreads host optional dummies in internal procedures).
       logical,   intent(in)    :: maximize !< Search a maximum.
       real(R8P), intent(in)    :: xlow     !< Interval start.
       real(R8P), intent(in)    :: xhigh    !< Interval end.
       real(R8P), intent(inout) :: xhit     !< Start, then the extremum abscissa.
       real(R8P), intent(inout) :: yhit     !< Its value.
+      class(expression_host), intent(inout), optional :: host !< Interpreter running `func`.
       real(R8P), parameter     :: PHIM1 = 0.618034_R8P !< gnuplot's golden ratio - 1.
       real(R8P), parameter     :: EPSILON = 1.0e-14_R8P !< Relative tolerance.
       real(R8P)                :: x0, x1, x2, x3 !< Bracket.
@@ -22975,8 +22994,8 @@ contains
          x2 = xhit
          x1 = xhit - (1.0_R8P - PHIM1) * (xhit - xlow)
       endif
-      f1 = func%value_at(x1)
-      f2 = func%value_at(x2)
+      f1 = func%value_at(x1, host=host)
+      f2 = func%value_at(x2, host=host)
       it = 0_I4P
       do while (abs(x3 - x0) > EPSILON * (abs(x1) + abs(x2)) .and. it < 500_I4P)
          it = it + 1_I4P
@@ -22990,13 +23009,13 @@ contains
             x1 = x2
             x2 = PHIM1 * x2 + (1.0_R8P - PHIM1) * x3
             f1 = f2
-            f2 = func%value_at(x2)
+            f2 = func%value_at(x2, host=host)
          else
             x3 = x2
             x2 = x1
             x1 = PHIM1 * x1 + (1.0_R8P - PHIM1) * x0
             f2 = f1
-            f1 = func%value_at(x1)
+            f1 = func%value_at(x1, host=host)
          endif
          if (abs(x1) + abs(x2) < EPSILON) exit
       enddo
@@ -23145,18 +23164,18 @@ contains
    grown(n + 1_I4P) = item
    call move_alloc(grown, list)
    endsubroutine push_line_style
-   subroutine fetch_voxel(p, v, found)
-   !< The active interpreter's active voxel grid at `p` (foresight_expression's `voxel_hook`, gnuplot's voxel()): NaN
-   !< out of its ranges, `found` false if no grid is active or its ranges are not set yet.
+   subroutine fetch_voxel(host, p, v, found)
+   !< The active voxel grid at `p` (expression_host's `host_voxel`, gnuplot's voxel()): NaN out of its ranges, `found`
+   !< false if no grid is active or its ranges are not set yet.
+   class(script_object), intent(inout) :: host  !< Interpreter.
    real(R8P), intent(in)  :: p(3)  !< Point.
    real(R8P), intent(out) :: v     !< Value.
    logical,   intent(out) :: found !< A grid is active.
 
    v = 0.0_R8P
    found = .false.
-   if (.not. associated(active)) return
-   if (active%vgrid_active < 1_I4P) return
-   associate(g => active%vgrids(active%vgrid_active))
+   if (host%vgrid_active < 1_I4P) return
+   associate(g => host%vgrids(host%vgrid_active))
       if (.not. all(g%ranged)) return
       found = .true.
       v = g%lookup(p)
@@ -23251,7 +23270,7 @@ contains
       if (k > 0_I4P) n = self%vgrids(k)%n
       if (size(tokens) >= 4) then
          if (tokens(3)%text == 'size') then
-            call self%symbols%evaluate_constant(tokens(4)%text, v, iostat, iomsg)
+            call self%symbols%evaluate_constant(tokens(4)%text, v, iostat, iomsg, host=self)
             if (iostat /= 0_I4P) return
             if (v%is_int) then
                n = int(v%i, I4P)
@@ -23282,7 +23301,7 @@ contains
          if (keyword(tokens(k)%text, 'insidecolor', 6_I4P)) then
             self%iso_inside = 1_I4P
             if (k < size(tokens, kind=I4P)) then
-               call self%symbols%evaluate_constant(tokens(k + 1_I4P)%text, v, iostat, iomsg)
+               call self%symbols%evaluate_constant(tokens(k + 1_I4P)%text, v, iostat, iomsg, host=self)
                if (iostat == 0_I4P .and. v%is_int) self%iso_inside = int(v%i, I4P)
                iostat = 0_I4P
             endif
@@ -23305,7 +23324,7 @@ contains
          else
             text = trim(adjustl(tokens(2)%text(c + 1:)))
          endif
-         call self%symbols%evaluate_constant(text, v, iostat, iomsg)
+         call self%symbols%evaluate_constant(text, v, iostat, iomsg, host=self)
          if (iostat /= 0_I4P) return
          if (v%is_int) then
             ends(k) = real(v%i, R8P)
@@ -23392,12 +23411,12 @@ contains
          return
       endif
       do k = 1_I4P, 3_I4P
-         call self%symbols%evaluate_constant(trim(parts(k)), v, iostat, iomsg)
+         call self%symbols%evaluate_constant(trim(parts(k)), v, iostat, iomsg, host=self)
          if (iostat /= 0_I4P) return
          p(k) = merge(real(v%i, R8P), v%r, v%is_int)
       enddo
       text = statement(b + index(statement(b:), '='):)
-      call self%symbols%evaluate_constant(text, v, iostat, iomsg)
+      call self%symbols%evaluate_constant(text, v, iostat, iomsg, host=self)
       if (iostat /= 0_I4P) return
       associate(g => self%vgrids(self%vgrid_active))
          c = g%cell(p)
@@ -23537,7 +23556,7 @@ contains
          do j = 1_I8P, size(nearby, kind=I8P)
             call self%symbols%set_value('VoxelDistance', distance(j), is_int=.false.)
             call self%symbols%set_value('GridDistance', grid_distance(j), is_int=.false.)
-            d = density%evaluate([real(R8P) ::], 0_I4P)
+            d = density%evaluate([real(R8P) ::], 0_I4P, host=self)
             g%v(nearby(j)) = real(real(g%v(nearby(j)), R8P) + d, R4P)
          enddo
       enddo
@@ -23655,7 +23674,7 @@ contains
          if (keyword(tokens(j)%text, 'with', 1_I4P) .and. j < last) style = tokens(j + 1_I4P)%text
          if (tokens(j)%text == 'palette') palette = .true.
          if ((tokens(j)%text == 'above' .or. tokens(j)%text == 'level') .and. j < last) then
-            call self%symbols%evaluate_constant(tokens(j + 1_I4P)%text, v, iostat, iomsg)
+            call self%symbols%evaluate_constant(tokens(j + 1_I4P)%text, v, iostat, iomsg, host=self)
             if (iostat /= 0_I4P) return
             level = merge(real(v%i, R8P), v%r, v%is_int)
          endif

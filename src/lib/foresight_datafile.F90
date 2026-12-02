@@ -26,7 +26,7 @@ module foresight_datafile
 !< real per value plus three integers per row.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_nan, ieee_positive_inf, ieee_quiet_nan, ieee_value
 use, intrinsic :: iso_fortran_env, only : iostat_end, iostat_eor
-use foresight_expression, only : expression_object, text_object => name_object
+use foresight_expression, only : expression_host, expression_object, text_object => name_object
 use foresight_format, only : real_from_decimal
 use foresight_markdown, only : markdown_builder, markdown_rows
 use penf, only : I4P, R8P
@@ -440,7 +440,7 @@ contains
    y = values(:, 2)
    endsubroutine columns
 
-   subroutine table(self, fields, index, every, values, header, labels, label, sets)
+   subroutine table(self, fields, index, every, values, header, labels, label, sets, host)
    !< Values of the `using` `fields` on the rows of dataset `index` (all if negative) selected by `every`:
    !< `values(point, field)`.
    !<
@@ -453,7 +453,8 @@ contains
    !< none. Points are numbered within their block, blocks within their dataset, from 0.
    !<
    !< A NaN point is inserted where a block or dataset changes, so that lines are broken as in gnuplot. Missing cells,
-   !< rows too short for a column and undefined expressions give NaN values (gaps).
+   !< rows too short for a column and undefined expressions give NaN values (gaps). `host` runs the function blocks
+   !< and keeps the variables the fields assign (foresight_expression's `expression_host`).
    class(datafile_object),  intent(in)  :: self        !< Data.
    type(expression_object), intent(in)  :: fields(:)   !< `using` fields.
    integer(I4P),            intent(in)  :: index       !< Dataset, 0-based; negative for all.
@@ -464,6 +465,7 @@ contains
    type(expression_object), intent(in), optional :: label  !< Field of the labels.
    integer(I4P), allocatable, intent(out), optional :: sets(:) !< Dataset of each point (from 0), -1 for the breaks
                                                                !< (gnuplot's scans of splot are the runs between them).
+   class(expression_host), intent(inout), optional :: host !< Interpreter of the fields.
    logical                              :: headed      !< Headers in use.
    integer(I4P), allocatable            :: row_sets(:) !< `sets`, filled by store_points (a local: nvfortran 26.9
                                                        !< misreads host optional dummies in internal procedures).
@@ -494,7 +496,7 @@ contains
          labels(:) = ''
       endif
    endif
-   call store_points(row_sets)
+   call store_points(row_sets, host)
    ! fewer points when some were left out, through temporaries (nvfortran 26.9: see foresight_tokens push), here and
    ! not in store_points (it breaks a host's rank-2 array reallocated in an internal procedure)
    if (stored < size(values, 1)) then
@@ -556,10 +558,12 @@ contains
       enddo
       endfunction count_points
 
-      subroutine store_points(marks)
+      subroutine store_points(marks, host)
       !< Store the points, NaN breaks between blocks; `marks` the dataset of each, -1 for the breaks (an argument:
-      !< nvfortran 26.9 misplaces a second host array written here).
-      integer(I4P), intent(inout) :: marks(:) !< Dataset of each point, -1 for the breaks.
+      !< nvfortran 26.9 misplaces a second host array written here); `host` the fields' interpreter (an argument too:
+      !< nvfortran 26.9 misreads host optional dummies).
+      integer(I4P),           intent(inout)           :: marks(:) !< Dataset of each point, -1 for the breaks.
+      class(expression_host), intent(inout), optional :: host     !< Interpreter of the fields.
       integer(I4P) :: r        !< Row counter.
       integer(I4P) :: k        !< Point counter.
       integer(I4P) :: f        !< Field counter.
@@ -651,20 +655,20 @@ contains
                       heads => self%headers(self%dataset(r) + 1_I4P)%cells)
                do f = 1_I4P, size(fields, kind=I4P)
                   values(k, f) = resolved(f)%evaluate(self%values(self%first(r):self%first(r + 1_I4P) - 1_I4P), &
-                                                      picked, cells=cells, heads=heads, place=place)
+                                                      picked, cells=cells, heads=heads, place=place, host=host)
                enddo
                if (present(label)) words(k)%text = label%evaluate_text(self%values(self%first(r):self%first(r + 1_I4P) &
                                                                        - 1_I4P), picked, cells=cells, heads=heads, &
-                                                                       place=place)
+                                                                       place=place, host=host)
             endassociate
          else
             associate(heads => self%headers(self%dataset(r) + 1_I4P)%cells)
                do f = 1_I4P, size(fields, kind=I4P)
                   values(k, f) = resolved(f)%evaluate(self%values(self%first(r):self%first(r + 1_I4P) - 1_I4P), &
-                                                      picked, heads=heads, place=place)
+                                                      picked, heads=heads, place=place, host=host)
                enddo
                if (present(label)) words(k)%text = label%evaluate_text(self%values(self%first(r):self%first(r + 1_I4P) &
-                                                                       - 1_I4P), picked, heads=heads, place=place)
+                                                                       - 1_I4P), picked, heads=heads, place=place, host=host)
             endassociate
          endif
          if (present(labels) .and. self%label_column > 0_I4P .and. .not. present(label)) &
@@ -716,7 +720,7 @@ contains
       endfunction in_loop
    endsubroutine table
 
-   subroutine table_lines(self, fields, index, every, header, separator, block, text, condition, markdown, titles)
+   subroutine table_lines(self, fields, index, every, header, separator, block, text, condition, markdown, titles, host)
    !< gnuplot's `plot ... with table`: a line per row of dataset `index` (all if negative) selected by `every`, headers
    !< skipped (`header`), with `condition` true if given (`if COND`), the `using` `fields` each a string as it is, a
    !< number as `%g`, `nan` if undefined; no `fields`, the leading numeric cells of the row. As gnuplot, each field is
@@ -737,6 +741,7 @@ contains
    type(expression_object), intent(in), optional :: condition !< `if` condition.
    logical,                 intent(in), optional :: markdown  !< A Markdown pipe table.
    character(len=*),        intent(in), optional :: titles(:) !< The fields as written, a Markdown header.
+   class(expression_host),  intent(inout), optional :: host   !< Interpreter of the fields and the condition.
    logical                       :: md                        !< A Markdown table.
    integer(I4P)                  :: rows                      !< Rows written.
    integer(I4P)                  :: col                       !< A field's data column.
@@ -805,9 +810,9 @@ contains
          if (present(condition)) then
             if (self%has_text) then
                v = test%evaluate(row, picked, cells=self%texts(self%first(r):self%first(r + 1_I4P) - 1_I4P), &
-                                 heads=heads, place=place)
+                                 heads=heads, place=place, host=host)
             else
-               v = test%evaluate(row, picked, heads=heads, place=place)
+               v = test%evaluate(row, picked, heads=heads, place=place, host=host)
             endif
             if (ieee_is_nan(v)) cycle
             if (v == 0.0_R8P) cycle
@@ -832,16 +837,16 @@ contains
                if (self%has_text) then
                   call plain%table_cell(row, picked, cell, is_string, &
                                         cells=self%texts(self%first(r):self%first(r + 1_I4P) - 1_I4P), heads=heads, &
-                                        place=place)
+                                        place=place, host=host)
                else
-                  call plain%table_cell(row, picked, cell, is_string, heads=heads, place=place)
+                  call plain%table_cell(row, picked, cell, is_string, heads=heads, place=place, host=host)
                endif
             elseif (self%has_text) then
                call resolved(f)%table_cell(row, picked, cell, is_string, &
                                            cells=self%texts(self%first(r):self%first(r + 1_I4P) - 1_I4P), &
-                                           heads=heads, place=place)
+                                           heads=heads, place=place, host=host)
             else
-               call resolved(f)%table_cell(row, picked, cell, is_string, heads=heads, place=place)
+               call resolved(f)%table_cell(row, picked, cell, is_string, heads=heads, place=place, host=host)
             endif
             if (md) then
                ! the fields joined by a unit separator (a cell may hold blanks), split by the builder
