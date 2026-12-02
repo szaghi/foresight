@@ -4,6 +4,37 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.25.0] — 2026-12-02
+### Added
+- **figure**: Save returns a file that cannot be written
+
+- **deflate**: A zlib encoder in pure Fortran
+
+- **svg**: Images as compressed PNGs
+
+- **pdf**: Images compressed
+
+- **pdf**: Compressed streams and the better effort on request
+
+
+### Changed
+- **script**: Expressions reach their interpreter, no module hooks
+
+- **script**: Each interpreter its own seeds, overflow mode and palette
+
+- **style**: Custom dash patterns belong to the figure
+
+
+### Documentation
+- **comparison**: Fplotlib as of December 2026
+
+- **library**: Figures on threads, by compiler
+
+
+### Performance
+- **deflate**: Bits written four bytes at a time, symbols without searches
+
+
 ## [0.24.1] — 2026-12-01
 ### Fixed
 - **key**: A 3D key wraps in its panel's height, as gnuplot
