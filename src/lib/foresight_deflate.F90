@@ -532,59 +532,85 @@ contains
    !< Length symbol (0..28, as 257 + s) of the match length `l` (3..258).
    integer(I4P), intent(in) :: l !< Match length.
    integer(I4P)             :: s !< Symbol.
+   integer(I4P)             :: b !< Highest set bit of `l - 3`.
 
-   s = 28_I4P
-   if (l == 258_I4P) return
-   do s = 27_I4P, 0_I4P, -1_I4P
-      if (LENGTH_BASE(s) <= l) return
-   enddo
-   s = 0_I4P
+   if (l == 258_I4P) then
+      s = 28_I4P
+   elseif (l < 11_I4P) then
+      s = l - 3_I4P
+   else
+      ! four symbols a power of two, told apart by the two bits below the highest
+      b = bit_size(l) - 1_I4P - leadz(l - 3_I4P)
+      s = 4_I4P * (b - 1_I4P) + iand(shiftr(l - 3_I4P, b - 2_I4P), 3_I4P)
+   endif
    endfunction length_symbol
 
    pure function distance_symbol(d) result(s)
    !< Distance symbol (0..29) of the match distance `d` (1..32768).
    integer(I4P), intent(in) :: d !< Distance.
    integer(I4P)             :: s !< Symbol.
+   integer(I4P)             :: b !< Highest set bit of `d - 1`.
 
-   do s = 29_I4P, 0_I4P, -1_I4P
-      if (DISTANCE_BASE(s) <= d) return
-   enddo
-   s = 0_I4P
+   if (d < 5_I4P) then
+      s = d - 1_I4P
+   else
+      ! two symbols a power of two, told apart by the bit below the highest
+      b = bit_size(d) - 1_I4P - leadz(d - 1_I4P)
+      s = 2_I4P * b + iand(shiftr(d - 1_I4P, b - 1_I4P), 1_I4P)
+   endif
    endfunction distance_symbol
 
    pure subroutine put_bits(w, value, count)
-   !< Append the `count` low bits of `value`, least significant first.
+   !< Append the `count` (at most 16) low bits of `value`, least significant first; written four bytes at a time.
    type(bit_writer), intent(inout) :: w     !< Output.
    integer(I4P),     intent(in)    :: value !< Bits.
    integer(I4P),     intent(in)    :: count !< How many.
+   integer(I4P)                    :: k     !< Byte.
+   integer(I4P)                    :: v     !< Its value.
 
    w%buffer = ior(w%buffer, shiftl(iand(int(value, I8P), shiftl(1_I8P, count) - 1_I8P), w%bits))
    w%bits = w%bits + count
-   do while (w%bits >= 8_I4P)
+   if (w%bits >= 32_I4P) then
+      if (w%used + 4_I4P > size(w%bytes, kind=I4P)) call grow(w)
+      do k = 1_I4P, 4_I4P
+         v = int(iand(w%buffer, 255_I8P), I4P)
+         w%bytes(w%used + k) = int(v - merge(256_I4P, 0_I4P, v > 127_I4P), I1P)
+         w%buffer = shiftr(w%buffer, 8)
+      enddo
+      w%used = w%used + 4_I4P
+      w%bits = w%bits - 32_I4P
+   endif
+   endsubroutine put_bits
+
+   pure subroutine flush_bits(w)
+   !< Write the bits held, the last byte completed with zero bits.
+   type(bit_writer), intent(inout) :: w !< Output.
+
+   do while (w%bits > 0_I4P)
       call put_byte(w, int(iand(w%buffer, 255_I8P), I4P))
       w%buffer = shiftr(w%buffer, 8)
       w%bits = w%bits - 8_I4P
    enddo
-   endsubroutine put_bits
-
-   pure subroutine flush_bits(w)
-   !< Complete the last byte with zero bits.
-   type(bit_writer), intent(inout) :: w !< Output.
-
-   if (w%bits > 0_I4P) call put_bits(w, 0_I4P, 8_I4P - w%bits)
+   w%buffer = 0_I8P
+   w%bits = 0_I4P
    endsubroutine flush_bits
 
-   pure subroutine put_byte(w, v)
-   !< Append the byte `v` (0..255), growing the output when full.
-   type(bit_writer), intent(inout) :: w      !< Output.
-   integer(I4P),     intent(in)    :: v      !< Byte.
+   pure subroutine grow(w)
+   !< Double the output's room.
+   type(bit_writer), intent(inout) :: w         !< Output.
    integer(I1P), allocatable       :: bigger(:) !< Grown output.
 
-   if (w%used == size(w%bytes, kind=I4P)) then
-      allocate(bigger(2_I4P * size(w%bytes, kind=I4P)))
-      bigger(1:w%used) = w%bytes(1:w%used)
-      call move_alloc(bigger, w%bytes)
-   endif
+   allocate(bigger(2_I4P * size(w%bytes, kind=I4P)))
+   bigger(1:w%used) = w%bytes(1:w%used)
+   call move_alloc(bigger, w%bytes)
+   endsubroutine grow
+
+   pure subroutine put_byte(w, v)
+   !< Append the byte `v` (0..255), growing the output when full; only where no bit is held.
+   type(bit_writer), intent(inout) :: w      !< Output.
+   integer(I4P),     intent(in)    :: v      !< Byte.
+
+   if (w%used == size(w%bytes, kind=I4P)) call grow(w)
    w%used = w%used + 1_I4P
    w%bytes(w%used) = int(v - merge(256_I4P, 0_I4P, v > 127_I4P), I1P)
    endsubroutine put_byte

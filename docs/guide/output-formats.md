@@ -200,7 +200,7 @@ Images are always compressed: the PNGs of svg and html pages, the images of a PD
 | Option | Script | Library | Effect |
 |---|---|---|---|
 | The PDF's other streams | `set terminal pdfcairo compress` (`nocompress` the default) | `fig%set_compression(streams=.true.)` | the page, the pattern tiles, the fonts' glyph procedures and Unicode maps compressed too: a vector plot a little under half its size, the content no more readable in an editor |
-| Effort | `set terminal svg\|html\|pdfcairo deflate fast\|best` | `fig%set_compression(effort='fast'\|'best')` | `fast` (the default) looks at one earlier match a position, `best` at eight: smaller files (a 400x400 image a quarter smaller), a few ms more |
+| Effort | `set terminal svg\|html\|pdfcairo deflate fast\|best` | `fig%set_compression(effort='fast'\|'best')` | `fast` (the default) looks at one earlier match a position, `best` at eight: smaller files (a 400x400 image a quarter smaller, for under a millisecond more) |
 
 The compression is foresight's own (`foresight_deflate`): the same figure gives the same bytes on every compiler.
 
