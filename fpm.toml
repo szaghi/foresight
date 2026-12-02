@@ -99,3 +99,53 @@ main = "foresight_cell_test.F90"
 name = "foresight_markdown_test"
 source-dir = "src/tests"
 main = "foresight_markdown_test.F90"
+
+[[test]]
+name = "foresight_bessel_test"
+source-dir = "src/tests"
+main = "foresight_bessel_test.F90"
+
+[[test]]
+name = "foresight_cerf_test"
+source-dir = "src/tests"
+main = "foresight_cerf_test.F90"
+
+[[test]]
+name = "foresight_complexfun_test"
+source-dir = "src/tests"
+main = "foresight_complexfun_test.F90"
+
+[[test]]
+name = "foresight_enhanced_test"
+source-dir = "src/tests"
+main = "foresight_enhanced_test.F90"
+
+[[test]]
+name = "foresight_font_test"
+source-dir = "src/tests"
+main = "foresight_font_test.F90"
+
+[[test]]
+name = "foresight_gammafun_test"
+source-dir = "src/tests"
+main = "foresight_gammafun_test.F90"
+
+[[test]]
+name = "foresight_math_test"
+source-dir = "src/tests"
+main = "foresight_math_test.F90"
+
+[[test]]
+name = "foresight_png_test"
+source-dir = "src/tests"
+main = "foresight_png_test.F90"
+
+[[test]]
+name = "foresight_save_test"
+source-dir = "src/tests"
+main = "foresight_save_test.F90"
+
+[[test]]
+name = "foresight_specfun_test"
+source-dir = "src/tests"
+main = "foresight_specfun_test.F90"
