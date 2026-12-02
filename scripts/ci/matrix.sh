@@ -17,3 +17,12 @@ for mode in "tests-$TOOLCHAIN_FAMILY-debug" "tests-$TOOLCHAIN_FAMILY"; do
    bash scripts/run_tests.sh
    echo "::endgroup::"
 done
+# the threads test (szaghi/foresight#12): figures saved on 16 threads against one thread; not with gfortran, whose
+# deferred-length result lengths are static (GCC PR 113797)
+if [[ "$TOOLCHAIN_FAMILY" != gnu ]]; then
+   echo "::group::threads-$TOOLCHAIN_FAMILY"
+   rm -rf exe
+   fobis build --mode "threads-$TOOLCHAIN_FAMILY"
+   OMP_NUM_THREADS=16 OMP_STACKSIZE=64M exe/foresight_threads_test
+   echo "::endgroup::"
+fi

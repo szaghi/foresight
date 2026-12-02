@@ -30,8 +30,14 @@ is welcome. The project follows a KISS (Keep It Simple and Stupid) philosophy.
    The Markdown goldens (`table_markdown_N.md`) are also read back, independently of their bytes, by BARUCH
    (`foresight_markdown_test`) and by markdown-it (`npm test --prefix src/js`): both must still find the same tables,
    alignments, cells and titles
-5. Check for unnecessary whitespace: `git diff --check`
-6. Submit a pull request with a clear commit message
+5. A change of the library is also run on threads: `fobis build --mode threads-nvf` (nvfortran `-mp`) or
+   `threads-intel` (ifx `-qopenmp`), then `OMP_NUM_THREADS=16 exe/foresight_threads_test`: 64 figures saved on 16
+   threads must write the bytes they write on one thread. There is no gfortran mode: gfortran 11 to 16.2 keep the
+   length of a deferred-length character function result in a static variable
+   ([GCC PR 113797](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=113797)), and the test fails there, as it should.
+   The CI runs it on the nvfortran and ifx images (`scripts/ci/matrix.sh`)
+6. Check for unnecessary whitespace: `git diff --check`
+7. Submit a pull request with a clear commit message
 
 ## Fortran Coding Style
 

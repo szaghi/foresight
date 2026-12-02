@@ -31,6 +31,7 @@ BARUCH     = https://github.com/szaghi/BARUCH :: branch=main
 modes = tests-gnu tests-gnu-debug
         tests-intel tests-intel-debug
         tests-nvf tests-nvf-debug
+        threads-nvf threads-intel
         foresight-gnu foresight-intel
         foresight-static-gnu foresight-static-intel
 
@@ -83,6 +84,24 @@ src          = src/lib/ src/tests/
 template  = template-static-nvf-debug
 build_dir = exe
 src          = src/lib/ src/tests/
+
+# the threads test (szaghi/foresight#12 D5): OpenMP builds of the library and that test only, run by scripts/ci/matrix.sh;
+# no gfortran mode: gfortran 11 to 16.2 keep deferred-length result lengths in static variables (GCC PR 113797)
+[threads-nvf]
+template  = template-static-nvf
+build_dir = exe
+src       = src/lib/ src/tests/
+target    = src/tests/foresight_threads_test.F90
+cflags    = $CSTATIC_NVF $NOFMA_NVF $OPTIMIZE -mp
+lflags    = $OPTIMIZE -Munixlogical -mp
+
+[threads-intel]
+template  = template-static-intel
+build_dir = exe
+src       = src/lib/ src/tests/
+target    = src/tests/foresight_threads_test.F90
+cflags    = $CSTATIC_INT $OPTIMIZE -qopenmp
+lflags    = $OPTIMIZE -qopenmp
 
 [foresight-gnu]
 template  = template-static-gnu
