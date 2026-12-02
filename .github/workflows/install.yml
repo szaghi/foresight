@@ -22,9 +22,20 @@ on:
 permissions:
   contents: read
 
+# one job a build system, in parallel (fobis 4 minutes, fpm 6.5): each also runs the one-line installer with its default
+# build (3.5 minutes), checked twice. A local edit of a scaffold-managed file: `fobis scaffold status` reports it until
+# the reusable workflow runs its builds as parallel jobs itself.
 jobs:
-  install:
+  install-fobis:
     uses: szaghi/fortran-toolchains/.github/workflows/install.yml@v1
     with:
       tag: ${{ inputs.tag }}
+      builds: fobis
+      apt-packages: ''
+
+  install-fpm:
+    uses: szaghi/fortran-toolchains/.github/workflows/install.yml@v1
+    with:
+      tag: ${{ inputs.tag }}
+      builds: fpm
       apt-packages: ''

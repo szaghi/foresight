@@ -5,24 +5,32 @@
 # script runs locally, in `docker run <image>` and in CI.
 #
 # foresight: the suite in the debug and the optimized mode of the toolchain (tests-nvf-debug, tests-nvf, ...): the
-# nvfortran 26.9 miscompilations worked around in the library show at -O0 or only at -O2 (#3).
+# nvfortran 26.9 miscompilations worked around in the library show at -O0 or only at -O2 (#3); then the threads test.
+# MATRIX_MODES picks some of them (debug, optimized, threads; all by default): nvfortran builds foresight about ten
+# times slower than ifx, so .github/workflows/matrix.yml runs its three as parallel jobs (scripts/ci/matrix-*.sh).
+# The builds use the runner's 4 processors (fobis -j 4).
 set -euo pipefail
 echo "toolchain: $TOOLCHAIN ($TOOLCHAIN_OS, $TOOLCHAIN_FAMILY), FC=$FC"
+MATRIX_MODES=${MATRIX_MODES:-debug optimized threads}
+echo "modes: $MATRIX_MODES"
 # the matrix workflow does not fetch the dependencies (PENF, BeFoR64, FACE, StringiFor)
 fobis fetch
-for mode in "tests-$TOOLCHAIN_FAMILY-debug" "tests-$TOOLCHAIN_FAMILY"; do
+for kind in $MATRIX_MODES; do
+   case $kind in
+      debug)     mode="tests-$TOOLCHAIN_FAMILY-debug" ;;
+      optimized) mode="tests-$TOOLCHAIN_FAMILY" ;;
+      # the threads test (szaghi/foresight#12): figures and interpreters on 16 threads against one thread; not with
+      # gfortran, whose deferred-length result lengths are static (GCC PR 113797)
+      threads)   [[ "$TOOLCHAIN_FAMILY" == gnu ]] && continue; mode="threads-$TOOLCHAIN_FAMILY" ;;
+      *)         echo "::error::unknown mode $kind (debug, optimized, threads)"; exit 2 ;;
+   esac
    echo "::group::$mode"
    rm -rf exe
-   fobis build --mode "$mode"
-   bash scripts/run_tests.sh
+   fobis build --mode "$mode" -j 4
+   if [[ $kind == threads ]]; then
+      OMP_NUM_THREADS=16 OMP_STACKSIZE=64M exe/foresight_threads_test
+   else
+      bash scripts/run_tests.sh
+   fi
    echo "::endgroup::"
 done
-# the threads test (szaghi/foresight#12): figures saved on 16 threads against one thread; not with gfortran, whose
-# deferred-length result lengths are static (GCC PR 113797)
-if [[ "$TOOLCHAIN_FAMILY" != gnu ]]; then
-   echo "::group::threads-$TOOLCHAIN_FAMILY"
-   rm -rf exe
-   fobis build --mode "threads-$TOOLCHAIN_FAMILY"
-   OMP_NUM_THREADS=16 OMP_STACKSIZE=64M exe/foresight_threads_test
-   echo "::endgroup::"
-fi

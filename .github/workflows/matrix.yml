@@ -18,11 +18,44 @@ concurrency:
 permissions:
   contents: read
 
+# nvfortran builds foresight about ten times slower than ifx (8 to 11 minutes a build): its three modes (debug,
+# optimized, threads) run as three parallel jobs, ifx's in one (scripts/ci/matrix.sh, MATRIX_MODES). A local edit of a
+# scaffold-managed file: `fobis scaffold status` reports it until the template splits modes too.
 jobs:
-  matrix:
+  nvhpc-debug:
     uses: szaghi/fortran-toolchains/.github/workflows/matrix.yml@v1
     with:
-      toolchains: 'linux-nvhpc linux-oneapi'
+      toolchains: 'linux-nvhpc'
+      script: 'scripts/ci/matrix-debug.sh'
+      display: false
+      apt-packages: ''
+      brew-packages: ''
+      msys2-packages: ''
+
+  nvhpc-optimized:
+    uses: szaghi/fortran-toolchains/.github/workflows/matrix.yml@v1
+    with:
+      toolchains: 'linux-nvhpc'
+      script: 'scripts/ci/matrix-optimized.sh'
+      display: false
+      apt-packages: ''
+      brew-packages: ''
+      msys2-packages: ''
+
+  nvhpc-threads:
+    uses: szaghi/fortran-toolchains/.github/workflows/matrix.yml@v1
+    with:
+      toolchains: 'linux-nvhpc'
+      script: 'scripts/ci/matrix-threads.sh'
+      display: false
+      apt-packages: ''
+      brew-packages: ''
+      msys2-packages: ''
+
+  oneapi:
+    uses: szaghi/fortran-toolchains/.github/workflows/matrix.yml@v1
+    with:
+      toolchains: 'linux-oneapi'
       script: 'scripts/ci/matrix.sh'
       display: false
       apt-packages: ''
