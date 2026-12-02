@@ -10,6 +10,7 @@ use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use baruch, only : markdown_document, markdown_options, gfm_table_extension, NODE_GFM_TABLE, NODE_PARAGRAPH, &
                    NODE_TEXT, NODE_CODE, SLOT_GFM_TABLE_COLUMNS, BARUCH_OK
 use foresight, only : figure_object, fit, fit_result, I4P, I8P, R8P, script_object, stats, stats_result
+use foresight_png, only : inflate
 use foresight_backend, only : arrow_head, sized_head
 use foresight_expression, only : value_object
 use foresight_font, only : font_object, font_of
@@ -9352,7 +9353,7 @@ contains
 
    subroutine check_infinite_pixels
    !< Check 311: an image's infinite values (`Inf`, `-Inf` in the file) at the palette's ends, NaN transparent, as
-   !< gnuplot; `with image interpolate` writes the PDF image `/Interpolate true` (the samples are raw RGB in the PDF).
+   !< gnuplot; `with image interpolate` writes the PDF image `/Interpolate true` (the samples are RGB, deflated).
    character(len=1), parameter   :: nl = new_line('a') !< New line.
    character(len=*), parameter   :: pdf = 'foresight_script_test_inf.pdf' !< Output.
    character(len=:), allocatable :: iomsg  !< Error message.
@@ -9371,8 +9372,8 @@ contains
    if (test_passed(311)) then
       page = read_text(pdf)
       ! +Inf blue, -Inf red, NaN black under a soft mask, 0 red
-      test_passed(311) = index(page, achar(0)//achar(0)//achar(255)//achar(255)//achar(0)//achar(0)// &
-                                     achar(0)//achar(0)//achar(0)//achar(255)//achar(0)//achar(0)) > 0 .and. &
+      test_passed(311) = rgb_samples(page, 12_I4P) == achar(0)//achar(0)//achar(255)//achar(255)//achar(0)//achar(0)// &
+                                                       achar(0)//achar(0)//achar(0)//achar(255)//achar(0)//achar(0) .and. &
                          index(page, '/Interpolate true') > 0 .and. index(page, '/SMask') > 0
       if (.not. test_passed(311)) write(error_unit, '(A)') 'check 311: the image samples or flags differ'
    endif
@@ -9850,6 +9851,7 @@ contains
    close(unit, status='delete')
    endsubroutine check_key_auto_rows
 
+
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.
    character(len=*), intent(in) :: page !< SVG.
@@ -9913,6 +9915,41 @@ contains
    enddo
    close(u)
    endfunction table_rows
+
+   function rgb_samples(page, n) result(samples)
+   !< The `n` samples of the first RGB image XObject of the PDF `page`, inflated (`/FlateDecode`), as characters;
+   !< empty if not found.
+   character(len=*), intent(in)  :: page    !< PDF.
+   integer(I4P),     intent(in)  :: n       !< Samples expected.
+   character(len=:), allocatable :: samples !< Samples.
+   integer(I4P), allocatable     :: z(:)    !< zlib stream, 0..255.
+   integer(I4P), allocatable     :: out(:)  !< Inflated.
+   character(len=:), allocatable :: message !< Inflate message.
+   integer(I4P)                  :: at      !< Dictionary position.
+   integer(I4P)                  :: length  !< Stream length.
+   integer(I4P)                  :: first   !< First stream byte.
+   integer(I4P)                  :: ios     !< Status.
+   integer(I4P)                  :: k       !< Counter.
+
+   samples = ''
+   at = index(page, '/ColorSpace /DeviceRGB')
+   if (at == 0) return
+   k = index(page(at:), '/Length ') + at + 7
+   read(page(k:k + index(page(k:), ' ') - 2), *, iostat=ios) length
+   if (ios /= 0) return
+   first = index(page(at:), 'stream'//new_line('a')) + at + 6
+   allocate(z(length))
+   do k = 1, length
+      z(k) = iachar(page(first + k - 1:first + k - 1))
+   enddo
+   call inflate(z, n, out, ios, message)
+   if (ios /= 0) return
+   deallocate(samples)
+   allocate(character(len=n) :: samples)
+   do k = 1, n
+      samples(k:k) = achar(out(k))
+   enddo
+   endfunction rgb_samples
 
    function read_text(file) result(text)
    !< Whole content of `file`.

@@ -14,6 +14,7 @@ module foresight_backend_pdf
 use foresight_backend, only : arrow_head, axes_view, backend_object, sized_head
 use foresight_backend_svg, only : marker_line, marker_path, segment_path, DIGIT_PITCH, POINT_OFFSET, SEGMENT_WIDTH, &
                                   SLANT
+use foresight_deflate, only : deflate, DEFLATE_FAST
 use foresight_enhanced, only : enhanced_run, enhanced_runs, has_markup, markup_width, run_face, shown
 use foresight_font, only : face_of, font_object, text_advance
 use foresight_fontdata, only : face_ascent, face_descent, face_line_ascent, face_line_descent, face_upm, glyph_advance, &
@@ -47,6 +48,7 @@ type, extends(backend_object) :: backend_pdf
    private
    logical, public :: embed = .true. !< Texts in the compiled-in fonts, embedded (Type 3, with their Unicode), else
                                       !< the standard fonts by name (`fontnames`: Helvetica, Times, Symbol).
+   integer(I4P),      public :: effort = DEFLATE_FAST !< Compression effort of the images (foresight_deflate).
    real(R8P),         public :: line_scale = 1.0_R8P !< Every line width times this (gnuplot pdfcairo `linewidth`).
    real(R8P),         public :: dash_scale = 1.0_R8P !< Every dash length times this (`dashlength`).
    character(len=7),  public :: cap = 'butt'         !< Line caps and joins: `butt` (miter joins), `rounded`, `square`.
@@ -1328,13 +1330,14 @@ contains
    endfunction add_object
 
    function add_image(self, rgba) result(name)
-   !< An image XObject of `rgba(channel, column, row)` (rows top to bottom), 8-bit RGB samples uncompressed, with a soft
-   !< mask of its alpha when not opaque: its resource name (`Im<n>`).
+   !< An image XObject of `rgba(channel, column, row)` (rows top to bottom), 8-bit RGB samples compressed (FlateDecode),
+   !< with a soft mask of its alpha when not opaque: its resource name (`Im<n>`).
    class(backend_pdf), intent(inout) :: self        !< Device.
    integer(I4P),       intent(in)    :: rgba(:,:,:) !< Pixels.
    character(len=:), allocatable     :: name        !< Resource name.
    character(len=:), allocatable     :: mask        !< Soft mask entry.
    integer(I1P), allocatable         :: samples(:)  !< Samples.
+   integer(I1P), allocatable         :: packed(:)   !< Samples compressed.
    integer(I4P), allocatable         :: grown(:)    !< Larger list.
    integer(I4P)                      :: columns     !< Columns.
    integer(I4P)                      :: rows        !< Rows.
@@ -1354,10 +1357,12 @@ contains
             samples(k) = byte(rgba(4, i, j))
          enddo
       enddo
+      packed = deflate(samples, self%effort)
       mask = ' /SMask '//int_str(int(self%add_object('<< /Type /XObject /Subtype /Image /Width '// &
                                                      int_str(int(columns, I8P))//' /Height '//int_str(int(rows, I8P))// &
-                                                     ' /ColorSpace /DeviceGray /BitsPerComponent 8 /Length '// &
-                                                     int_str(int(size(samples), I8P))//' >>', samples), I8P))//' 0 R'
+                                                     ' /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode '// &
+                                                     '/Length '//int_str(int(size(packed), I8P))//' >>', packed), I8P))// &
+             ' 0 R'
       deallocate(samples)
    endif
    allocate(samples(3_I4P * columns * rows))
@@ -1374,11 +1379,13 @@ contains
       call move_alloc(grown, self%images)
    endif
    self%nimages = self%nimages + 1_I4P
+   packed = deflate(samples, self%effort)
    self%images(self%nimages) = self%add_object('<< /Type /XObject /Subtype /Image /Width '// &
                                                int_str(int(columns, I8P))//' /Height '//int_str(int(rows, I8P))// &
                                                ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate '// &
                                                trim(merge('true ', 'false', self%smooth_images))// &
-                                               mask//' /Length '//int_str(int(size(samples), I8P))//' >>', samples)
+                                               mask//' /Filter /FlateDecode /Length '//int_str(int(size(packed), I8P))// &
+                                               ' >>', packed)
    name = 'Im'//int_str(int(self%nimages, I8P))
    endfunction add_image
 

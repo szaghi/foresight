@@ -83,10 +83,12 @@ The plot area is a clipping path; markers crossing its border are drawn whole, a
   `fig%set_fontglyphs(pdf=.false.)` sets them by name in the 14 standard fonts instead (Helvetica, Times, Symbol for
   gnuplot's `{/Symbol ...}`; WinAnsi encoded: Latin-1 and the typographic quotes, dashes and euro; other characters
   `?`), nothing embedded.
-- The file is written in one piece, its content stream uncompressed, without dates nor identifiers: the same figure
-  gives the same bytes. `scripts/check_pdf.py` checks every reference PDF of the test suite: `qpdf --check`, every
-  font embedded, the text `pdftotext` extracts equal to the SVG's, and the drawing equal to the glyph SVG's of the
-  same figure (rasterized, within 0.002 of the fidelity score).
+- The file is written in one piece, without dates nor identifiers: the same figure gives the same bytes. Images are
+  compressed (`/FlateDecode`, foresight's own zlib encoder); the content stream, the pattern tiles and the fonts' glyph
+  procedures stay text, readable in an editor, unless their compression is asked for. `scripts/check_pdf.py` checks
+  every reference PDF of the test suite: `qpdf --check`, every font embedded, the text `pdftotext` extracts equal to
+  the SVG's, and the drawing equal to the glyph SVG's of the same figure (rasterized, within 0.002 of the fidelity
+  score).
 - Left out: what needs a viewer (zoom, hidden series, hypertext) and `set pixmap` images (a PNG file, which PDF cannot
   hold as it is).
 
@@ -175,7 +177,7 @@ its four neighbours, clipped to the plot area.
 
 `with image` writes an embedded PNG (8-bit RGBA, its rows compressed by foresight's own zlib encoder: identical bytes
 for identical data, on every compiler) with `image-rendering: pixelated`, so a pixel stays a sharp square at any zoom.
-A 400x400 image takes about a third of its uncompressed size. In text, a character per cell.
+A 400x400 image makes an SVG of 0.4 of its uncompressed size. In text, a character per cell.
 
 ## Themes
 
