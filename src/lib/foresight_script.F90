@@ -153,7 +153,7 @@ use foresight_smooth, only : bin_values, CURVE_MODES, path_spline, smooth, smoot
 use foresight_mathlib, only : palette_packed
 use foresight_palette, only : gnuplot_color, hex_color, named_color, palette_gradient, palette_object, palette_words
 use foresight_theme, only : THEMES
-use foresight_style, only : custom_dashtype, default_color, fill_style, &
+use foresight_style, only : dash_table, default_color, fill_style, &
                             gnuplot_abbreviates, sequence_colors, style_name, style_object, style_with, &
                             STYLE_NAMES, WITH_GAUGE, WITH_PARALLELAXES, WITH_PIE, WITH_RADAR, WITH_ROSE, WITH_SPIDERPLOT, &
                             FILL_SOLID, FILL_PATTERN, WITH_BOXES, WITH_FILLEDCURVES, WITH_HISTOGRAMS, WITH_LABELS, &
@@ -1547,7 +1547,8 @@ contains
    endif
    copy = tokens
    copy(i)%text = 'lc'
-   ok = line_option(copy, i, probe, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)
+   ok = line_option(copy, i, probe, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self, &
+         dash_patterns=self%figure%dashes)
    if (.not. ok) return
    if (allocated(probe%lc)) then
       if (index(probe%lc, '*') == 1) then
@@ -6455,7 +6456,8 @@ contains
                copy = tokens
                copy(i)%text = 'lt'
                if (.not. line_option(copy, i, probe, iostat, iomsg, &
-                                     self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)) then
+                                     self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self, &
+                                           dash_patterns=self%figure%dashes)) then
                   iomsg = 'plot: fc lt: '//iomsg
                   return
                endif
@@ -6472,7 +6474,8 @@ contains
                copy = tokens
                copy(i)%text = 'lc'
                if (.not. line_option(copy, i, probe, iostat, iomsg, &
-                                     self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)) then
+                                     self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self, &
+                                           dash_patterns=self%figure%dashes)) then
                   iomsg = 'plot: fc: '//iomsg
                   return
                endif
@@ -6683,7 +6686,7 @@ contains
                   read(tokens(i + 1_I4P)%text, *) item_lt
             endif
             if (.not. line_option(tokens, i, line, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, &
-                                  self%symbols, host=self)) then
+                                  self%symbols, host=self, dash_patterns=self%figure%dashes)) then
                iomsg = 'plot: '//iomsg
                return
             endif
@@ -12717,7 +12720,7 @@ contains
                if (.not. is_line_option(tokens(i + 1_I4P)%text)) exit
                i = i + 1_I4P
                if (.not. line_option(tokens, i, line, iostat, iomsg, self%figure%panels(self%figure%current)% &
-                                     linecolors, self%symbols, host=self)) return
+                                     linecolors, self%symbols, host=self, dash_patterns=self%figure%dashes)) return
             enddo
             if (allocated(line%pt)) label%pt = line%pt
             if (allocated(line%ps)) label%ps = line%ps
@@ -12841,7 +12844,7 @@ contains
 
                      dashes%dashtype = probe%dt
                      dashes%linewidth = arrow%lw
-                     arrow%dashes = dashes%dasharray()
+                     arrow%dashes = dashes%dasharray(self%figure%dashes)
                   endblock
                endif
             endblock
@@ -12849,7 +12852,7 @@ contains
             arrow%front = word == 'front'
          elseif (is_line_option(word)) then
             if (.not. line_option(tokens, i, line, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, &
-                                  self%symbols, host=self)) return
+                                  self%symbols, host=self, dash_patterns=self%figure%dashes)) return
             if (allocated(line%lc)) arrow%color = line%lc
             if (allocated(line%lw)) arrow%lw = line%lw
             if (allocated(line%dt)) then
@@ -12858,7 +12861,7 @@ contains
 
                   dashes%dashtype = line%dt
                   dashes%linewidth = arrow%lw
-                  arrow%dashes = dashes%dasharray()
+                  arrow%dashes = dashes%dasharray(self%figure%dashes)
                endblock
             endif
          elseif (word == 'fixed') then
@@ -13149,7 +13152,7 @@ contains
       copy = tokens
       if (.not. (copy(i)%text == 'lt' .or. keyword(copy(i)%text, 'linetype', 5_I4P))) copy(i)%text = 'lc'
       if (.not. line_option(copy, i, probe, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, &
-                            self%symbols, host=self)) return
+                            self%symbols, host=self, dash_patterns=self%figure%dashes)) return
       if (allocated(probe%lc)) color = probe%lc
       palette_read = probe%palette
       if (present(palette_ok)) then
@@ -14867,7 +14870,8 @@ contains
                s = s + 1_I4P
                copy = tokens
                copy(s)%text = 'lc'
-               if (.not. line_option(copy, s, probe, iostat, iomsg, panel%linecolors, self%symbols, host=self)) return
+               if (.not. line_option(copy, s, probe, iostat, iomsg, panel%linecolors, self%symbols, host=self, &
+                     dash_patterns=self%figure%dashes)) return
                if (.not. allocated(probe%lc)) cycle
                if (index(probe%lc, '*') == 1) then
                   call fail('set style histogram title: variable and palette colors do not apply', iostat, iomsg)
@@ -14925,7 +14929,8 @@ contains
             elseif (is_word(tokens(s)%text, 'front back')) then
                continue
             elseif (is_line_option(tokens(s)%text)) then
-               if (.not. line_option(tokens, s, probe, iostat, iomsg, panel%linecolors, self%symbols, host=self)) return
+               if (.not. line_option(tokens, s, probe, iostat, iomsg, panel%linecolors, self%symbols, host=self, &
+                     dash_patterns=self%figure%dashes)) return
                if (allocated(probe%lc)) then
                   if (index(probe%lc, '*') == 1) then
                      call fail('set errorbars: variable and palette colors do not apply', iostat, iomsg)
@@ -15214,7 +15219,8 @@ contains
             else
                copy = tokens
                copy(i)%text = 'lc'
-               if (.not. line_option(copy, i, probe, iostat, iomsg, panel%linecolors, self%symbols, host=self)) return
+               if (.not. line_option(copy, i, probe, iostat, iomsg, panel%linecolors, self%symbols, host=self, &
+                     dash_patterns=self%figure%dashes)) return
                if (allocated(probe%lc)) then
                   if (index(probe%lc, '*') == 1 .or. len(probe%lc) > len(panel%stamp_color)) then
                      call fail('set timestamp: textcolor: variable and palette colors do not apply', iostat, iomsg)
@@ -15327,7 +15333,7 @@ contains
             return
          endif
          if (.not. line_option(tokens, i, lt, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, &
-                               self%symbols, host=self)) then
+                               self%symbols, host=self, dash_patterns=self%figure%dashes)) then
             iomsg = 'set linetype: '//iomsg
             return
          endif
@@ -15866,7 +15872,8 @@ contains
                      type(line_style_object) :: probe !< Line properties read.
 
                      if (.not. line_option(toks, k, probe, iostat, iomsg, &
-                                           self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)) then
+                                           self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self, &
+                                                 dash_patterns=self%figure%dashes)) then
                         iomsg = 'set pm3d: border: '//iomsg
                         return
                      endif
@@ -15961,7 +15968,8 @@ contains
                         copy = toks
                         copy(k)%text = 'lc'
                         if (.not. line_option(copy, k, probe, iostat, iomsg, &
-                                              self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)) then
+                                              self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self, &
+                                                    dash_patterns=self%figure%dashes)) then
                            iomsg = 'set pm3d spotlight: '//iomsg
                            return
                         endif
@@ -16472,7 +16480,7 @@ contains
                copy = tokens
                copy(i)%text = 'lc'
                if (.not. line_option(copy, i, probe, iostat, iomsg, self%figure%panels(self%figure%current)% &
-                                     linecolors, self%symbols, host=self)) return
+                                     linecolors, self%symbols, host=self, dash_patterns=self%figure%dashes)) return
                if (allocated(probe%lc)) then
                   if (index(probe%lc, '*') == 1) then
                      call fail('set key textcolor: palette colors do not apply', iostat, iomsg)
@@ -16491,7 +16499,7 @@ contains
                   call apply_line_style(self%line_styles, nint(v, I4P), probe, &
                                         self%figure%panels(self%figure%current)%linecolors)
                elseif (.not. line_option(tokens, i, probe, iostat, iomsg, self%figure%panels(self%figure%current)% &
-                                         linecolors, self%symbols, host=self)) then
+                                         linecolors, self%symbols, host=self, dash_patterns=self%figure%dashes)) then
                   return
                endif
                associate(panel => self%figure%panels(self%figure%current))
@@ -17597,7 +17605,8 @@ contains
                endif
             else
                if (.not. line_option(tokens, i, style, iostat, iomsg, &
-                                     self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)) return
+                                     self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self, &
+                                           dash_patterns=self%figure%dashes)) return
                if (allocated(style%lc)) call self%figure%set_grid(lc=style%lc)
                if (keyword(w, 'linewidth', 5_I4P) .or. w == 'lw') call self%figure%set_grid(lw=style%lw)
                if (keyword(w, 'dashtype', 5_I4P) .or. w == 'dt') call self%figure%set_grid(dt=style%dt)
@@ -17979,7 +17988,8 @@ contains
          endselect
          return
       endif
-      ok = line_option(toks, k, style, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self)
+      ok = line_option(toks, k, style, iostat, iomsg, self%figure%panels(self%figure%current)%linecolors, self%symbols, host=self, &
+            dash_patterns=self%figure%dashes)
       if (.not. ok) return
       if (keyword(w, 'linewidth', 5_I4P) .or. w == 'lw') then
          call apply_line(what, axes, lw=style%lw)
@@ -19458,7 +19468,7 @@ contains
                   return
                endif
                if (.not. line_option(tokens, i, style, iostat, iomsg, &
-                                     self%figure%panels(self%figure%current)%linecolors)) then
+                                     self%figure%panels(self%figure%current)%linecolors, dash_patterns=self%figure%dashes)) then
                   iomsg = 'set style line: '//iomsg
                   return
                endif
@@ -22459,7 +22469,7 @@ contains
                                HEX(mod(code, 16_I8P) + 1_I8P:mod(code, 16_I8P) + 1_I8P)
    endfunction argb_color
 
-   function line_option(tokens, i, line, iostat, iomsg, colors, symbols, host) result(ok)
+   function line_option(tokens, i, line, iostat, iomsg, colors, symbols, host, dash_patterns) result(ok)
    !< Parse the line property at `tokens(i)` and its value into `line`, leaving `i` on the value's last token:
    !< `lc [rgb] "color"`, `lc N`, `lc [rgb] variable` (the color column marker), `lc palette [z|cb V|frac F]` (markers,
    !< the value in `line%palette`), `lt N` (linetype color N), `lw W`,
@@ -22472,6 +22482,7 @@ contains
    character(len=9),              intent(in), optional :: colors(:) !< Active linetype colors (`set colorsequence`).
    type(symbols_object),          intent(in), optional :: symbols   !< User variables: `lc i`, `lw w`.
    class(expression_host), intent(inout), optional :: host !< Interpreter running the expressions (function blocks).
+   type(dash_table),       intent(inout), optional :: dash_patterns !< The figure's custom dash patterns (`dt "-."`).
    logical                                      :: ok        !< Success.
    character(len=:), allocatable                :: word      !< Property word.
    integer(I4P)                                 :: number    !< Integer value.
@@ -22613,7 +22624,8 @@ contains
          endif
          if (len(spec) > 0) then
             i = i + 1_I4P
-            line%dt = custom_dashtype(spec, ok)
+            ok = present(dash_patterns)
+            if (ok) line%dt = dash_patterns%add(spec, ok)
             if (.not. ok) call fail('dt: a dash pattern of . - _ and blanks, or (solid, empty, ...) lengths, is '// &
                                     'expected, found "'//tokens(i)%text//'"', iostat, iomsg)
          else

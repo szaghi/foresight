@@ -19,7 +19,7 @@ public :: fill_style
 public :: style_object
 public :: style_name
 public :: gnuplot_abbreviates
-public :: custom_dashtype
+public :: dash_table
 public :: CUSTOM_DASH_BASE
 public :: style_with
 public :: WITH_BOXES, WITH_CIRCLES, WITH_FILLEDCURVES, WITH_HISTOGRAMS, WITH_IMAGE, WITH_LINES, WITH_PIE, &
@@ -36,10 +36,6 @@ public :: PATTERNS
 
 integer(I4P), parameter :: CUSTOM_DASH_BASE = 1000_I4P !< Dash types above it are custom patterns (`custom_dashtype`).
 integer(I4P), parameter :: MAX_CUSTOM_DASHES = 256_I4P  !< Custom dash patterns kept.
-! the custom dash patterns of the session (gnuplot `dt "-."`, `dt (a,b,...)`): solid and empty lengths at line width
-! 1 in gnuplot's units, comma separated; dash type CUSTOM_DASH_BASE + k is pattern k
-character(len=160), save :: custom_dashes(MAX_CUSTOM_DASHES) = '' !< Patterns.
-integer(I4P),       save :: custom_dash_count = 0_I4P             !< Patterns kept.
 integer(I4P), parameter :: WITH_LINES       = 1_I4P !< gnuplot `with lines`.
 integer(I4P), parameter :: WITH_POINTS      = 2_I4P !< gnuplot `with points`.
 integer(I4P), parameter :: WITH_LINESPOINTS = 3_I4P !< gnuplot `with linespoints`.
@@ -101,6 +97,16 @@ character(len=7), parameter :: PALETTE(8) = ['#9400d3', '#009e73', '#56b4e9', '#
                                              '#f0e442', '#0072b2', '#e51e10', '#000000'] !< gnuplot 5 line colors.
 real(R8P),        parameter :: DIAMETER_AT_UNIT_SIZE = 6.0_R8P !< Round dot diameter at `pointsize` 1 [px].
 real(R8P),        parameter :: MARKER_AT_UNIT_SIZE   = 9.0_R8P !< Point type size at `pointsize` 1 [px], gnuplot svg.
+
+type :: dash_table
+   !< The custom dash patterns of a figure (gnuplot `dt "-."`, `dt (a,b,...)`): solid and empty lengths at line width 1
+   !< in gnuplot's units, comma separated; dash type CUSTOM_DASH_BASE + k is pattern k. A figure owns one, its panels
+   !< get a copy when it is drawn (no module state: figures and interpreters on distinct threads keep their own).
+   character(len=160), allocatable :: patterns(:)     !< Patterns (allocated: a figure and each panel hold one).
+   integer(I4P)                    :: count = 0_I4P   !< Patterns kept.
+   contains
+      procedure, pass(self) :: add => dash_table_add !< The dash type of a pattern, kept if new.
+endtype dash_table
 
 type :: style_object
    !< Series drawing style.
@@ -192,10 +198,11 @@ contains
    endselect
    endsubroutine sequence_colors
 
-   function custom_dashtype(spec, ok) result(dt)
+   function dash_table_add(self, spec, ok) result(dt)
    !< The dash type of gnuplot's custom pattern `spec`: a dash string (`.` dot and short gap, `-` dash and gap, `_` long
-   !< dash and gap, a blank lengthening the last gap) or the lengths `(solid, empty, ...)` at line width 1; kept for the
-   !< session (a pattern seen before gets its number back). `ok` false for a malformed one; 1 (solid) for an empty one.
+   !< dash and gap, a blank lengthening the last gap) or the lengths `(solid, empty, ...)` at line width 1; kept in the
+   !< table (a pattern seen before gets its number back). `ok` false for a malformed one; 1 (solid) for an empty one.
+   class(dash_table), intent(inout) :: self !< Patterns.
    character(len=*), intent(in)  :: spec !< Pattern: a dash string, or the lengths in parentheses.
    logical,          intent(out) :: ok   !< Well formed.
    integer(I4P)                  :: dt   !< Dash type.
@@ -266,20 +273,32 @@ contains
       if (k > 1_I4P) lengths = lengths//','
       lengths = lengths//fixed(v(k), 4_I4P)
    enddo
-   do k = 1_I4P, custom_dash_count
-      if (trim(custom_dashes(k)) == lengths) then
+   do k = 1_I4P, self%count
+      if (trim(self%patterns(k)) == lengths) then
          dt = CUSTOM_DASH_BASE + k
          return
       endif
    enddo
-   if (custom_dash_count >= MAX_CUSTOM_DASHES .or. len(lengths) > len(custom_dashes(1))) then
+   if (self%count >= MAX_CUSTOM_DASHES .or. len(lengths) > 160) then
       ok = .false.
       return
    endif
-   custom_dash_count = custom_dash_count + 1_I4P
-   custom_dashes(custom_dash_count) = lengths
-   dt = CUSTOM_DASH_BASE + custom_dash_count
-   endfunction custom_dashtype
+   ! grown through a copy (nvfortran 26.9: no self-append nor move_alloc of character arrays)
+   block
+      character(len=160), allocatable :: kept(:) !< Patterns before.
+
+      if (self%count > 0_I4P) then
+         allocate(kept(self%count))
+         kept(:) = self%patterns(1:self%count)
+      endif
+      if (allocated(self%patterns)) deallocate(self%patterns)
+      allocate(self%patterns(self%count + 1_I4P))
+      if (self%count > 0_I4P) self%patterns(1:self%count) = kept(:)
+   endblock
+   self%count = self%count + 1_I4P
+   self%patterns(self%count) = lengths
+   dt = CUSTOM_DASH_BASE + self%count
+   endfunction dash_table_add
 
    pure function style_name(word) result(name)
    !< Full name of the gnuplot style `word`, full or abbreviated as gnuplot 6.0 reads it (its `plotstyle_tbl`, searched
@@ -510,14 +529,19 @@ contains
    endselect
    endfunction style_with
 
-   pure function dasharray(self) result(dashes)
-   !< SVG `stroke-dasharray` of the dash type, scaled by the line width; empty for solid lines.
-   class(style_object), intent(in) :: self   !< Style.
-   character(len=:), allocatable   :: dashes !< Dash array.
+   pure function dasharray(self, table) result(dashes)
+   !< SVG `stroke-dasharray` of the dash type, scaled by the line width; empty for solid lines. A custom dash type is
+   !< read in `table` (the figure's), solid without it.
+   class(style_object), intent(in)           :: self   !< Style.
+   type(dash_table),    intent(in), optional :: table  !< Custom dash patterns.
+   character(len=:), allocatable             :: dashes !< Dash array.
 
-   if (self%dashtype > CUSTOM_DASH_BASE .and. self%dashtype <= CUSTOM_DASH_BASE + custom_dash_count) then
+   if (self%dashtype > CUSTOM_DASH_BASE) then
+      dashes = ''
+      if (.not. present(table)) return
+      if (self%dashtype > CUSTOM_DASH_BASE + table%count) return
       ! a custom pattern, scaled as gnuplot's svg terminal: half the line width per unit
-      dashes = custom(trim(custom_dashes(self%dashtype - CUSTOM_DASH_BASE)))
+      dashes = custom(trim(table%patterns(self%dashtype - CUSTOM_DASH_BASE)))
       return
    endif
    select case (modulo(self%dashtype - 1_I4P, 5_I4P) + 1_I4P)

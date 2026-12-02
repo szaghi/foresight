@@ -359,6 +359,6 @@ it. A value gnuplot reports undefined because of an underflow in its library kee
 
 Each `script_object` is a gnuplot session of its own: its variables, functions, function blocks, arrays and
 datablocks, the generator of `rand` (from gnuplot's seeds at `init`), the `set overflow` mode, the palette and color
-axis `palette(z)` reads, and the font families it has already warned about. Two interpreters in one program never see
-each other's; only the custom dash patterns (`dt "-."`, `dt (a,b,...)`) are still shared by every interpreter of a
-process ([#12](https://github.com/szaghi/foresight/issues/12)).
+axis `palette(z)` reads, the font families it has already warned about, and, in its figure, the custom dash
+patterns (`dt "-."`, `dt (a,b,...)`, numbered from 1001 in each). Two interpreters in one program never see each
+other's.

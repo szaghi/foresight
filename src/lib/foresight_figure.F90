@@ -27,7 +27,8 @@ use foresight_backend_svg, only : backend_svg
 use foresight_format, only : format_check, real_str
 use foresight_markdown, only : caption_html
 use foresight_time, only : time_format_check
-use foresight_style, only : default_color, fill_style, sequence_colors, style_object, FILL_EMPTY, FILL_SOLID, WITH_HISTOGRAMS
+use foresight_style, only : dash_table, default_color, fill_style, sequence_colors, style_object, FILL_EMPTY, FILL_SOLID, &
+                            WITH_HISTOGRAMS
 use foresight_annotations, only : arrow_object, label_object, pixmap_object, place_object, push, shape_object
 use foresight_theme, only : theme_named, theme_object, THEMES
 use foresight_palette, only : palette_gradient, palette_words
@@ -129,6 +130,8 @@ type :: figure_object
    logical                        :: spacing_chars(2) = .false.   !< That space is in characters.
    logical                        :: gnuplot_labels = .false. !< gnuplot's default tick labels, `% h` per label
                                                                !< (the scripts'), on every axis of every panel.
+   type(dash_table)               :: dashes                   !< Custom dash patterns (`custom_dashtype`), the figure's
+                                                              !< own; its panels get a copy when it is drawn.
    class(expression_host), pointer :: host => null() !< The interpreter of the link maps while a script saves or
                                                      !< measures the figure (it points it at itself around them and
                                                      !< back to null): a map may call its function blocks.
@@ -214,6 +217,7 @@ type :: figure_object
       procedure, pass(self) :: set_font     !< Page font, gnuplot's "family,size" in points.
       procedure, pass(self) :: set_pdf      !< PDF line widths, dashes, caps, monochrome, background.
       procedure, pass(self) :: set_compression !< Compression: PDF streams, effort.
+      procedure, pass(self) :: custom_dashtype !< The dash type of a custom pattern (`dt "-."`, `dt (a,b,...)`).
       procedure, pass(self) :: set_cairolatex !< LaTeX picture options: standalone, colortext, header, font, size.
       procedure, pass(self) :: set_border_style !< Border line: lc, lw, dt.
       procedure, pass(self) :: set_zeroaxis !< Zero axes.
@@ -378,6 +382,7 @@ contains
    self%pdf_line_scale = fresh%pdf_line_scale
    self%pdf_dash_scale = fresh%pdf_dash_scale
    self%pdf_cap = fresh%pdf_cap
+   self%dashes = fresh%dashes
    self%pdf_mono = fresh%pdf_mono
    self%pdf_compress = fresh%pdf_compress
    self%deflate_effort = fresh%deflate_effort
@@ -1503,7 +1508,7 @@ contains
 
          line%dashtype = dt
          line%linewidth = arrow%lw
-         arrow%dashes = line%dasharray()
+         arrow%dashes = line%dasharray(self%dashes)
       endblock
    endif
    call self%add_arrow(arrow)
@@ -2229,6 +2234,18 @@ contains
       endselect
    endif
    endsubroutine set_compression
+
+   function custom_dashtype(self, spec, ok) result(dt)
+   !< The dash type (an integer for `dt=`) of gnuplot's custom pattern `spec`: a dash string (`.` dot, `-` dash, `_`
+   !< long dash, a blank lengthening the last gap) or the lengths `(solid, empty, ...)` at line width 1, kept in this
+   !< figure (a pattern seen before gets its number back); `ok` false for a malformed one.
+   class(figure_object), intent(inout) :: self !< Figure.
+   character(len=*),     intent(in)    :: spec !< Pattern.
+   logical,              intent(out)   :: ok   !< Well formed.
+   integer(I4P)                        :: dt   !< Dash type.
+
+   dt = self%dashes%add(spec, ok)
+   endfunction custom_dashtype
 
    subroutine set_cairolatex(self, standalone, colortext, header, font, size)
    !< The LaTeX picture of `save('NAME.tex')`, as gnuplot's cairolatex terminal options: `standalone` a whole document
@@ -3543,13 +3560,13 @@ contains
                   panel%margin_screen = .true.
                   call render_panel(panel, backend, real(rc(2), R8P) * cell(1), &
                                     layout_top + real(rc(1), R8P) * cell(2), cell(1), cell(2), self%font_size, page, &
-                                    self%host)
+                                    self%host, self%dashes)
                   panel%margin_user = kept
                   panel%margin_screen = screen
                endblock
             else
                call render_panel(panel, backend, real(rc(2), R8P) * cell(1), layout_top + real(rc(1), R8P) * cell(2), &
-                                 cell(1), cell(2), self%font_size, page, self%host)
+                                 cell(1), cell(2), self%font_size, page, self%host, self%dashes)
             endif
          else
             panel%box3d = [panel%origin(1), panel%origin(2), panel%size(1), panel%size(2)]
@@ -3563,7 +3580,7 @@ contains
                call render_panel(panel, backend, panel%origin(1) * page(1), &
                                  band + (1.0_R8P - panel%origin(2) - panel%size(2)) * (page(2) - band), &
                                  panel%size(1) * page(1), panel%size(2) * (page(2) - band), self%font_size, page, &
-                                 self%host)
+                                 self%host, self%dashes)
             endblock
          endif
       endassociate
@@ -3606,8 +3623,9 @@ contains
       endfunction layout_area
    endsubroutine render
 
-   subroutine render_panel(panel, backend, x0, y0, width, height, font_size, canvas, host)
-   !< `panel%render` on a page of `canvas` size, its link maps evaluated by `host` when associated (a script's save).
+   subroutine render_panel(panel, backend, x0, y0, width, height, font_size, canvas, host, dashes)
+   !< `panel%render` on a page of `canvas` size, its link maps evaluated by `host` when associated (a script's save),
+   !< its custom dash types read in `dashes` (the figure's, copied to the panel).
    class(axes_object),              intent(inout) :: panel     !< Panel.
    class(backend_object),           intent(inout) :: backend   !< Output device.
    real(R8P),                       intent(in)    :: x0        !< Box left side [px].
@@ -3617,7 +3635,9 @@ contains
    real(R8P),                       intent(in)    :: font_size !< Font size [px].
    real(R8P),                       intent(in)    :: canvas(2) !< Page width and height [px].
    class(expression_host), pointer, intent(in)    :: host      !< Interpreter of the link maps, null for none.
+   type(dash_table),                intent(in)    :: dashes    !< Custom dash patterns.
 
+   panel%dashes = dashes
    if (associated(host)) then
       call panel%render(backend, x0, y0, width, height, font_size, canvas=canvas, host=host)
    else

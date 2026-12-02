@@ -45,6 +45,7 @@ A fresh `figure_object` needs no initialisation. `init` resets it to the gnuplot
 | `set_title(title)`, `set_xlabel(label)`, `set_ylabel(label)`, `set_y2label(label)`, `set_x2label(label)` | `set title`, `set xlabel`, `set ylabel`, `set y2label`, `set x2label` |
 | `set_page_size(width, height[, units])` | the page size in `px` (the default), `in`, `cm` or `pt` (96 px to the inch, as the PDF's 0.75 pt per pixel), as `set terminal pdfcairo size 8.5cm,6cm` |
 | `set_font(spec[, fontscale])` | the page font, gnuplot's `"family:Bold:Italic,size"`, the size in points times `fontscale`; `serif` for Latin Modern Roman |
+| `custom_dashtype(spec, ok)` | the dash type, for `dt=`, of a custom pattern: gnuplot's dash string (`'-.'`, `'_ '`) or lengths `'(10, 4)'` at line width 1; kept by the figure, the same pattern gets the same type, `ok` false for a malformed one |
 | `set_compression([streams], [effort])` | images are always compressed; `streams` the PDF's other streams too, `effort` `'fast'` (the default) or `'best'` ([Compression](output-formats#compression)) |
 | `set_pdf([linewidth], [dashlength], [cap], [mono], [background])` | pdfcairo's line options on the PDF: widths and dashes scaled (foresight's lines are 0.75 pt), `cap` `butt`, `rounded` or `square`, `mono`, `background` the page color |
 | `set_cairolatex([standalone], [colortext], [header], [font], [size])` | the LaTeX picture `save('NAME.tex')` writes (gnuplot's cairolatex): a whole document (graphics `NAME-inc.pdf`) or one for `\input` (`NAME.pdf`), colored texts, LaTeX code, a LaTeX font name, a standalone document's font size [pt] |
@@ -358,8 +359,8 @@ in separate processes (MPI ranks, `fork`): processes share nothing.
 Call `b64_init` (BeFoR64, `use befor64, only : b64_init`) once before the threads start when they save images: its
 tables are filled on first use. One figure is never used by several threads at once. Script interpreters
 (`script_object`) are independent too, with the same compilers: each its variables, function blocks, `rand`
-generator, `set overflow` mode and `palette(z)` palette, so distinct interpreters may run on distinct threads
-(`foresight_threads_test` runs 32 of them, with function blocks, assignments inside expressions, `rand` and
-`palette(z)`, on 16 threads). Two exceptions remain: one interpreter is never used by several threads at once, and
-the custom dash patterns (`dt "-."`) are still shared by every interpreter of a process: interpreters that define
-them should not run at once ([#12](https://github.com/szaghi/foresight/issues/12)).
+generator, `set overflow` mode and `palette(z)` palette, its figure its custom dash patterns, so distinct
+interpreters may run on distinct threads (`foresight_threads_test` runs 32 of them, with function blocks,
+assignments inside expressions, `rand`, `palette(z)` and custom dash patterns, on 16 threads). One interpreter is
+never used by several threads at once. foresight keeps no state of its own at module level: what is left there is
+BeFoR64's and PENF's initialisation.

@@ -45,7 +45,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(334)                           !< Per-check outcome.
+logical                       :: test_passed(336)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8348,6 +8348,7 @@ call check_key_auto_rows
 call check_compression
 call check_expression_host
 call check_interpreter_state
+call check_dash_tables
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -10001,6 +10002,53 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_interpreter_state
+
+   subroutine check_dash_tables
+   !< Checks 335-336 (#12 D8): custom dash patterns belong to a figure. Two interpreters each defining a pattern first
+   !< (both dash type 1001) draw their own (335); a library figure's `custom_dashtype` gives a dash type its lines draw,
+   !< the same pattern again the same type, a malformed one refused (336).
+   character(len=*), parameter   :: svg = 'foresight_script_test_dashes.svg' !< Output.
+   type(script_object)           :: a      !< One interpreter.
+   type(script_object)           :: b      !< Another.
+   type(figure_object)           :: fig    !< A library figure.
+   character(len=:), allocatable :: page_a !< a's drawing.
+   character(len=:), allocatable :: page_b !< b's drawing.
+   integer(I4P)                  :: dt     !< A dash type.
+   integer(I4P)                  :: again  !< The same pattern's.
+   logical                       :: ok     !< Well formed.
+   integer(I4P)                  :: ios    !< Status in b.
+   character(len=:), allocatable :: msg    !< Message in b.
+   integer(I4P)                  :: unit   !< File unit.
+
+   call a%init(svg)
+   call b%init(svg)
+   call a%run_text('set term svg; set output "'//svg//'"; plot x dt (30, 5) lw 2', iostat, iomsg)
+   page_a = read_text(svg)
+   call b%run_text('set term svg; set output "'//svg//'"; plot x dt (4, 16) lw 2', ios, msg)
+   page_b = read_text(svg)
+   test_passed(335) = iostat == 0_I4P .and. ios == 0_I4P .and. &
+                      index(page_a, 'stroke-dasharray="30,5"') > 0 .and. &
+                      index(page_b, 'stroke-dasharray="4,16"') > 0 .and. &
+                      index(page_a, 'stroke-dasharray="4,16"') == 0
+   ! each figure numbers its own patterns: b's first is 1001 too (a shared table would make it 1002)
+   if (test_passed(335)) test_passed(335) = b%figure%panels(1)%series(1)%style%dashtype == 1001_I4P .and. &
+                                            a%figure%panels(1)%series(1)%style%dashtype == 1001_I4P
+   if (.not. test_passed(335)) write(error_unit, '(A)') 'check 335: custom dash patterns per interpreter'
+   call fig%init
+   dt = fig%custom_dashtype('-.', ok)
+   again = fig%custom_dashtype('-.', test_passed(336))
+   test_passed(336) = ok .and. test_passed(336) .and. dt > 1000_I4P .and. again == dt
+   dt = fig%custom_dashtype('x', ok)
+   test_passed(336) = test_passed(336) .and. .not. ok
+   dt = fig%custom_dashtype('(10, 4)', ok)
+   call fig%plot([0.0_R8P, 1.0_R8P], [0.0_R8P, 1.0_R8P], dt=dt, lw=1.0_R8P)
+   call fig%save(svg)
+   page_a = read_text(svg)
+   test_passed(336) = test_passed(336) .and. ok .and. index(page_a, 'stroke-dasharray="5,2"') > 0
+   if (.not. test_passed(336)) write(error_unit, '(A)') 'check 336: a library figure''s custom dash types'
+   open(newunit=unit, file=svg)
+   close(unit, status='delete')
+   endsubroutine check_dash_tables
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.

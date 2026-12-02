@@ -71,7 +71,8 @@ use foresight_backend, only : axes_view, backend_object
 use foresight_palette, only : hex_color, named_color, palette_object, palette_words
 use foresight_readout, only : DEFAULT_READOUT_FORMAT, last_finite, readout_check, readout_glass
 use foresight_series, only : push, series_object
-use foresight_style, only : default_color, fill_style, FILL_EMPTY, FILL_PATTERN, FILL_SOLID, style_object, style_with, WITH_BOXES, &
+use foresight_style, only : dash_table, default_color, fill_style, FILL_EMPTY, FILL_PATTERN, FILL_SOLID, style_object, &
+                            style_with, WITH_BOXES, &
                             WITH_CIRCLES, WITH_DOTS, WITH_FILLEDCURVES, WITH_FSTEPS, WITH_GAUGE, WITH_HISTEPS, &
                             WITH_FILLSTEPS, WITH_XERRORBARS, WITH_YERRORBARS, WITH_XYERRORBARS, WITH_XERRORLINES, &
                             WITH_YERRORLINES, WITH_XYERRORLINES, &
@@ -452,6 +453,7 @@ type :: axes_object
    logical                          :: link_y2 = .false. !< y2 linked to y (`set link y2`).
    logical                          :: link_x2_via = .false. !< The x2 link maps through `link_maps(1:2)`.
    logical                          :: link_y2_via = .false. !< The y2 link maps through `link_maps(3:4)`.
+   type(dash_table)                 :: dashes          !< The figure's custom dash patterns, copied when it is drawn.
    type(expression_object), allocatable :: link_maps(:) !< `via` and `inverse` of x2 (1, 2) and y2 (3, 4), of x (y);
                                                         !< of the nonlinear x (5, 6) and y (7, 8), of their values.
    logical                          :: nonlinear_x = .false. !< x a nonlinear axis (gnuplot `set nonlinear x`), maps 5, 6.
@@ -1951,7 +1953,7 @@ contains
          call draw_pixmaps(self%pixmaps, layer, backend, area, self%canvas, font_size, self%xaxis, self%yaxis, &
                            self%x2axis, self%y2axis)
       if (allocated(self%objects)) call draw_shapes(self%objects, layer, data_space, backend, area, self%canvas, &
-                                                    font_size, self%xaxis, self%yaxis, self%x2axis, self%y2axis)
+                                                    font_size, self%xaxis, self%yaxis, self%x2axis, self%y2axis, table=self%dashes)
       if (data_space .or. layer == 'behind') return
       if (allocated(self%notes)) call draw_notes(self%notes, layer == 'front', backend, area, self%canvas, font_size, &
                                                   self%xaxis, self%yaxis, self%x2axis, self%y2axis)
@@ -1974,7 +1976,7 @@ contains
          walls(j)%layer = 'back'
       enddo
       call draw_shapes(walls, 'back', data_space, backend, area, self%canvas, font_size, self%xaxis, self%yaxis, &
-                       self%x2axis, self%y2axis)
+                       self%x2axis, self%y2axis, table=self%dashes)
       endsubroutine map_walls
       pure function circle_u(rho) result(u)
       !< Unit abscissae of the circle of radius `rho` [r units] about the pole.
@@ -2392,23 +2394,23 @@ contains
          span = [left, right]
          if (limits(self%xaxis)) span = horizontal_span(self%xaxis)
          if (btest(self%border, 0)) call backend%polyline(span, [bottom, bottom], bcolor, self%border_lw, &
-                                                          bline%dasharray())
+                                                          bline%dasharray(self%dashes))
          span = [bottom, top]
          if (limits(self%yaxis)) span = vertical_span(self%yaxis)
          if (btest(self%border, 1)) call backend%polyline([left, left], span, bcolor, self%border_lw, &
-                                                          bline%dasharray())
+                                                          bline%dasharray(self%dashes))
          span = [left, right]
          if (self%x2_active) then
             if (limits(self%x2axis)) span = horizontal_span(self%x2axis)
          endif
          if (btest(self%border, 2)) call backend%polyline(span, [top, top], bcolor, self%border_lw, &
-                                                          bline%dasharray())
+                                                          bline%dasharray(self%dashes))
          span = [bottom, top]
          if (self%y2_active) then
             if (limits(self%y2axis)) span = vertical_span(self%y2axis)
          endif
          if (btest(self%border, 3)) call backend%polyline([right, right], span, bcolor, self%border_lw, &
-                                                          bline%dasharray())
+                                                          bline%dasharray(self%dashes))
       endif
       call backend%begin_group('fs-xticks')
       ! on the x axis (y = 0) with `set xtics axis`, not mirrored
@@ -5150,13 +5152,13 @@ contains
          call backend%rect(left, top, right - left, bottom - top, bcolor, 'none', self%border_lw)
       else
          if (btest(self%border, 0)) call backend%polyline([left, right], [bottom, bottom], bcolor, self%border_lw, &
-                                                          bline%dasharray())
+                                                          bline%dasharray(self%dashes))
          if (btest(self%border, 1)) call backend%polyline([left, left], [bottom, top], bcolor, self%border_lw, &
-                                                          bline%dasharray())
+                                                          bline%dasharray(self%dashes))
          if (btest(self%border, 2)) call backend%polyline([left, right], [top, top], bcolor, self%border_lw, &
-                                                          bline%dasharray())
+                                                          bline%dasharray(self%dashes))
          if (btest(self%border, 3)) call backend%polyline([right, right], [bottom, top], bcolor, self%border_lw, &
-                                                          bline%dasharray())
+                                                          bline%dasharray(self%dashes))
       endif
       out_x = merge(geo%xtic * self%xaxis%tics%scale(1), 0.0_R8P, self%xaxis%tics%out)
       out_y = merge(geo%ytic * self%yaxis%tics%scale(1), 0.0_R8P, self%yaxis%tics%out)
@@ -5605,14 +5607,14 @@ contains
       ! gnuplot's order: the back walls before the back pixmaps and objects, the front ones after the front objects
       if (layer == 'back' .and. size(walls) > 0) call draw_shapes(walls, layer, .false., backend, area, self%canvas, &
                                                                   font_size, self%xaxis, self%yaxis, self%x2axis, &
-                                                                  self%y2axis)
+                                                                  self%y2axis, table=self%dashes)
       if (allocated(self%pixmaps)) call draw_pixmaps(self%pixmaps, layer, backend, area, self%canvas, font_size, &
                                                      self%xaxis, self%yaxis, self%x2axis, self%y2axis)
       if (allocated(self%objects)) call draw_shapes(self%objects, layer, .false., backend, area, self%canvas, font_size, &
-                                                    self%xaxis, self%yaxis, self%x2axis, self%y2axis)
+                                                    self%xaxis, self%yaxis, self%x2axis, self%y2axis, table=self%dashes)
       if (layer == 'front' .and. size(walls) > 0) call draw_shapes(walls, layer, .false., backend, area, self%canvas, &
                                                                    font_size, self%xaxis, self%yaxis, self%x2axis, &
-                                                                   self%y2axis)
+                                                                   self%y2axis, table=self%dashes)
       if (layer == 'behind') return
       if (allocated(self%notes)) call draw_notes(self%notes, layer == 'front', backend, area, self%canvas, font_size, &
                                                  self%xaxis, self%yaxis, self%x2axis, self%y2axis)
@@ -5705,9 +5707,9 @@ contains
    if (allocated(self%border_lc)) bcolor = self%border_lc
    bline%dashtype = self%border_dt
    bline%linewidth = self%border_lw
-   bdash = bline%dasharray()
+   bdash = bline%dasharray(self%dashes)
    bline%dashtype = self%zero_dt
-   zero_dashes = bline%dasharray()
+   zero_dashes = bline%dasharray(self%dashes)
    gcolor = GRID_COLOR
    if (allocated(self%grid_lc)) gcolor = self%grid_lc
    surface = self%view3d%surface
@@ -6218,22 +6220,22 @@ contains
    if (self%zero_axes(1) .and. .not. self%yaxis%log) then
       u = self%yaxis%to_unit(0.0_R8P)
       if (u >= 0.0_R8P .and. u <= 1.0_R8P) call backend%data_polyline([0.0_R8P, 1.0_R8P], [u, u], color, self%zero_lw, &
-                                                                       zline%dasharray())
+                                                                       zline%dasharray(self%dashes))
    endif
    if (self%zero_axes(2) .and. .not. self%xaxis%log) then
       u = self%xaxis%to_unit(0.0_R8P)
       if (u >= 0.0_R8P .and. u <= 1.0_R8P) call backend%data_polyline([u, u], [0.0_R8P, 1.0_R8P], color, self%zero_lw, &
-                                                                       zline%dasharray())
+                                                                       zline%dasharray(self%dashes))
    endif
    if (self%zero_axes(3) .and. self%y2_active .and. .not. self%y2axis%log) then
       u = self%y2axis%to_unit(0.0_R8P)
       if (u >= 0.0_R8P .and. u <= 1.0_R8P) call backend%data_polyline([0.0_R8P, 1.0_R8P], [u, u], color, self%zero_lw, &
-                                                                       zline%dasharray())
+                                                                       zline%dasharray(self%dashes))
    endif
    if (self%zero_axes(4) .and. self%x2_active .and. .not. self%x2axis%log) then
       u = self%x2axis%to_unit(0.0_R8P)
       if (u >= 0.0_R8P .and. u <= 1.0_R8P) call backend%data_polyline([u, u], [0.0_R8P, 1.0_R8P], color, self%zero_lw, &
-                                                                       zline%dasharray())
+                                                                       zline%dasharray(self%dashes))
    endif
    endsubroutine draw_zero_axes
 
@@ -6360,7 +6362,7 @@ contains
    if (self%grid_dt <= 0_I4P) return
    line%dashtype = self%grid_dt
    line%linewidth = self%grid_lw
-   dashes = line%dasharray()
+   dashes = line%dasharray(self%dashes)
    endfunction grid_dash_array
 
    subroutine draw_polar_grid(self, backend)
@@ -6712,7 +6714,7 @@ contains
                bline%linewidth = self%key_box_lw
                call backend%polyline([left, left + width, left + width, left, left], &
                                      [top, top, top + height, top + height, top], bcolor, self%key_box_lw, &
-                                     bline%dasharray())
+                                     bline%dasharray(self%dashes))
             elseif (self%key_box_dt == 1_I4P) then
                call backend%rect(left - GAP, top - 0.5_R8P * GAP, width + 2.0_R8P * GAP, height + GAP, bcolor, 'none', &
                                  self%key_box_lw)
@@ -6722,7 +6724,7 @@ contains
                call backend%polyline([left - GAP, left + width + GAP, left + width + GAP, left - GAP, left - GAP], &
                                      [top - 0.5_R8P * GAP, top - 0.5_R8P * GAP, top + height + 0.5_R8P * GAP, &
                                       top + height + 0.5_R8P * GAP, top - 0.5_R8P * GAP], bcolor, self%key_box_lw, &
-                                     bline%dasharray())
+                                     bline%dasharray(self%dashes))
             endif
          endblock
       endif
@@ -6799,9 +6801,9 @@ contains
       if (present(sample3d)) then
          call entry3d(k - 1_I4P, sample3d, xs, tx, anchor)
          call key_sample_marks(self%series(s), backend, xs, yc + 0.025_R8P * font_size, font_size, &
-                               half=0.375_R8P * font_size)
+                               half=0.375_R8P * font_size, dashes=self%dashes)
       else
-         call key_sample_marks(self%series(s), backend, xs, yc, font_size)
+         call key_sample_marks(self%series(s), backend, xs, yc, font_size, dashes=self%dashes)
       endif
       backend%literal = self%key_plain .or. self%series(s)%title_plain
       ! gnuplot `textcolor`: the titles in a color, or each in its series' (`variable`)
@@ -7001,7 +7003,7 @@ contains
       endsubroutine key_anchor
    endsubroutine draw_key
 
-   subroutine key_sample_marks(series, backend, xs, yc, font_size, half)
+   subroutine key_sample_marks(series, backend, xs, yc, font_size, half, dashes)
    !< The key sample of `series` from `xs(1)` to `xs(2)` about the row centre `yc` [px]: its fill (`half` high above
    !< and below the centre, 0.35 of the font size by default), line, error bars and point, as the series is drawn.
    type(series_object),   intent(in)           :: series    !< Series.
@@ -7010,6 +7012,7 @@ contains
    real(R8P),             intent(in)           :: yc        !< Row centre [px].
    real(R8P),             intent(in)           :: font_size !< Font size [px].
    real(R8P),             intent(in), optional :: half      !< Half height of a fill sample [px].
+   type(dash_table),      intent(in)           :: dashes    !< The figure's custom dash patterns.
    character(len=:), allocatable               :: sample    !< Color of the point sample.
    type(style_object)                          :: edged     !< Style of the fill sample.
    real(R8P)                                   :: h         !< Half height of a fill sample [px].
@@ -7026,7 +7029,7 @@ contains
       ! zerrorfill: its line across the fill, as gnuplot's key sample
       if (series%zerrorfill .and. allocated(series%style%color)) then
          if (trim(series%style%color) /= 'none') &
-            call backend%polyline(xs, [yc, yc], series%style%color, series%style%linewidth, series%style%dasharray())
+            call backend%polyline(xs, [yc, yc], series%style%color, series%style%linewidth, series%style%dasharray(dashes))
       endif
    endif
    if (allocated(series%key_text)) then
@@ -7054,7 +7057,7 @@ contains
    if ((series%style%with == WITH_VECTORS .or. series%style%with == WITH_ARROWS) .and. series%gnuplot_sample) then
       ! the sample an arrow, its head at the right end, as gnuplot 6.0
       if (trim(series%style%color) == 'none') return
-      call backend%polyline(xs, [yc, yc], series%style%color, series%style%linewidth, series%style%dasharray())
+      call backend%polyline(xs, [yc, yc], series%style%color, series%style%linewidth, series%style%dasharray(dashes))
       call backend%polyline([xs(2) - 0.6_R8P * font_size, xs(2), xs(2) - 0.6_R8P * font_size], &
                             [yc + 0.16_R8P * font_size, yc, yc - 0.16_R8P * font_size], series%style%color, &
                             series%style%linewidth, '')
@@ -7062,7 +7065,7 @@ contains
    endif
    if ((series%style%draws_lines() .or. any(series%style%with == [WITH_IMPULSES, WITH_FINANCEBARS, WITH_VECTORS, &
                                                                   WITH_ARROWS])) .and. trim(series%style%color) /= 'none') &
-      call backend%polyline(xs, [yc, yc], series%style%color, series%style%linewidth, series%style%dasharray())
+      call backend%polyline(xs, [yc, yc], series%style%color, series%style%linewidth, series%style%dasharray(dashes))
    if (series%style%draws_ybars()) &
       call backend%polyline([0.5_R8P * (xs(1) + xs(2)), 0.5_R8P * (xs(1) + xs(2))], &
                             [yc - 0.4_R8P * font_size, yc + 0.4_R8P * font_size], series%style%color, &
@@ -7178,7 +7181,7 @@ contains
          endif
          xs = [p(1) + GAP, p(1) + GAP + self%key_sample(font_size)]
          call backend%begin_group('fs-key-entry', series=s)
-         call key_sample_marks(self%series(s), backend, xs, p(2), font_size)
+         call key_sample_marks(self%series(s), backend, xs, p(2), font_size, dashes=self%dashes)
          backend%literal = self%key_plain .or. self%series(s)%title_plain
          call backend%text(p(1), p(2) + 0.35_R8P * font_size, self%series(s)%title, 'end')
          backend%literal = .false.
@@ -7711,7 +7714,7 @@ contains
                do i = i1, i2 - 1_I4P
                   if (series%colors(i + 1_I4P) == 'none') cycle
                   call backend%data_polyline(u(i:i + 1_I4P), v(i:i + 1_I4P), trim(series%colors(i + 1_I4P)), &
-                                             series%style%linewidth, series%style%dasharray())
+                                             series%style%linewidth, series%style%dasharray(self%dashes))
                enddo
             elseif (i2 > i1 .or. series%style%with == WITH_HISTEPS) then
                call draw_run(i1, i2)
@@ -7874,7 +7877,7 @@ contains
             pv = v(i1:i2)
          endselect
          if (self%clip_one .and. self%clip_two) then
-            call backend%data_polyline(pu, pv, series%style%color, series%style%linewidth, series%style%dasharray())
+            call backend%data_polyline(pu, pv, series%style%color, series%style%linewidth, series%style%dasharray(self%dashes))
          else
             call clipped(pu, pv)
          endif
@@ -7979,13 +7982,13 @@ contains
          endif
          if (.not. keep) then
             if (k > first) call backend%data_polyline(pu(first:k), pv(first:k), self%series(s)%style%color, &
-                                                      self%series(s)%style%linewidth, self%series(s)%style%dasharray())
+                                                      self%series(s)%style%linewidth, self%series(s)%style%dasharray(self%dashes))
             first = k + 1_I4P
          endif
       enddo
       if (size(pu, kind=I4P) > first) &
          call backend%data_polyline(pu(first:), pv(first:), self%series(s)%style%color, &
-                                    self%series(s)%style%linewidth, self%series(s)%style%dasharray())
+                                    self%series(s)%style%linewidth, self%series(s)%style%dasharray(self%dashes))
       endsubroutine clipped
 
       subroutine draw_arrows
@@ -8531,7 +8534,7 @@ contains
                if (fill == 'none') then
                   do i = i1 + 1_I4P, i2
                      call backend%data_polyline([u(i - 1_I4P), u(i), u(i)], [v(i - 1_I4P), v(i - 1_I4P), v(i)], &
-                                                series%style%color, series%style%linewidth, series%style%dasharray())
+                                                series%style%color, series%style%linewidth, series%style%dasharray(self%dashes))
                   enddo
                else
                   ! the baseline under the first point, the steps, the baseline under the last point
@@ -8573,10 +8576,10 @@ contains
             if (allocated(series%colors)) then
                if (series%colors(i) == 'none') cycle
                call backend%data_polyline([u0, u(i)], [v0, v(i)], trim(series%colors(i)), series%style%linewidth, &
-                                          series%style%dasharray())
+                                          series%style%dasharray(self%dashes))
             else
                call backend%data_polyline([u0, u(i)], [v0, v(i)], series%style%color, series%style%linewidth, &
-                                          series%style%dasharray())
+                                          series%style%dasharray(self%dashes))
             endif
          enddo
       endassociate
@@ -10559,12 +10562,12 @@ contains
                endif
             endassociate
             if (size(lx) > 1) call backend%data_polyline(lx, ly, row_color(j), first%style%linewidth, &
-                                                         first%style%dasharray())
+                                                         first%style%dasharray(self%dashes))
             deallocate(lx, ly)
             allocate(lx(0), ly(0))
          enddo
          if (size(lx) > 1) call backend%data_polyline(lx, ly, row_color(j), first%style%linewidth, &
-                                                      first%style%dasharray())
+                                                      first%style%dasharray(self%dashes))
          deallocate(lx, ly)
       enddo
    endassociate

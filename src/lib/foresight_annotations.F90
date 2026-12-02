@@ -14,7 +14,7 @@ module foresight_annotations
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use foresight_axis, only : axis_object
 use foresight_backend, only : arrow_head, backend_object, sized_head
-use foresight_style, only : style_object
+use foresight_style, only : dash_table, style_object
 use foresight_font, only : font_object
 use penf, only : I4P, R8P
 
@@ -703,7 +703,8 @@ contains
    enddo
    endfunction has_shapes
 
-   subroutine draw_shapes(shapes, layer, data_space, backend, area, canvas, font_size, xaxis, yaxis, x2axis, y2axis)
+   subroutine draw_shapes(shapes, layer, data_space, backend, area, canvas, font_size, xaxis, yaxis, x2axis, y2axis, &
+                          table)
    !< The objects of `layer` (`behind`, `back`, `front`), those in data space (`data_space`: clipped, both coordinates
    !< axis values, drawn in the unit square) or the others (on the page): rectangles, circles (an arc and its centre
    !< for a partial one), ellipses, polygons, in their fill and border.
@@ -718,6 +719,7 @@ contains
    type(axis_object),     intent(in)    :: yaxis      !< y axis.
    type(axis_object),     intent(in)    :: x2axis     !< x2 axis.
    type(axis_object),     intent(in)    :: y2axis     !< y2 axis.
+   type(dash_table),      intent(in), optional :: table !< The figure's custom dash patterns.
    type(frame_object)                   :: frame      !< Plot area and page.
    real(R8P), allocatable               :: px(:)      !< Outline [px].
    real(R8P), allocatable               :: py(:)      !< Outline [px].
@@ -753,7 +755,7 @@ contains
       associate(style => shapes(k)%style)
          ! a dashed border: the fill, then the outline closed as a dashed line
          dashes = ''
-         if (style%dashtype /= 1_I4P .and. style%stroke_color() /= 'none') dashes = style%dasharray()
+         if (style%dashtype /= 1_I4P .and. style%stroke_color() /= 'none') dashes = style%dasharray(table)
          if (data_space) then
             ! back to the unit square of the plot area
             px = (px - area(1)) / (area(2) - area(1))

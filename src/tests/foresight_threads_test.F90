@@ -4,7 +4,8 @@ program foresight_threads_test
 !<
 !< 64 figures (svg, pdf, html, tex, txt; an image, a log axis, boxes, dashes and a grid, a pm3d surface, points; TeX
 !< math and a Latin-1 letter in every title) and 32 script interpreters (each its own function block called by a
-!< plotted function, an assignment inside an expression, `rand` seeded by its number, `palette(z)` and `set overflow`)
+!< plotted function, an assignment inside an expression, `rand` seeded by its number, `palette(z)`, `set overflow`
+!< and custom dash patterns)
 !< are saved once on one thread, then again on 16 threads, and the files are compared byte for byte. Built with
 !< OpenMP by the `threads-nvf` and `threads-intel` modes (nvfortran -mp, ifx -qopenmp); without OpenMP it says so and
 !< passes. gfortran 11 to 16.2 keep the length of a deferred-length character
@@ -133,7 +134,7 @@ contains
    subroutine run_script(k, run)
    !< Run script `k` in an interpreter of its own, in run `run` (`s` one thread, `p` many): a function block called by
    !< a plotted function, an assignment inside an expression counting the samples, `rand` seeded by `k`, the palette's
-   !< color of a value and an overflow mode, all written in the titles of an SVG.
+   !< color of a value and an overflow mode, all written in the titles of an SVG, its lines in custom dash patterns.
    integer,          intent(in) :: k      !< Script.
    character(len=1), intent(in) :: run    !< Run.
    character(len=1), parameter   :: nl = new_line('a') !< New line.
@@ -150,7 +151,8 @@ contains
                    'f(x) = (n = n + 1, $scaled(sin(x)))'//nl// &
                    'set title sprintf("k '//two_digits(k)//' rand %.12f %.12f palette %d", rand(0), rand(0), '// &
                    'palette(0.'//two_digits(k)//'))'//nl// &
-                   'plot f(x) title "f", n * 0.01 title sprintf("n %d", n)', iostat, iomsg)
+                   'plot f(x) title "f" dt ('//number(k + 1)//', 4), n * 0.01 title sprintf("n %d", n) dt "-'// &
+                   repeat('.', mod(k, 4) + 1)//'"', iostat, iomsg)
    if (iostat /= 0_I4P) write(error_unit, '(A)') 'script '//two_digits(k)//': '//iomsg
    endsubroutine run_script
 
