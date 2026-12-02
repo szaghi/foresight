@@ -335,3 +335,26 @@ if (status /= 0) write(error_unit, '(A)') message
 `iostat` is 0 and `iomsg` empty when the file is written. Files are written under a temporary name and renamed: after a
 failure the previous file is still there, whole (a `tex` save writes two files, its PDF first). The size of the file is
 compared with what was written, since gfortran reports no error for the data a full disk loses.
+
+## Threads
+
+Distinct figures may be drawn and saved at once by distinct threads, each `figure_object` its own, with the compilers
+that let them:
+
+| Compiler | Distinct figures at once |
+|---|---|
+| nvfortran 26.9, built with `-mp` | yes: 64 figures on 16 threads write the bytes they write on one thread (`foresight_threads_test`, run by the CI) |
+| ifx 2026.2, built with `-qopenmp` | yes: the same test, run by the CI |
+| gfortran 11 to 16.2 | **no**, whatever the flags: the files come out corrupted |
+
+gfortran keeps the length of the result of every deferred-length character function in a static variable, shared by
+all the threads that call it, with `-fopenmp` and `-frecursive` too: foresight's text formatting is made of such
+functions. A one-line change of gfortran (`TREE_STATIC` to `TREE_ADDRESSABLE` in `gcc/fortran/trans-expr.cc`, found
+on 16.2.0) makes the same program correct; the defect is
+[GCC PR 113797](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=113797). With gfortran, draw figures on one thread, or
+in separate processes (MPI ranks, `fork`): processes share nothing.
+
+Call `b64_init` (BeFoR64, `use befor64, only : b64_init`) once before the threads start when they save images: its
+tables are filled on first use. One figure is never used by several threads at once. A script interpreter
+(`script_object`) runs one at a time in a process: interpreters still share module state
+([#12](https://github.com/szaghi/foresight/issues/12), phase 3).

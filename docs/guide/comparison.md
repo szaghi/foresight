@@ -65,6 +65,11 @@ page; foresight builds with gfortran 16.2+, nvfortran 26.9+ and ifx 2026.2+.
 Both return a file that cannot be written as a status when asked (`save(iostat=)`, fplotlib's `status_t`) and stop the
 program otherwise.
 
+On threads, fplotlib keeps its figures and the current one in module state, as pylab does: one thread draws at a time
+(16 threads saving their own figures crashed it, December 2026).
+foresight's figures are independent objects, drawn at once by distinct threads with nvfortran and ifx, not with gfortran
+([Threads](library#threads)).
+
 ## Layout compared with gnuplot
 
 foresight lays a gnuplot script's page out as gnuplot 6.0 does, and measures how close it gets on gnuplot's own demos
