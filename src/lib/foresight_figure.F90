@@ -37,6 +37,7 @@ use foresight_contour, only : CONTOUR_BSPLINE, CONTOUR_CUBIC, CONTOUR_LINEAR, LE
                               LEVELS_INCREMENTAL
 use foresight_enhanced, only : markup_plain
 use foresight_math, only : has_math
+use foresight_deflate, only : DEFLATE_BEST, DEFLATE_FAST
 use foresight_dgrid3d, only : grid_series, DGRID_BOX, DGRID_CAUCHY, DGRID_EXP, DGRID_GAUSS, DGRID_HANN, DGRID_QNORM, &
                               DGRID_SPLINES
 use foresight_pm3d, only : CORNERS_C1, CORNERS_GEOMEAN, CORNERS_HARMEAN, CORNERS_MAX, CORNERS_MEAN, CORNERS_MEDIAN, &
@@ -106,6 +107,8 @@ type :: figure_object
    real(R8P)                      :: pdf_dash_scale = 1.0_R8P !< PDF dash lengths times this (`dashlength`).
    character(len=7)               :: pdf_cap = 'butt'         !< PDF line caps: `butt`, `rounded`, `square`.
    logical                        :: pdf_mono = .false.       !< PDF monochrome (`mono`).
+   logical                        :: pdf_compress = .false.   !< PDF streams other than images compressed too.
+   integer(I4P)                   :: deflate_effort = DEFLATE_FAST !< Compression effort (foresight_deflate).
    character(len=16)              :: page_color = 'white'     !< Page color (`background`), before the theme's map.
    logical                        :: pdf_glyphs = .true.      !< PDF texts in the compiled-in fonts, embedded.
    logical                        :: tex_standalone = .false. !< cairolatex: a whole LaTeX document (`standalone`).
@@ -206,6 +209,7 @@ type :: figure_object
       procedure, pass(self) :: set_page_size !< Page size in px, in, cm or pt (gnuplot's terminal `size`).
       procedure, pass(self) :: set_font     !< Page font, gnuplot's "family,size" in points.
       procedure, pass(self) :: set_pdf      !< PDF line widths, dashes, caps, monochrome, background.
+      procedure, pass(self) :: set_compression !< Compression: PDF streams, effort.
       procedure, pass(self) :: set_cairolatex !< LaTeX picture options: standalone, colortext, header, font, size.
       procedure, pass(self) :: set_border_style !< Border line: lc, lw, dt.
       procedure, pass(self) :: set_zeroaxis !< Zero axes.
@@ -371,6 +375,8 @@ contains
    self%pdf_dash_scale = fresh%pdf_dash_scale
    self%pdf_cap = fresh%pdf_cap
    self%pdf_mono = fresh%pdf_mono
+   self%pdf_compress = fresh%pdf_compress
+   self%deflate_effort = fresh%deflate_effort
    self%page_color = fresh%page_color
    self%rows = fresh%rows
    self%cols = fresh%cols
@@ -575,6 +581,10 @@ contains
    pdf%dash_scale = self%pdf_dash_scale
    pdf%cap = self%pdf_cap
    pdf%mono = self%pdf_mono
+   pdf%compress = self%pdf_compress
+   pdf%effort = self%deflate_effort
+   svg%effort = self%deflate_effort
+   html%effort = self%deflate_effort
    select case (extension(file))
    case ('svg')
       call self%render(svg, file, status, message)
@@ -2194,6 +2204,27 @@ contains
    if (present(mono)) self%pdf_mono = mono
    if (present(background)) self%page_color = background
    endsubroutine set_pdf
+
+   subroutine set_compression(self, streams, effort)
+   !< Compression of the output (images are always compressed): `streams` the PDF's other streams too (its page, pattern
+   !< tiles, glyph procedures and Unicode maps, text otherwise), `effort` `fast` (the default) or `best` (smaller,
+   !< slower), for the images of every format and those streams.
+   class(figure_object), intent(inout)        :: self    !< Figure.
+   logical,              intent(in), optional :: streams !< PDF streams compressed.
+   character(len=*),     intent(in), optional :: effort  !< `fast` or `best`.
+
+   if (present(streams)) self%pdf_compress = streams
+   if (present(effort)) then
+      select case (trim(effort))
+      case ('fast')
+         self%deflate_effort = DEFLATE_FAST
+      case ('best')
+         self%deflate_effort = DEFLATE_BEST
+      case default
+         error stop 'foresight: set_compression: effort fast or best, not "'//trim(effort)//'"'
+      endselect
+   endif
+   endsubroutine set_compression
 
    subroutine set_cairolatex(self, standalone, colortext, header, font, size)
    !< The LaTeX picture of `save('NAME.tex')`, as gnuplot's cairolatex terminal options: `standalone` a whole document

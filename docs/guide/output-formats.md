@@ -85,10 +85,10 @@ The plot area is a clipping path; markers crossing its border are drawn whole, a
   `?`), nothing embedded.
 - The file is written in one piece, without dates nor identifiers: the same figure gives the same bytes. Images are
   compressed (`/FlateDecode`, foresight's own zlib encoder); the content stream, the pattern tiles and the fonts' glyph
-  procedures stay text, readable in an editor, unless their compression is asked for. `scripts/check_pdf.py` checks
-  every reference PDF of the test suite: `qpdf --check`, every font embedded, the text `pdftotext` extracts equal to
-  the SVG's, and the drawing equal to the glyph SVG's of the same figure (rasterized, within 0.002 of the fidelity
-  score).
+  procedures stay text, readable in an editor, unless their compression is asked for ([Compression](#compression)).
+  `scripts/check_pdf.py` checks every reference PDF of the test suite: `qpdf --check`, every font embedded, the text
+  `pdftotext` extracts equal to the SVG's, and the drawing equal to the glyph SVG's of the same figure (rasterized,
+  within 0.002 of the fidelity score).
 - Left out: what needs a viewer (zoom, hidden series, hypertext) and `set pixmap` images (a PNG file, which PDF cannot
   hold as it is).
 
@@ -192,6 +192,17 @@ every plot of a run, unless the script sets its own.
 The environment variable `FORESIGHT_THEME` names the theme of every new figure, of the library as of the command line,
 as gnuplot's `GNUTERM` names a default terminal: a `set_theme`, a `set terminal ... theme` or `--theme` wins over it,
 and an unknown name is ignored. This site draws each of its plots twice, with `FORESIGHT_THEME=washi` and `night`.
+
+## Compression
+
+Images are always compressed: the PNGs of svg and html pages, the images of a PDF. Two options, foresight extensions:
+
+| Option | Script | Library | Effect |
+|---|---|---|---|
+| The PDF's other streams | `set terminal pdfcairo compress` (`nocompress` the default) | `fig%set_compression(streams=.true.)` | the page, the pattern tiles, the fonts' glyph procedures and Unicode maps compressed too: a vector plot a little under half its size, the content no more readable in an editor |
+| Effort | `set terminal svg\|html\|pdfcairo deflate fast\|best` | `fig%set_compression(effort='fast'\|'best')` | `fast` (the default) looks at one earlier match a position, `best` at eight: smaller files (a 400x400 image a quarter smaller), a few ms more |
+
+The compression is foresight's own (`foresight_deflate`): the same figure gives the same bytes on every compiler.
 
 ## Atomic writes
 

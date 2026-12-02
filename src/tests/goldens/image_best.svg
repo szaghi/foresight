@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="300" viewBox="0 0 420 300" font-family="Arial,Helvetica,sans-serif" font-size="12">
+<rect x="0" y="0" width="420" height="300" fill="white" stroke="none" stroke-width="0"/>
+<g class="fs-axes" data-area="31.64 332.5 18 264" data-x="-5.25e0 5.25e0" data-y="-3.75e0 3.75e0" data-log="0 0" data-grid="0" data-font-size="12" data-cell="18 8.39 9 9">
+<g class="fs-grid" display="none">
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="67.46,264 67.46,18"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="124.77,264 124.77,18"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="182.07,264 182.07,18"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="239.38,264 239.38,18"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="296.69,264 296.69,18"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="31.64,239.4 332.5,239.4"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="31.64,206.6 332.5,206.6"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="31.64,173.8 332.5,173.8"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="31.64,141 332.5,141"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="31.64,108.2 332.5,108.2"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="31.64,75.4 332.5,75.4"/>
+<polyline fill="none" stroke="#a0a0a0" stroke-width="0.5" stroke-dasharray="2,3" points="31.64,42.6 332.5,42.6"/>
+</g>
+<svg class="fs-plot" x="31.64" y="18" width="300.86" height="246" viewBox="0 0 1 1" preserveAspectRatio="none" overflow="hidden">
+<g class="fs-series" data-series="1">
+<image x="0" y="0" width="1" height="1" xmlns:xlink="http://www.w3.org/1999/xlink" preserveAspectRatio="none" image-rendering="optimizeSpeed" style="image-rendering:pixelated" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABUAAAAPCAYAAAALWoRrAAABaElEQVR4AbWUvUrDYBSGv9Q2Sd29DK/AO/AGHMTN7uLgqEWwP/4WxXsQRycXcXV16KwgtCKIpahJ/eGV5yQpER2TQjmcc9736fm+k9R1/Ik6fqyuH2kveNVBMNJh+Gyx7X9osyptVGKtV8YWyanndfjww4Fn0K4fa9d/N0EvHOikfqdeOFSr9mmgVe9Wy96lRXLq9BPdwHz44fyGBm/2ywhPZ/s6rt+rVfvSWuVFS+5ci65pkZw6fXTo8eH/C51OOjRDL3xUm0lnJmp4fa14VxbJqdNPdMP/J82+3BVHYxKMiPaDsY7CJzsmkZw6fXTo8eU5LqPv1L6nS+GITATgbK6h63mnmwVnkZw6fdOly8MPB55B+aXtFMgyuDuOymSAHracRhdJJKdOH122PPxwUmhkSbMqe2zYMkvhDjkyEwKUkkhOnT469PjwJ9CotElLuNP81grbfkYv/Dk1aLlvVAHvPp+i/6V+AK9l+liwcJtQAAAAAElFTkSuQmCC"/>
+</g>
+</svg>
+<rect x="31.64" y="18" width="300.86" height="246" fill="none" stroke="black" stroke-width="1"/>
+<g class="fs-xticks">
+<polyline fill="none" stroke="black" stroke-width="1" points="67.46,264 67.46,255"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="67.46,18 67.46,27"/>
+<text x="67.46" y="286.2" text-anchor="middle">-4</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="124.77,264 124.77,255"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="124.77,18 124.77,27"/>
+<text x="124.77" y="286.2" text-anchor="middle">-2</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="182.07,264 182.07,255"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="182.07,18 182.07,27"/>
+<text x="182.07" y="286.2" text-anchor="middle">0</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="239.38,264 239.38,255"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="239.38,18 239.38,27"/>
+<text x="239.38" y="286.2" text-anchor="middle">2</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="296.69,264 296.69,255"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="296.69,18 296.69,27"/>
+<text x="296.69" y="286.2" text-anchor="middle">4</text>
+</g>
+<g class="fs-yticks">
+<polyline fill="none" stroke="black" stroke-width="1" points="31.64,239.4 40.64,239.4"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="332.5,239.4 323.5,239.4"/>
+<text x="23.25" y="243.6" text-anchor="end">-3</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="31.64,206.6 40.64,206.6"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="332.5,206.6 323.5,206.6"/>
+<text x="23.25" y="210.8" text-anchor="end">-2</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="31.64,173.8 40.64,173.8"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="332.5,173.8 323.5,173.8"/>
+<text x="23.25" y="178" text-anchor="end">-1</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="31.64,141 40.64,141"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="332.5,141 323.5,141"/>
+<text x="23.25" y="145.2" text-anchor="end">0</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="31.64,108.2 40.64,108.2"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="332.5,108.2 323.5,108.2"/>
+<text x="23.25" y="112.4" text-anchor="end">1</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="31.64,75.4 40.64,75.4"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="332.5,75.4 323.5,75.4"/>
+<text x="23.25" y="79.6" text-anchor="end">2</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="31.64,42.6 40.64,42.6"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="332.5,42.6 323.5,42.6"/>
+<text x="23.25" y="46.8" text-anchor="end">3</text>
+</g>
+<g class="fs-key-entry" data-series="1">
+<text x="264.77" y="40.2" text-anchor="end">field</text>
+</g>
+<g class="fs-colorbox">
+<image x="340.02" y="18" width="15.04" height="246" xmlns:xlink="http://www.w3.org/1999/xlink" preserveAspectRatio="none" image-rendering="optimizeSpeed" style="image-rendering:pixelated" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAEACAYAAAByPhyYAAADSklEQVR4ATXEbXSWAxzH8e913fZwt2VLGWklI4w00RI7yVAjJnqgnToNjTTJ1JlkySSTLZm0zMSkJUumNlmaTBaTpWkxpmmaljXNrJlt9vBz/i9680F9iL5uoxPR226cRvS0GKcQ3SeNE4j/jhvHEF1HjSOIzhqjGtFx2DiE+PegcQDRvt8oR/yzz9iLaCtFnN5j7Ea07jJ2Iv4uMnYgWgqMbYi/thpbEM2bjU2IUxuNXMSfG4wcRFM24uR6Yx2ica2RifhjjbEacSLdWIVoSEMcX2msQPyeaixH1C8zUhDHlhpLEL8lI+oWG4sQR5OMhYhfFxiPImrnI47MMx5G/JJgzEXUPID4Od6Yg/hptjELUR1nzET8eC/ihxnGdMThqcY9iKopiEN3GbGI7+9AVE42bkccjDEmIb6biDhwq3EzoiLauAnx7QTE/huN8YhvohDlNxjXI74eh/jqOmMsYl+kMQZRdi3iy2uM0Yi9VyO+iDBGIUqvQnw+0rgSsecKxGfhxuWIEmP3ZcaliE9HIHZdgii++AyfhCF2XmQMR3w83COKLvSKomHBonBoiNgxNFRsDw0T24eEi4+GRIiCCyLFh4OjjGix7fwY8cF5scY0sTUkTuSHxIv3z00wEsWWQUnivYHJYvPAFJF3TqqRJjYNyBDvDsgUG4OzjBzxTlCuyA3KE28H5Yu3zi4wCsWG/sXizf4lIiewVLwRWCayA8tFdkCFeD2gUqwPqBJZ/arFun414jVvrVEn1nrrxaveBpHp3yhe8W8Sa/ybxct+LWK1X6vI8GsT6X7tIt23Q7zk2ylW+XaJF327RZpPj3jBp1esNJ736RMrzpJ4zkg1njWWG88Yyzx9IsXTK542lnp6xFOebrHE0yWedDtFstshFrvtYpHbJp5wW0WS2yIed5vFQrdJPOY2igVOg0h06sV8p0484tSKeU6NeMipFglOlZjrVIoHnQpxv1Mu4p0yMccpFbOdEjHLKRZxFIqZFIj7yBczyBPTyRVTyRF3kyWmkCliyRB3kiYmkypuI0VMIllMJEncQqKIJkFMIF6MJ05EMU2MI1aMJUaMIVqMJkqMIlKMJEKEEy5GECbCCBXDCBGDCRaD8IoAPPof5Ag6E5eUCaoAAAAASUVORK5CYII="/>
+<rect x="340.02" y="18" width="15.04" height="246" fill="none" stroke="black" stroke-width="1"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="355.07,264 346.07,264"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="340.02,264 349.02,264"/>
+<text x="363.46" y="268.2">-0.4</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="355.07,228.86 346.07,228.86"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="340.02,228.86 349.02,228.86"/>
+<text x="363.46" y="233.06">-0.2</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="355.07,193.71 346.07,193.71"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="340.02,193.71 349.02,193.71"/>
+<text x="363.46" y="197.91">0</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="355.07,158.57 346.07,158.57"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="340.02,158.57 349.02,158.57"/>
+<text x="363.46" y="162.77">0.2</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="355.07,123.43 346.07,123.43"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="340.02,123.43 349.02,123.43"/>
+<text x="363.46" y="127.63">0.4</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="355.07,88.29 346.07,88.29"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="340.02,88.29 349.02,88.29"/>
+<text x="363.46" y="92.49">0.6</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="355.07,53.14 346.07,53.14"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="340.02,53.14 349.02,53.14"/>
+<text x="363.46" y="57.34">0.8</text>
+<polyline fill="none" stroke="black" stroke-width="1" points="355.07,18 346.07,18"/>
+<polyline fill="none" stroke="black" stroke-width="1" points="340.02,18 349.02,18"/>
+<text x="363.46" y="22.2">1</text>
+<text x="392.53" y="141" text-anchor="middle" transform="rotate(-90 392.53 141)">phi</text>
+</g>
+</g>
+</svg>

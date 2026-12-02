@@ -13912,6 +13912,21 @@ contains
             continue
          elseif (pdf_term .and. is_word(tokens(i)%text, 'fontglyphs fontnames')) then
             call self%figure%set_fontglyphs(pdf=tokens(i)%text == 'fontglyphs')
+         elseif (pdf_term .and. is_word(tokens(i)%text, 'compress nocompress')) then
+            ! foresight: the PDF's page, tiles and fonts compressed too (its images always are)
+            call self%figure%set_compression(streams=tokens(i)%text == 'compress')
+         elseif ((pdf_term .or. text == 'svg' .or. text == 'html') .and. tokens(i)%text == 'deflate') then
+            ! foresight: the compression effort, fast (the default) or best
+            if (i == size(tokens, kind=I4P)) then
+               call fail('set terminal: deflate fast or best expected', iostat, iomsg)
+               return
+            endif
+            i = i + 1_I4P
+            if (.not. is_word(tokens(i)%text, 'fast best')) then
+               call fail('set terminal: deflate fast or best, not "'//tokens(i)%text//'"', iostat, iomsg)
+               return
+            endif
+            call self%figure%set_compression(effort=tokens(i)%text)
          elseif (keyword(tokens(i)%text, 'size', 2_I4P)) then
             if (.not. next_integer(tokens, i, width, iostat, iomsg)) return
             i = i + 1_I4P

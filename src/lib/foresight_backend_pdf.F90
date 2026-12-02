@@ -49,6 +49,7 @@ type, extends(backend_object) :: backend_pdf
    logical, public :: embed = .true. !< Texts in the compiled-in fonts, embedded (Type 3, with their Unicode), else
                                       !< the standard fonts by name (`fontnames`: Helvetica, Times, Symbol).
    integer(I4P),      public :: effort = DEFLATE_FAST !< Compression effort of the images (foresight_deflate).
+   logical,           public :: compress = .false. !< Every other stream compressed too (page, tiles, fonts).
    real(R8P),         public :: line_scale = 1.0_R8P !< Every line width times this (gnuplot pdfcairo `linewidth`).
    real(R8P),         public :: dash_scale = 1.0_R8P !< Every dash length times this (`dashlength`).
    character(len=7),  public :: cap = 'butt'         !< Line caps and joins: `butt` (miter joins), `rounded`, `square`.
@@ -243,9 +244,26 @@ contains
                  num(PT_PER_PX * self%page(1))//' '//num(PT_PER_PX * self%page(2))//'] /Resources '//resources// &
                  ' /Contents 4 0 R >>'//new_line('a')//'endobj'//new_line('a'))
    offset(4) = used
-   call put_text('4 0 obj'//new_line('a')//'<< /Length '//int_str(int(self%page_used, I8P))//' >>'//new_line('a')// &
-                 'stream'//new_line('a'))
-   call put_buffer(self%page_bytes, self%page_used)
+   if (self%compress) then
+      ! the page copied element by element (nvfortran 26.9 -O2 passes sections of these components one element late)
+      block
+         integer(I1P), allocatable :: page(:)   !< Page stream.
+         integer(I1P), allocatable :: packed(:) !< Compressed.
+
+         allocate(page(self%page_used))
+         do k = 1_I4P, self%page_used
+            page(k) = self%page_bytes(k)
+         enddo
+         packed = deflate(page, self%effort)
+         call put_text('4 0 obj'//new_line('a')//'<< /Filter /FlateDecode /Length '// &
+                       int_str(int(size(packed), I8P))//' >>'//new_line('a')//'stream'//new_line('a'))
+         call put_buffer(packed, size(packed, kind=I4P))
+      endblock
+   else
+      call put_text('4 0 obj'//new_line('a')//'<< /Length '//int_str(int(self%page_used, I8P))//' >>'//new_line('a')// &
+                    'stream'//new_line('a'))
+      call put_buffer(self%page_bytes, self%page_used)
+   endif
    call put_text(new_line('a')//'endstream'//new_line('a')//'endobj'//new_line('a'))
    do k = 1_I4P, self%objects
       offset(4_I4P + k) = used + self%object_at(k)
@@ -1320,11 +1338,32 @@ contains
    self%objects = self%objects + 1_I4P
    self%object_at(self%objects) = self%object_used
    number = 4_I4P + self%objects
-   call add_text(self%object_bytes, self%object_used, int_str(int(number, I8P))//' 0 obj'//new_line('a')//body)
    if (present(stream)) then
-      call add_text(self%object_bytes, self%object_used, (new_line('a')//'stream'//new_line('a')))
-      call add_bytes(self%object_bytes, self%object_used, stream)
-      call add_text(self%object_bytes, self%object_used, (new_line('a')//'endstream'))
+      if (self%compress .and. index(body, '/Filter') == 0) then
+         ! the stream compressed, its length in the dictionary (the last `/Length n`) replaced
+         block
+            integer(I1P), allocatable     :: packed(:) !< Stream compressed.
+            character(len=:), allocatable :: old       !< The length entry.
+            integer(I4P)                  :: at        !< Its position.
+
+            packed = deflate(stream, self%effort)
+            old = '/Length '//int_str(int(size(stream), I8P))
+            at = index(body, old, back=.true.)
+            call add_text(self%object_bytes, self%object_used, int_str(int(number, I8P))//' 0 obj'//new_line('a')// &
+                          body(1:at - 1)//'/Filter /FlateDecode /Length '//int_str(int(size(packed), I8P))// &
+                          body(at + len(old):))
+            call add_text(self%object_bytes, self%object_used, (new_line('a')//'stream'//new_line('a')))
+            call add_bytes(self%object_bytes, self%object_used, packed)
+            call add_text(self%object_bytes, self%object_used, (new_line('a')//'endstream'))
+         endblock
+      else
+         call add_text(self%object_bytes, self%object_used, int_str(int(number, I8P))//' 0 obj'//new_line('a')//body)
+         call add_text(self%object_bytes, self%object_used, (new_line('a')//'stream'//new_line('a')))
+         call add_bytes(self%object_bytes, self%object_used, stream)
+         call add_text(self%object_bytes, self%object_used, (new_line('a')//'endstream'))
+      endif
+   else
+      call add_text(self%object_bytes, self%object_used, int_str(int(number, I8P))//' 0 obj'//new_line('a')//body)
    endif
    call add_text(self%object_bytes, self%object_used, (new_line('a')//'endobj'//new_line('a')))
    endfunction add_object

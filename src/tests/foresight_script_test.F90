@@ -45,7 +45,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(326)                           !< Per-check outcome.
+logical                       :: test_passed(327)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8345,6 +8345,7 @@ call check_multiplot_band
 call check_key3d_rows
 call check_paxis_labels
 call check_key_auto_rows
+call check_compression
 
 if (all(test_passed)) then
    open(newunit=unit, file=output)
@@ -9851,6 +9852,37 @@ contains
    close(unit, status='delete')
    endsubroutine check_key_auto_rows
 
+   subroutine check_compression
+   !< Check 327 (#12 2.4): `set terminal pdfcairo compress` deflates the page stream, `nocompress` keeps it text;
+   !< `deflate fast|best` on pdf and svg terminals, other words refused.
+   character(len=*), parameter   :: pdf = 'foresight_script_test_cz.pdf' !< Output.
+   character(len=1), parameter   :: nl = new_line('a')            !< New line.
+   character(len=:), allocatable :: page  !< File bytes.
+   integer(I4P)                  :: unit  !< File unit.
+
+   call interpreter%init(output)
+   call interpreter%run_text("set terminal pdfcairo compress deflate best"//nl//"set output '"//pdf//"'"//nl// &
+                             "plot sin(x)"//nl//"set output", iostat, iomsg)
+   if (iostat /= 0_I4P) write(error_unit, '(A)') 'check 327: '//iomsg
+   test_passed(327) = iostat == 0_I4P
+   if (.not. test_passed(327)) return
+   page = read_text(pdf)
+   test_passed(327) = index(page, '4 0 obj'//nl//'<< /Filter /FlateDecode /Length ') > 0
+   call interpreter%run_text("set terminal pdfcairo nocompress deflate fast"//nl//"set output '"//pdf//"'"//nl// &
+                             "plot sin(x)"//nl//"set output", iostat, iomsg)
+   page = read_text(pdf)
+   test_passed(327) = test_passed(327) .and. iostat == 0_I4P .and. index(page, '/FlateDecode') == 0 .and. &
+                      index(page, '4 0 obj'//nl//'<< /Length ') > 0
+   call interpreter%run_text("set terminal svg deflate best", iostat, iomsg)
+   test_passed(327) = test_passed(327) .and. iostat == 0_I4P
+   call interpreter%run_text("set terminal svg deflate medium", iostat, iomsg)
+   test_passed(327) = test_passed(327) .and. iostat /= 0_I4P .and. index(iomsg, 'deflate fast or best') > 0
+   call interpreter%run_text("set terminal svg compress", iostat, iomsg)
+   test_passed(327) = test_passed(327) .and. iostat /= 0_I4P
+   if (.not. test_passed(327)) write(error_unit, '(A)') 'check 327: compression options'
+   open(newunit=unit, file=pdf)
+   close(unit, status='delete')
+   endsubroutine check_compression
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.

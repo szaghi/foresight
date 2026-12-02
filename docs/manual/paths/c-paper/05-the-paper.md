@@ -36,5 +36,8 @@ build_paper: docs/public/paper/paper.pdf (lualatex, 2 pages, 17 fonts, all embed
 
 - A figure wider than its column (a 600 px figure is 15.9 cm) overflows it: make it with `size single`, or put it in a
   `figure*`.
+- A figure sent by mail or kept in a repository: `set terminal pdfcairo ... compress` makes a vector plot's PDF a
+  little under half its size (its images are always compressed); off by default, so that the drawing stays readable
+  text.
 - The paper finds the figures through `\graphicspath`: build it where `docs/public/examples` is next to it, as
   `build_paper.sh` does.

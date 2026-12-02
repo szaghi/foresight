@@ -12,7 +12,7 @@ implicit none
 character(len=*), parameter :: GOLDEN_DIR = 'src/tests/goldens/' !< Reference files directory.
 character(len=8)            :: update_flag                      !< FORESIGHT_UPDATE_GOLDEN value.
 logical                     :: update                           !< Rewrite the references.
-logical                     :: test_passed(180)                  !< Per-figure outcome.
+logical                     :: test_passed(182)                  !< Per-figure outcome.
 
 call get_environment_variable('FORESIGHT_UPDATE_GOLDEN', update_flag)
 update = trim(update_flag) == '1'
@@ -240,7 +240,20 @@ contains
    test_passed(179) = check('image_smooth.pdf', figure_image('', smooth=.true.))
    ! the caption under the plot of the html page, on request (#10 step 3.1): its Markdown rendered by BARUCH
    test_passed(180) = check('caption.html', figure_caption())
+   ! compression on request (#12 2.4): every PDF stream deflated; the PNG of an svg image at the best effort
+   test_passed(181) = check('image_compress.pdf', figure_compressed(streams=.true., effort='fast'))
+   test_passed(182) = check('image_best.svg', figure_compressed(streams=.false., effort='best'))
    endsubroutine later_checks
+
+   function figure_compressed(streams, effort) result(fig)
+   !< The heatmap of `figure_image`, compressed as asked (`set_compression`).
+   logical,          intent(in) :: streams !< PDF streams compressed.
+   character(len=*), intent(in) :: effort  !< Effort.
+   type(figure_object)          :: fig     !< Figure.
+
+   fig = figure_image('')
+   call fig%set_compression(streams=streams, effort=effort)
+   endfunction figure_compressed
 
    function figure_caption() result(fig)
    !< An html page showing its caption under the plot (`set_html_caption(.true.)`): emphasis and a link.
