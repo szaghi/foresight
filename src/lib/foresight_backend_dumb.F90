@@ -33,8 +33,8 @@ use foresight_math, only : has_math
 use foresight_format, only : latin1_utf8
 use foresight_style, only : pattern_parts
 use foresight_theme, only : theme_object
-use foresight_sys, only : rename_file
-use penf, only : I4P, R8P
+use foresight_sys, only : publish_file
+use penf, only : I4P, I8P, R8P
 
 implicit none
 private
@@ -155,12 +155,23 @@ contains
    integer(I4P)                       :: c     !< Column counter.
    integer(I4P)                       :: last  !< Last non-blank column.
    integer(I4P)                       :: color !< Color of the text written so far, 0 for the default.
+   integer(I4P)                       :: iostat !< I/O status.
+   integer(I8P)                       :: bytes !< Bytes written to the file.
+   character(len=256)                 :: iomsg !< I/O message.
 
+   self%iostat = 0_I4P
+   self%iomsg = ''
+   bytes = 0_I8P
    if (self%file == '-') then
       unit = output_unit
-      if (self%clear_screen) write(unit, '(A)', advance='no') achar(27)//'[H'//achar(27)//'[2J'
+      if (self%clear_screen) write(unit, '(A)', advance='no', iostat=self%iostat, iomsg=self%iomsg) &
+                                   achar(27)//'[H'//achar(27)//'[2J'
    else
-      open(newunit=unit, file=self%file//'.tmp', action='write', status='replace')
+      open(newunit=unit, file=self%file//'.tmp', action='write', status='replace', iostat=iostat, iomsg=iomsg)
+      if (iostat /= 0_I4P) then
+         call self%failed(iostat, 'cannot open "'//self%file//'.tmp": '//trim(iomsg))
+         return
+      endif
    endif
    do r = 1_I4P, size(self%grid, 2, kind=I4P)
       last = 0_I4P
@@ -180,11 +191,14 @@ contains
          line = line//self%cell(c, r)
       enddo
       if (color /= 0_I4P) line = line//ESC//'[39m'
-      write(unit, '(A)') line
+      if (self%iostat /= 0_I4P) exit
+      write(unit, '(A)', iostat=self%iostat, iomsg=self%iomsg) line
+      bytes = bytes + len(line, kind=I8P) + 1_I8P
    enddo
-   if (self%file /= '-') then
-      close(unit)
-      call rename_file(self%file//'.tmp', self%file)
+   if (self%file == '-') then
+      if (self%iostat == 0_I4P) flush(unit, iostat=self%iostat, iomsg=self%iomsg)
+   else
+      call publish_file(unit, self%file//'.tmp', self%file, self%iostat, self%iomsg, bytes=bytes)
    endif
    endsubroutine end_page
 

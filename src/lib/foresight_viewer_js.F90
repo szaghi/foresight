@@ -10,2497 +10,2506 @@ private
 public :: write_viewer_js
 
 contains
-   subroutine write_viewer_js(unit)
-   !< Write the viewer script, one line per record, on the open formatted `unit`.
-   integer(I4P), intent(in) :: unit !< Output unit.
+   subroutine write_viewer_js(unit, iostat, iomsg)
+   !< Write the viewer script, one line per record, on the open formatted `unit`; nothing after a failure.
+   integer(I4P),     intent(in)    :: unit   !< Output unit.
+   integer(I4P),     intent(inout) :: iostat !< Status, 0 on entry; not 0 after a failure.
+   character(len=*), intent(inout) :: iomsg  !< Message of the failure.
 
-   write(unit, '(A)') '// foresight interactive viewer: gnuplot-like zoom, pan and hotkeys on a foresight SVG plot.'
-   write(unit, '(A)') '//'
-   write(unit, '(A)') '// The page is fully drawn by foresight; this script only changes the plot area viewBox and'
-   write(unit, '(A)') '// regenerates ticks and grid. The tick rules mirror src/lib/foresight_ticks.F90 and the tick'
-   write(unit, '(A)') '// formats src/lib/foresight_format.F90 line by line: keep them in sync.'
-   write(unit, '(A)') '// Embedded into src/lib/foresight_viewer_js.F90 by scripts/embed_js.sh (lines <= 100 characters).'
-   write(unit, '(A)') '(function () {'
-   write(unit, '(A)') '  "use strict";'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  var TOL = 1e-9, SCI_HIGH = 1e5, SCI_LOW = 1e-3, MAX_TICKS = 1000;'
-   write(unit, '(A)') '  var MAX_POWER = 10000;'
-   write(unit, '(A)') '  var TICK_MAJOR = 6, TICK_MINOR = 3, GAP = 6;'
-   write(unit, '(A)') '  var HEAD_LENGTH = 18, HEAD_ANGLE = 15; // longest default head barb [px], angle: as Fortran'
-   write(unit, '(A)') '  // frame and grid colors; a themed page overrides them (data-frame, data-grid-color of its svg)'
-   write(unit, '(A)') '  var FRAME_COLOR = "black", GRID_COLOR = "#a0a0a0", GRID_DASHES = "2,3";'
-   write(unit, '(A)') '  var ZOOM_FACTOR = 1.25, MIN_BOX = 4;'
-   write(unit, '(A)') '  var NS = "http://www.w3.org/2000/svg";'
-   write(unit, '(A)') '  var POW10 = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14,'
-   write(unit, '(A)') '    1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22];'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- tick rules (mirror of foresight_ticks.F90) ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // x * 10**e with a single rounding for |e| <= 22 (exact powers of ten), beyond in steps of'
-   write(unit, '(A)') '  // 1e22 (mirror of grid_value)'
-   write(unit, '(A)') '  function scale10(x, e) {'
-   write(unit, '(A)') '    var y = x, k = e;'
-   write(unit, '(A)') '    while (k > 22) { y *= 1e22; k -= 22; }'
-   write(unit, '(A)') '    while (k < -22) { y /= 1e22; k += 22; }'
-   write(unit, '(A)') '    return k >= 0 ? y * POW10[k] : y / POW10[-k];'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function modulo(a, b) { return ((a % b) + b) % b; }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function niceStep(raw) {'
-   write(unit, '(A)') '    var e = Math.floor(Math.log10(raw)), f = scale10(raw, -e), m;'
-   write(unit, '(A)') '    if (f < 1.5) m = 1;'
-   write(unit, '(A)') '    else if (f < 3) m = 2;'
-   write(unit, '(A)') '    else if (f < 7) m = 5;'
-   write(unit, '(A)') '    else { m = 1; e += 1; }'
-   write(unit, '(A)') '    return {m: m, e: e};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // gnuplot''s automatic step of an axis `range` long (quantize_normal_tics, guide 20), as'
-   write(unit, '(A)') '  // foresight_ticks gnuplot_step: the range normalised to its decade, f in [1, 10), steps by'
-   write(unit, '(A)') '  // 0.2 (f < 2), 0.5 (f < 5) or 1 decade'
-   write(unit, '(A)') '  function gnuplotStep(range) {'
-   write(unit, '(A)') '    if (!(range > 0 && isFinite(range))) return {m: 1, e: 0};'
-   write(unit, '(A)') '    var p = Math.floor(Math.log10(range)), f = scale10(range, -p);'
-   write(unit, '(A)') '    if (f >= 10) { p += 1; f = scale10(range, -p); }'
-   write(unit, '(A)') '    else if (f < 1) { p -= 1; f = scale10(range, -p); }'
-   write(unit, '(A)') '    if (f < 2) return {m: 2, e: p - 1};'
-   write(unit, '(A)') '    if (f < 5) return {m: 5, e: p - 1};'
-   write(unit, '(A)') '    return {m: 1, e: p};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function decimalStr(n, ndec) {'
-   write(unit, '(A)') '    if (n === 0) return "0";'
-   write(unit, '(A)') '    var digits = String(Math.abs(n)), str, fraction;'
-   write(unit, '(A)') '    if (ndec <= 0) {'
-   write(unit, '(A)') '      str = digits + "0".repeat(-ndec);'
-   write(unit, '(A)') '    } else {'
-   write(unit, '(A)') '      if (digits.length <= ndec) digits = "0".repeat(ndec - digits.length + 1) + digits;'
-   write(unit, '(A)') '      fraction = digits.slice(digits.length - ndec).replace(/0+$/, "");'
-   write(unit, '(A)') '      str = digits.slice(0, digits.length - ndec) + (fraction ? "." + fraction : "");'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return n < 0 ? "-" + str : str;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function isScientific(magnitude) {'
-   write(unit, '(A)') '    return magnitude >= SCI_HIGH || (magnitude > 0 && magnitude < SCI_LOW);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- user tick formats (mirror of foresight_format.F90) ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // exact value of a decimal text as n * 10**e, no trailing zeros in n; null if malformed'
-   write(unit, '(A)') '  function parseDecimal(text) {'
-   write(unit, '(A)') '    var m = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eEdD]([+-]?\d{1,4}))?$/.exec(text), digits, n, e;'
-   write(unit, '(A)') '    if (!m || (m[2] + (m[3] || "")).length === 0) return null;'
-   write(unit, '(A)') '    digits = (m[2] + (m[3] || "")).replace(/^0+(?=\d)/, "");'
-   write(unit, '(A)') '    if (digits.length > 18) return null;'
-   write(unit, '(A)') '    n = Number(digits);'
-   write(unit, '(A)') '    e = Number(m[4] || 0) - (m[3] || "").length;'
-   write(unit, '(A)') '    if (n === 0) e = 0;'
-   write(unit, '(A)') '    while (n !== 0 && n % 10 === 0) { n /= 10; e += 1; }'
-   write(unit, '(A)') '    return {n: m[1] === "-" ? -n : n, e: e};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // v rounded to 15 significant digits, as n * 10**e (mirror of decimal_of)'
-   write(unit, '(A)') '  function decimalOf(v) {'
-   write(unit, '(A)') '    var a = Math.abs(v), e, n;'
-   write(unit, '(A)') '    if (v === 0) return {n: 0, e: 0};'
-   write(unit, '(A)') '    e = Math.floor(Math.log10(a));'
-   write(unit, '(A)') '    n = Math.round(scale10(a, 14 - e));'
-   write(unit, '(A)') '    if (n < 1e14) { e -= 1; n = Math.round(scale10(a, 14 - e)); }'
-   write(unit, '(A)') '    if (n >= 1e15) { n = Math.trunc(n / 10); e += 1; }'
-   write(unit, '(A)') '    e -= 14;'
-   write(unit, '(A)') '    while (n % 10 === 0) { n /= 10; e += 1; }'
-   write(unit, '(A)') '    return {n: v < 0 ? -n : n, e: e};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the next conversion of a format from position at.i: {text (literal, %% resolved), flags,'
-   write(unit, '(A)') '  // width, prec, type ("" at the end)}; null if unsupported (mirror of next_conversion)'
-   write(unit, '(A)') '  function nextConversion(format, at) {'
-   write(unit, '(A)') '    var c = {text: "", flags: "", width: 0, prec: -1, type: ""}, m;'
-   write(unit, '(A)') '    var re = /^%([-+ 0#'']*)(\d{0,3})(?:\.(\d{0,2}))?([feEgGhHtlsTLScbBPxXo])/;'
-   write(unit, '(A)') '    while (at.i < format.length) {'
-   write(unit, '(A)') '      if (format[at.i] !== "%") {'
-   write(unit, '(A)') '        c.text += format[at.i];'
-   write(unit, '(A)') '        at.i += 1;'
-   write(unit, '(A)') '      } else if (format[at.i + 1] === "%") {'
-   write(unit, '(A)') '        c.text += "%";'
-   write(unit, '(A)') '        at.i += 2;'
-   write(unit, '(A)') '      } else {'
-   write(unit, '(A)') '        m = re.exec(format.slice(at.i));'
-   write(unit, '(A)') '        if (!m) return null;'
-   write(unit, '(A)') '        c.flags = m[1];'
-   write(unit, '(A)') '        c.width = Number(m[2] || 0);'
-   write(unit, '(A)') '        c.prec = m[3] === undefined ? -1 : Number(m[3] || 0);'
-   write(unit, '(A)') '        c.type = m[4];'
-   write(unit, '(A)') '        at.i += m[0].length;'
-   write(unit, '(A)') '        return c;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return c;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // integer digits with the last drop ones removed, rounded half to even (mirror of round_digits)'
-   write(unit, '(A)') '  function roundDigits(digits, drop) {'
-   write(unit, '(A)') '    var work, tail, kept, up, k, a;'
-   write(unit, '(A)') '    if (drop <= 0) return (digits + "0".repeat(-drop)).replace(/^0+(?=\d)/, "");'
-   write(unit, '(A)') '    work = "0".repeat(Math.max(0, drop + 1 - digits.length)) + digits;'
-   write(unit, '(A)') '    tail = work.slice(work.length - drop);'
-   write(unit, '(A)') '    kept = work.slice(0, work.length - drop);'
-   write(unit, '(A)') '    if (tail[0] !== "5") up = tail[0] > "5";'
-   write(unit, '(A)') '    else if (/[1-9]/.test(tail.slice(1))) up = true;'
-   write(unit, '(A)') '    else up = "13579".indexOf(kept[kept.length - 1]) >= 0;'
-   write(unit, '(A)') '    if (up) {'
-   write(unit, '(A)') '      a = kept.split("");'
-   write(unit, '(A)') '      for (k = a.length - 1; k >= 0 && a[k] === "9"; k--) a[k] = "0";'
-   write(unit, '(A)') '      if (k < 0) a.unshift("1"); else a[k] = String(Number(a[k]) + 1);'
-   write(unit, '(A)') '      kept = a.join("");'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return kept.replace(/^0+(?=\d)/, "");'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function fixedDigits(digits, e, prec) {'
-   write(unit, '(A)') '    var units = roundDigits(digits, -prec - e), text;'
-   write(unit, '(A)') '    if (units.length <= prec) units = "0".repeat(prec - units.length + 1) + units;'
-   write(unit, '(A)') '    text = units.slice(0, units.length - prec);'
-   write(unit, '(A)') '    return prec > 0 ? text + "." + units.slice(units.length - prec) : text;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function expDigits(digits, e, prec) {'
-   write(unit, '(A)') '    var kept, x;'
-   write(unit, '(A)') '    if (/^0+$/.test(digits)) {'
-   write(unit, '(A)') '      kept = "0".repeat(prec + 1);'
-   write(unit, '(A)') '      x = 0;'
-   write(unit, '(A)') '    } else {'
-   write(unit, '(A)') '      x = digits.length - 1 + e;'
-   write(unit, '(A)') '      kept = roundDigits(digits, digits.length - prec - 1);'
-   write(unit, '(A)') '      if (kept.length > prec + 1) { kept = kept.slice(0, prec + 1); x += 1; }'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return {mantissa: kept[0] + (prec > 0 ? "." + kept.slice(1) : ""), x: x};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function expText(letter, x) {'
-   write(unit, '(A)') '    var d = String(Math.abs(x));'
-   write(unit, '(A)') '    return letter + (x < 0 ? "-" : "+") + (d.length < 2 ? "0" + d : d);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function stripZeros(text) {'
-   write(unit, '(A)') '    return text.indexOf(".") < 0 ? text : text.replace(/0+$/, "").replace(/\.$/, "");'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // one C conversion f e E g G (or gnuplot''s h H) of the exact value n * 10**e (mirror of classic)'
-   write(unit, '(A)') '  function classic(c, n, e) {'
-   write(unit, '(A)') '    var digits = String(Math.abs(n)), body, sup = "", sign = "", r, p, pad, q;'
-   write(unit, '(A)') '    if (c.type === "f") {'
-   write(unit, '(A)') '      body = fixedDigits(digits, e, c.prec < 0 ? 6 : c.prec);'
-   write(unit, '(A)') '    } else if (c.type === "e" || c.type === "E") {'
-   write(unit, '(A)') '      r = expDigits(digits, e, c.prec < 0 ? 6 : c.prec);'
-   write(unit, '(A)') '      body = r.mantissa + expText(c.type, r.x);'
-   write(unit, '(A)') '    } else {'
-   write(unit, '(A)') '      p = c.prec < 0 ? 6 : Math.max(1, c.prec);'
-   write(unit, '(A)') '      r = expDigits(digits, e, p - 1);'
-   write(unit, '(A)') '      if (r.x < p && r.x >= -4) {'
-   write(unit, '(A)') '        body = stripZeros(fixedDigits(digits, e, p - 1 - r.x));'
-   write(unit, '(A)') '      } else {'
-   write(unit, '(A)') '        body = stripZeros(r.mantissa);'
-   write(unit, '(A)') '        q = {h: "x10", H: "*10"}[c.type];'
-   write(unit, '(A)') '        if (q) { body += q; sup = String(r.x); }'
-   write(unit, '(A)') '        else body += expText(c.type === "G" ? "E" : "e", r.x);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (n < 0) sign = "-";'
-   write(unit, '(A)') '    else if (c.flags.indexOf("+") >= 0) sign = "+";'
-   write(unit, '(A)') '    else if (c.flags.indexOf(" ") >= 0) sign = " ";'
-   write(unit, '(A)') '    pad = c.width - sign.length - body.length;'
-   write(unit, '(A)') '    if (pad > 0) {'
-   write(unit, '(A)') '      if (c.flags.indexOf("-") >= 0) body += " ".repeat(pad);'
-   write(unit, '(A)') '      else if (c.flags.indexOf("0") >= 0 && !sup) body = "0".repeat(pad) + body;'
-   write(unit, '(A)') '      else sign = " ".repeat(pad) + sign;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return {text: sign + body, sup: sup};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // C''s %f, %d or %c of a value with the flags and width of the conversion c (JavaScript''s'
-   write(unit, '(A)') '  // toFixed rounds a binary tie up where C rounds it to even: rare in mantissas)'
-   write(unit, '(A)') '  function cField(c, text, negative, numeric) {'
-   write(unit, '(A)') '    var sign = negative ? "-" : (numeric && c.flags.indexOf("+") >= 0 ? "+" :'
-   write(unit, '(A)') '      (numeric && c.flags.indexOf(" ") >= 0 ? " " : "")), pad = c.width - sign.length - text.length;'
-   write(unit, '(A)') '    if (pad > 0) {'
-   write(unit, '(A)') '      if (c.flags.indexOf("-") >= 0) text += " ".repeat(pad);'
-   write(unit, '(A)') '      else if (numeric && c.flags.indexOf("0") >= 0) text = "0".repeat(pad) + text;'
-   write(unit, '(A)') '      else sign = " ".repeat(pad) + sign;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return sign + text;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // gnuplot''s mant_exp: x = m * base**p (log10Base = log10(base)), in doubles; scientific: base'
-   write(unit, '(A)') '  // 10, p a multiple of 3; a mantissa within half a unit of the prec-th decimal of the base moves'
-   write(unit, '(A)') '  // to the next power (mirror of mant_exp)'
-   write(unit, '(A)') '  function mantExp(log10Base, x, scientific, prec) {'
-   write(unit, '(A)') '    var l10, p, m, base, r;'
-   write(unit, '(A)') '    if (x === 0) return {m: 0, p: 0};'
-   write(unit, '(A)') '    l10 = Math.log10(Math.abs(x)) / log10Base;'
-   write(unit, '(A)') '    p = Math.floor(l10);'
-   write(unit, '(A)') '    m = Math.pow(10, log10Base * (l10 - p));'
-   write(unit, '(A)') '    if (scientific) {'
-   write(unit, '(A)') '      r = ((p % 3) + 3) % 3;'
-   write(unit, '(A)') '      if (r === 1) m *= 10;'
-   write(unit, '(A)') '      if (r === 2) m *= 100;'
-   write(unit, '(A)') '      p -= r;'
-   write(unit, '(A)') '      base = 1000;'
-   write(unit, '(A)') '    } else {'
-   write(unit, '(A)') '      base = Math.pow(10, log10Base);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (m + 0.5 * Math.pow(10, -Math.min(prec, 300)) >= base) {'
-   write(unit, '(A)') '      m /= base;'
-   write(unit, '(A)') '      p += scientific ? 3 : 1;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return {m: x < 0 ? -m : m, p: p};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the integer part of v as C''s %llx, %llX or %llo of a 64-bit unsigned integer (mirror of'
-   write(unit, '(A)') '  // unsigned_digits)'
-   write(unit, '(A)') '  function unsignedDigits(v, type) {'
-   write(unit, '(A)') '    var i = Math.abs(v) < 9223372036854775808 ? BigInt(Math.trunc(v)) : -(2n ** 63n);'
-   write(unit, '(A)') '    var text = BigInt.asUintN(64, i).toString(type === "o" ? 8 : 16);'
-   write(unit, '(A)') '    return type === "X" ? text.toUpperCase() : text;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // gnuplot''s gprintf of a tick format to the value n * 10**e: the C conversions exact, the'
-   write(unit, '(A)') '  // mantissas and powers in doubles as its mant_exp, base 10 (mirror of format_decimal)'
-   write(unit, '(A)') '  function formatDecimal(format, n, e) {'
-   write(unit, '(A)') '    var at = {i: 0}, c, label = "", sup = "", r, v = scale10(n, e), stored = 0, power = 0;'
-   write(unit, '(A)') '    var p, b, piece, t;'
-   write(unit, '(A)') '    var log1024 = Math.log10(1024), count = 0;'
-   write(unit, '(A)') '    for (;;) {'
-   write(unit, '(A)') '      c = nextConversion(format, at);'
-   write(unit, '(A)') '      if (!c) return {label: format, sup: ""};'
-   write(unit, '(A)') '      label += c.text;'
-   write(unit, '(A)') '      if (!c.type) break;'
-   write(unit, '(A)') '      count += 1;'
-   write(unit, '(A)') '      piece = "";'
-   write(unit, '(A)') '      if ("feEgGhH".indexOf(c.type) >= 0) {'
-   write(unit, '(A)') '        r = classic(c, n, e);'
-   write(unit, '(A)') '        piece = r.text;'
-   write(unit, '(A)') '        if (r.sup) sup = r.sup;'
-   write(unit, '(A)') '      } else if ("tlsb".indexOf(c.type) >= 0) {'
-   write(unit, '(A)') '        stored = c.type === "b" ? log1024 : 1;'
-   write(unit, '(A)') '        r = mantExp(stored, v, c.type === "s", Math.max(c.prec, 0));'
-   write(unit, '(A)') '        power = r.p;'
-   write(unit, '(A)') '        piece = cField(c, Math.abs(r.m).toFixed(c.prec < 0 ? 6 : c.prec), r.m < 0, true);'
-   write(unit, '(A)') '      } else if ("TLSc".indexOf(c.type) >= 0) {'
-   write(unit, '(A)') '        b = 1;'
-   write(unit, '(A)') '        p = stored === b ? power : mantExp(b, v, c.type === "S" || c.type === "c", 0).p;'
-   write(unit, '(A)') '        if (c.type !== "c") piece = cField(c, String(Math.abs(p)), p < 0, true);'
-   write(unit, '(A)') '        else if (Math.abs(p) > 24) piece = "e" + (p < 0 ? "-" : "+") + String(Math.abs(p));'
-   write(unit, '(A)') '        else if (p !== 0) piece = cField(c, "yzafpnum kMGTPEZY"[(p + 24) / 3], false, false);'
-   write(unit, '(A)') '      } else if (c.type === "B") {'
-   write(unit, '(A)') '        p = stored === log1024 ? power : mantExp(log1024, v, false, 0).p;'
-   write(unit, '(A)') '        if (p > 0 && p <= 8) piece = cField(c, "kMGTPEZY"[p - 1], false, false) + "i";'
-   write(unit, '(A)') '        else if (p > 8) piece = "x2^{" + (p - 8) + "}Yi";'
-   write(unit, '(A)') '        else if (p < 0) piece = "x2^{" + 10 * p + "}";'
-   write(unit, '(A)') '        else piece = "  ";'
-   write(unit, '(A)') '      } else if (c.type === "P") {'
-   write(unit, '(A)') '        t = v / Math.PI;'
-   write(unit, '(A)') '        piece = cField(c, Math.abs(t).toFixed(c.prec < 0 ? 6 : c.prec), t < 0, true);'
-   write(unit, '(A)') '      } else {'
-   write(unit, '(A)') '        piece = unsignedDigits(v, c.type);'
-   write(unit, '(A)') '        if (piece.length < c.width) {'
-   write(unit, '(A)') '          if (c.flags.indexOf("-") >= 0) piece += " ".repeat(c.width - piece.length);'
-   write(unit, '(A)') '          else if (c.flags.indexOf("0") >= 0) piece = "0".repeat(c.width - piece.length) + piece;'
-   write(unit, '(A)') '          else piece = " ".repeat(c.width - piece.length) + piece;'
-   write(unit, '(A)') '        }'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      label += piece;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return count ? {label: label, sup: sup} : {label: format, sup: ""};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function formatLabel(n, e, sci) {'
-   write(unit, '(A)') '    if (!sci || n === 0) return {label: decimalStr(n, -e), sup: ""};'
-   write(unit, '(A)') '    var nn = Math.abs(n), ee = e, digits, label;'
-   write(unit, '(A)') '    while (nn % 10 === 0) { nn /= 10; ee += 1; }'
-   write(unit, '(A)') '    digits = String(nn);'
-   write(unit, '(A)') '    label = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "");'
-   write(unit, '(A)') '    return {label: (n < 0 ? "-" : "") + label + "x10", sup: String(ee + digits.length - 1)};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // user tick settings from the panel attributes: {mode, start, step, end, format}; labels'
-   write(unit, '(A)') '  // ("labels v:text ...", texts percent-encoded, "^sup" a superscript, "v!" a minor tick), from'
-   write(unit, '(A)') '  // the data or an explicit list, give mode "labels" and {labels}; after "auto" or a step they are'
-   write(unit, '(A)') '  // added to those ticks ({add}), as gnuplot `set xtics add`; "minor auto|N" sets {minor}: "auto",'
-   write(unit, '(A)') '  // N intervals, or "" by default; "out" outward ticks ({out}); "rotate A ANCHOR" rotated labels'
-   write(unit, '(A)') '  // ({rotate: degrees counterclockwise, anchor}); "scale MAJOR MINOR" tick lengths ({scale});'
-   write(unit, '(A)') '  // "noenhanced" anywhere, labels not read as enhanced text ({plain})'
-   write(unit, '(A)') '  function readTics(positions, format) {'
-   write(unit, '(A)') '    var tics = {mode: "auto", start: "", step: "", end: "", format: format || "", minor: "",'
-   write(unit, '(A)') '      out: false, rotate: 0, anchor: "middle", scale: [1, 0.5]};'
-   write(unit, '(A)') '    var words = positions ? positions.split(" ") : [], k;'
-   write(unit, '(A)') '    tics.plain = words.indexOf("noenhanced") >= 0;'
-   write(unit, '(A)') '    words = words.filter(function (w) { return w !== "noenhanced"; });'
-   write(unit, '(A)') '    // the label style, anywhere: "offset X Y" (characters, y up), "color C"'
-   write(unit, '(A)') '    k = words.indexOf("offset");'
-   write(unit, '(A)') '    if (k >= 0) {'
-   write(unit, '(A)') '      tics.offset = [Number(words[k + 1]), Number(words[k + 2])];'
-   write(unit, '(A)') '      words.splice(k, 3);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    k = words.indexOf("color");'
-   write(unit, '(A)') '    if (k >= 0) {'
-   write(unit, '(A)') '      tics.color = words[k + 1];'
-   write(unit, '(A)') '      words.splice(k, 2);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    // the labels'' font: "font SIZE BOLD ITALIC FAMILY" (0 the page''s size, 1/0 flags, "-" none)'
-   write(unit, '(A)') '    k = words.indexOf("font");'
-   write(unit, '(A)') '    if (k >= 0) {'
-   write(unit, '(A)') '      tics.font = {size: Number(words[k + 1]), bold: words[k + 2] === "1",'
-   write(unit, '(A)') '        italic: words[k + 3] === "1",'
-   write(unit, '(A)') '        family: words[k + 4] === "-" ? "" : decodeURIComponent(words[k + 4])};'
-   write(unit, '(A)') '      words.splice(k, 5);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    // the placement: "axis" (on the zero axis of the other coordinate), "rangelimited LO HI"'
-   write(unit, '(A)') '    k = words.indexOf("axis");'
-   write(unit, '(A)') '    if (k >= 0) {'
-   write(unit, '(A)') '      tics.axis = true;'
-   write(unit, '(A)') '      words.splice(k, 1);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    k = words.indexOf("rangelimited");'
-   write(unit, '(A)') '    if (k >= 0) {'
-   write(unit, '(A)') '      tics.range = [Number(words[k + 1]), Number(words[k + 2])];'
-   write(unit, '(A)') '      words.splice(k, 3);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    k = words.indexOf("labels");'
-   write(unit, '(A)') '    var series = k < 0 ? words : words.slice(0, k), j, w, cut = series.length;'
-   write(unit, '(A)') '    for (j = 0; j < series.length; j++) {'
-   write(unit, '(A)') '      w = series[j];'
-   write(unit, '(A)') '      if (w !== "minor" && w !== "out" && w !== "rotate" && w !== "scale") continue;'
-   write(unit, '(A)') '      cut = Math.min(cut, j);'
-   write(unit, '(A)') '      if (w === "minor") tics.minor = series[j + 1] === "auto" ? "auto" : Number(series[j + 1]);'
-   write(unit, '(A)') '      if (w === "out") tics.out = true;'
-   write(unit, '(A)') '      if (w === "rotate") {'
-   write(unit, '(A)') '        tics.rotate = Number(series[j + 1]);'
-   write(unit, '(A)') '        tics.anchor = series[j + 2];'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (w === "scale") tics.scale = [Number(series[j + 1]), Number(series[j + 2])];'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    series = series.slice(0, cut);'
-   write(unit, '(A)') '    if (k >= 0) {'
-   write(unit, '(A)') '      tics.labels = words.slice(k + 1).map(function (item) {'
-   write(unit, '(A)') '        var colon = item.indexOf(":"), caret, text;'
-   write(unit, '(A)') '        if (colon < 0) return {value: Number(item.slice(0, -1)), major: false, label: "", sup: ""};'
-   write(unit, '(A)') '        text = item.slice(colon + 1);'
-   write(unit, '(A)') '        caret = text.indexOf("^");'
-   write(unit, '(A)') '        return {value: Number(item.slice(0, colon)), major: true,'
-   write(unit, '(A)') '          label: decodeURIComponent(caret < 0 ? text : text.slice(0, caret)),'
-   write(unit, '(A)') '          sup: caret < 0 ? "" : decodeURIComponent(text.slice(caret + 1))};'
-   write(unit, '(A)') '      });'
-   write(unit, '(A)') '      tics.add = k > 0;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (k === 0) tics.mode = "labels";'
-   write(unit, '(A)') '    else if (series.length === 1 && series[0] === "auto") tics.mode = "auto";'
-   write(unit, '(A)') '    else if (series[0] === "none") tics.mode = "none";'
-   write(unit, '(A)') '    else if (series.length === 3) {'
-   write(unit, '(A)') '      tics.mode = "fixed";'
-   write(unit, '(A)') '      tics.start = series[0] === "*" ? "" : series[0];'
-   write(unit, '(A)') '      tics.step = series[1];'
-   write(unit, '(A)') '      tics.end = series[2] === "*" ? "" : series[2];'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return tics;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function tickLabel(n, e, sci, tics) {'
-   write(unit, '(A)') '    return tics && tics.format ? formatDecimal(tics.format, n, e) : formatLabel(n, e, sci);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // mantissas of step, start, end at their smallest common exponent, each below 1e15; or null'
-   write(unit, '(A)') '  function fixedValues(tics) {'
-   write(unit, '(A)') '    var d = [parseDecimal(tics.step), tics.start ? parseDecimal(tics.start) : null,'
-   write(unit, '(A)') '      tics.end ? parseDecimal(tics.end) : null], n = [], e, k, shift;'
-   write(unit, '(A)') '    if (!d[1]) d[1] = {n: 0, e: d[0].e};'
-   write(unit, '(A)') '    if (!d[2]) d[2] = {n: 0, e: d[0].e};'
-   write(unit, '(A)') '    e = Math.min(d[0].e, d[1].e, d[2].e);'
-   write(unit, '(A)') '    for (k = 0; k < 3; k++) {'
-   write(unit, '(A)') '      shift = d[k].e - e;'
-   write(unit, '(A)') '      if (shift > 15 || Math.abs(d[k].n) >= Math.pow(10, 15 - shift)) return null;'
-   write(unit, '(A)') '      n.push(d[k].n * POW10[shift]);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return {n: n, e: e, hasStart: tics.start !== "", hasEnd: tics.end !== ""};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ticks at start + k * step within [start, end] (mirror of fixed_linear_ticks, no extension)'
-   write(unit, '(A)') '  function fixedLinearTicks(lo, hi, tics) {'
-   write(unit, '(A)') '    var f = fixedValues(tics), ticks = [], step, offset, kmin, kmax, sci, k, t, v;'
-   write(unit, '(A)') '    if (!f) return ticks;'
-   write(unit, '(A)') '    step = scale10(f.n[0], f.e);'
-   write(unit, '(A)') '    offset = f.n[1] / f.n[0];'
-   write(unit, '(A)') '    if (Math.max(Math.abs(lo), Math.abs(hi)) / step + Math.abs(offset) > 1e15) return ticks;'
-   write(unit, '(A)') '    kmin = Math.ceil(Math.min(lo, hi) / step - offset - TOL);'
-   write(unit, '(A)') '    kmax = Math.floor(Math.max(lo, hi) / step - offset + TOL);'
-   write(unit, '(A)') '    if (f.hasStart) kmin = Math.max(kmin, 0);'
-   write(unit, '(A)') '    if (f.hasEnd) {'
-   write(unit, '(A)') '      if (f.n[2] < f.n[1]) return ticks;'
-   write(unit, '(A)') '      kmax = Math.min(kmax, Math.trunc((f.n[2] - f.n[1]) / f.n[0]));'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (kmax < kmin || kmax - kmin >= MAX_TICKS) return ticks;'
-   write(unit, '(A)') '    sci = isScientific(Math.max(Math.abs(lo), Math.abs(hi)));'
-   write(unit, '(A)') '    for (k = kmin; k <= kmax; k++) {'
-   write(unit, '(A)') '      t = tickLabel(f.n[1] + k * f.n[0], f.e, sci, tics);'
-   write(unit, '(A)') '      v = scale10(f.n[1] + k * f.n[0], f.e);'
-   write(unit, '(A)') '      ticks.push({value: v, major: true, label: t.label, sup: t.sup});'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    appendMinors(ticks, scale10(f.n[1], f.e), step, false, minorCount(tics, f.n[0], false), lo, hi,'
-   write(unit, '(A)') '      f.hasStart ? scale10(f.n[1], f.e) : -Infinity, f.hasEnd ? scale10(f.n[2], f.e) : Infinity);'
-   write(unit, '(A)') '    return ticks;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // first * factor**k by |k| multiplications or divisions (mirror of power)'
-   write(unit, '(A)') '  function power(first, factor, k) {'
-   write(unit, '(A)') '    var v = first, j;'
-   write(unit, '(A)') '    for (j = 0; j < Math.abs(k); j++) v = k > 0 ? v * factor : v / factor;'
-   write(unit, '(A)') '    return v;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ticks at start * step**k on a log axis (mirror of fixed_log_ticks)'
-   write(unit, '(A)') '  function fixedLogTicks(lo, hi, tics) {'
-   write(unit, '(A)') '    var f = fixedValues(tics), ticks = [], factor, first, last, lf, kmin, kmax, sci, k, v, d, t;'
-   write(unit, '(A)') '    if (!f) return ticks;'
-   write(unit, '(A)') '    factor = scale10(f.n[0], f.e);'
-   write(unit, '(A)') '    first = f.hasStart ? scale10(f.n[1], f.e) : 1;'
-   write(unit, '(A)') '    last = scale10(f.n[2], f.e);'
-   write(unit, '(A)') '    if (factor <= 1 || first <= 0) return ticks;'
-   write(unit, '(A)') '    lf = Math.log10(factor);'
-   write(unit, '(A)') '    if (Math.max(Math.abs(Math.log10(lo)), Math.abs(Math.log10(hi)),'
-   write(unit, '(A)') '      Math.abs(Math.log10(first))) / lf > MAX_POWER) return ticks;'
-   write(unit, '(A)') '    kmin = Math.ceil((Math.log10(Math.min(lo, hi)) - Math.log10(first)) / lf - TOL);'
-   write(unit, '(A)') '    kmax = Math.floor((Math.log10(Math.max(lo, hi)) - Math.log10(first)) / lf + TOL);'
-   write(unit, '(A)') '    if (f.hasStart) kmin = Math.max(kmin, 0);'
-   write(unit, '(A)') '    if (f.hasEnd) {'
-   write(unit, '(A)') '      if (last <= 0) return ticks;'
-   write(unit, '(A)') '      kmax = Math.min(kmax, Math.floor((Math.log10(last) - Math.log10(first)) / lf + TOL));'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (kmax < kmin || kmax - kmin >= MAX_TICKS) return ticks;'
-   write(unit, '(A)') '    sci = isScientific(Math.max(lo, hi));'
-   write(unit, '(A)') '    v = power(first, factor, kmin);'
-   write(unit, '(A)') '    for (k = kmin; k <= kmax; k++) {'
-   write(unit, '(A)') '      d = decimalOf(v);'
-   write(unit, '(A)') '      t = tickLabel(d.n, d.e, sci, tics);'
-   write(unit, '(A)') '      ticks.push({value: v, major: true, label: t.label, sup: t.sup});'
-   write(unit, '(A)') '      v *= factor;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    appendMinors(ticks, first, factor, true, minorCount(tics, f.n[0], true), lo, hi,'
-   write(unit, '(A)') '      f.hasStart ? first : -Infinity, f.hasEnd ? last : Infinity);'
-   write(unit, '(A)') '    return ticks;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // minor ticks of the majors first + k * step (first * step**k on a log axis), n intervals'
-   write(unit, '(A)') '  // between consecutive majors, linear in value, inside [lo, hi] and [lower, upper]'
-   write(unit, '(A)') '  // (mirror of append_minors)'
-   write(unit, '(A)') '  function appendMinors(ticks, first, step, logaxis, n, lo, hi, lower, upper) {'
-   write(unit, '(A)') '    var a = Math.min(lo, hi), b = Math.max(lo, hi), slack = 1e-9 * (b - a), kmin, kmax, k, j;'
-   write(unit, '(A)') '    var ma, mb, v;'
-   write(unit, '(A)') '    if (n < 2 || !(step > 0)) return;'
-   write(unit, '(A)') '    if (logaxis && (step <= 1 || first <= 0)) return;'
-   write(unit, '(A)') '    if (logaxis) {'
-   write(unit, '(A)') '      if (a <= 0) return;'
-   write(unit, '(A)') '      var lf = Math.log10(step);'
-   write(unit, '(A)') '      if (Math.max(Math.abs(Math.log10(a)), Math.abs(Math.log10(b)),'
-   write(unit, '(A)') '        Math.abs(Math.log10(first))) / lf > MAX_POWER) return;'
-   write(unit, '(A)') '      kmin = Math.floor((Math.log10(a) - Math.log10(first)) / lf + TOL) - 1;'
-   write(unit, '(A)') '      kmax = Math.ceil((Math.log10(b) - Math.log10(first)) / lf - TOL);'
-   write(unit, '(A)') '    } else {'
-   write(unit, '(A)') '      if (Math.max(Math.abs(a), Math.abs(b), Math.abs(first)) / step > 1e15) return;'
-   write(unit, '(A)') '      kmin = Math.floor((a - first) / step + TOL) - 1;'
-   write(unit, '(A)') '      kmax = Math.ceil((b - first) / step - TOL);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if ((kmax - kmin) * n > 10 * MAX_TICKS) return;'
-   write(unit, '(A)') '    for (k = kmin; k <= kmax; k++) {'
-   write(unit, '(A)') '      if (logaxis) {'
-   write(unit, '(A)') '        ma = Math.pow(10, Math.log10(first) + k * Math.log10(step));'
-   write(unit, '(A)') '        mb = ma * step;'
-   write(unit, '(A)') '      } else {'
-   write(unit, '(A)') '        ma = first + k * step;'
-   write(unit, '(A)') '        mb = ma + step;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      for (j = 1; j <= n - 1; j++) {'
-   write(unit, '(A)') '        v = ma + j * (mb - ma) / n;'
-   write(unit, '(A)') '        if (logaxis) {'
-   write(unit, '(A)') '          if (Math.log10(v) < Math.log10(a) - TOL || Math.log10(v) > Math.log10(b) + TOL) continue;'
-   write(unit, '(A)') '          if (v < lower * (1 - TOL) || v > upper * (1 + TOL)) continue;'
-   write(unit, '(A)') '        } else {'
-   write(unit, '(A)') '          if (v < a - slack || v > b + slack) continue;'
-   write(unit, '(A)') '          if (v < lower - slack || v > upper + slack) continue;'
-   write(unit, '(A)') '        }'
-   write(unit, '(A)') '        ticks.push({value: v, major: false, label: "", sup: ""});'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // intervals between majors for the minor ticks (mirror of minor_count): 0 with none, N if set,'
-   write(unit, '(A)') '  // by default 9 on a log axis and 0 on a linear one, else 9 on a log axis, 2 when the step'
-   write(unit, '(A)') '  // mantissa leads with 2, else 5'
-   write(unit, '(A)') '  function minorCount(tics, mantissa, logaxis) {'
-   write(unit, '(A)') '    if (!tics || tics.minor === "") return logaxis ? 9 : 0;'
-   write(unit, '(A)') '    if (tics.minor === 0) return 0;'
-   write(unit, '(A)') '    if (tics.minor !== "auto") return tics.minor;'
-   write(unit, '(A)') '    if (logaxis) return 9;'
-   write(unit, '(A)') '    var d = Math.abs(mantissa);'
-   write(unit, '(A)') '    while (d >= 10) d = Math.floor(d / 10);'
-   write(unit, '(A)') '    return d === 2 ? 2 : 5;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // major ticks of a linear axis over [lo, hi] (either order), gnuplot''s step (npx unused)'
-   write(unit, '(A)') '  // the labels inside [lo, hi], in either order: the range is never extended to them'
-   write(unit, '(A)') '  function labelTicks(lo, hi, tics) {'
-   write(unit, '(A)') '    var a = Math.min(lo, hi), b = Math.max(lo, hi);'
-   write(unit, '(A)') '    return tics.labels.filter(function (t) {'
-   write(unit, '(A)') '      return t.value >= a - 1e-9 * Math.abs(a) && t.value <= b + 1e-9 * Math.abs(b);'
-   write(unit, '(A)') '    })'
-   write(unit, '(A)') '      .map(function (t) {'
-   write(unit, '(A)') '        return {value: t.value, major: t.major !== false, label: t.label, sup: t.sup || ""};'
-   write(unit, '(A)') '      });'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the added labels inside [lo, hi] after the ticks, each replacing a tick at its position'
-   write(unit, '(A)') '  // (mirror of merge_list)'
-   write(unit, '(A)') '  function mergeLabels(ticks, lo, hi, tics) {'
-   write(unit, '(A)') '    if (!tics || !tics.add) return ticks;'
-   write(unit, '(A)') '    var items = labelTicks(lo, hi, tics);'
-   write(unit, '(A)') '    if (!items.length) return ticks;'
-   write(unit, '(A)') '    return ticks.filter(function (t) {'
-   write(unit, '(A)') '      return !items.some(function (i) {'
-   write(unit, '(A)') '        return Math.abs(t.value - i.value) <= 1e-9 * Math.max(Math.abs(t.value), Math.abs(i.value));'
-   write(unit, '(A)') '      });'
-   write(unit, '(A)') '    }).concat(items);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function linearTicks(lo, hi, npx, tics) {'
-   write(unit, '(A)') '    return mergeLabels(linearSeries(lo, hi, npx, tics), lo, hi, tics);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function linearSeries(lo, hi, npx, tics) {'
-   write(unit, '(A)') '    if (tics && tics.mode === "none") return [];'
-   write(unit, '(A)') '    if (tics && tics.mode === "labels") return labelTicks(lo, hi, tics);'
-   write(unit, '(A)') '    if (tics && tics.mode === "fixed") return fixedLinearTicks(lo, hi, tics);'
-   write(unit, '(A)') '    var ns = gnuplotStep(Math.abs(hi - lo));'
-   write(unit, '(A)') '    var step = scale10(ns.m, ns.e), ticks = [], k, t;'
-   write(unit, '(A)') '    var kmin = Math.ceil(Math.min(lo, hi) / step - TOL);'
-   write(unit, '(A)') '    var kmax = Math.floor(Math.max(lo, hi) / step + TOL);'
-   write(unit, '(A)') '    if (kmax - kmin >= MAX_TICKS) return ticks;'
-   write(unit, '(A)') '    var sci = isScientific(Math.max(Math.abs(lo), Math.abs(hi)));'
-   write(unit, '(A)') '    for (k = kmin; k <= kmax; k++) {'
-   write(unit, '(A)') '      t = tickLabel(k * ns.m, ns.e, sci, tics);'
-   write(unit, '(A)') '      ticks.push({value: scale10(k * ns.m, ns.e), major: true, label: t.label, sup: t.sup});'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    appendMinors(ticks, 0, step, false, minorCount(tics, ns.m, false), lo, hi, -Infinity, Infinity);'
-   write(unit, '(A)') '    return ticks;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ticks of a base-10 log axis over [lo, hi] (either order, > 0), gnuplot''s step (npx unused)'
-   write(unit, '(A)') '  function logTicks(lo, hi, npx, tics) {'
-   write(unit, '(A)') '    return mergeLabels(logSeries(lo, hi, npx, tics), lo, hi, tics);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function logSeries(lo, hi, npx, tics) {'
-   write(unit, '(A)') '    if (tics && tics.mode === "none") return [];'
-   write(unit, '(A)') '    if (tics && tics.mode === "labels") return labelTicks(lo, hi, tics);'
-   write(unit, '(A)') '    if (tics && tics.mode === "fixed") return fixedLogTicks(lo, hi, tics);'
-   write(unit, '(A)') '    var ta = Math.log10(Math.min(lo, hi)), tb = Math.log10(Math.max(lo, hi));'
-   write(unit, '(A)') '    var ns = gnuplotStep(tb - ta);'
-   write(unit, '(A)') '    var s = ns.e >= 0 ? ns.m * scale10(1, ns.e) : 1, custom = !!(tics && tics.format);'
-   write(unit, '(A)') '    var kmin = Math.ceil(ta - TOL), kmax = Math.floor(tb + TOL), ticks = [], k, d, v, t;'
-   write(unit, '(A)') '    var nmajor = 0, plain;'
-   write(unit, '(A)') '    if (kmax - kmin >= MAX_TICKS) return ticks;'
-   write(unit, '(A)') '    for (k = kmin; k <= kmax; k++) if (modulo(k, s) === 0) nmajor++;'
-   write(unit, '(A)') '    plain = nmajor < 2;'
-   write(unit, '(A)') '    for (k = kmin; k <= kmax; k++) {'
-   write(unit, '(A)') '      if (modulo(k, s) !== 0) continue;'
-   write(unit, '(A)') '      if (custom) t = formatDecimal(tics.format, 1, k);'
-   write(unit, '(A)') '      else t = {label: plain ? decimalStr(1, -k) : "10", sup: plain ? "" : String(k)};'
-   write(unit, '(A)') '      ticks.push({value: scale10(1, k), major: true, label: t.label, sup: t.sup});'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    var byDefault = !tics || tics.minor === "";'
-   write(unit, '(A)') '    if (s === 1 && tb - ta <= 10 && (byDefault || plain)) {'
-   write(unit, '(A)') '      for (k = Math.floor(ta - TOL); k <= Math.floor(tb + TOL); k++) {'
-   write(unit, '(A)') '        for (d = 2; d <= 9; d++) {'
-   write(unit, '(A)') '          v = scale10(d, k);'
-   write(unit, '(A)') '          t = Math.log10(v);'
-   write(unit, '(A)') '          if (t < ta - TOL || t > tb + TOL) continue;'
-   write(unit, '(A)') '          t = plain && custom ? formatDecimal(tics.format, d, k)'
-   write(unit, '(A)') '            : {label: plain ? decimalStr(d, -k) : "", sup: ""};'
-   write(unit, '(A)') '          ticks.push({value: v, major: plain, label: t.label, sup: t.sup});'
-   write(unit, '(A)') '        }'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (ticks.filter(function (x) { return x.major; }).length < 2) {'
-   write(unit, '(A)') '      ticks = linearSeries(lo, hi, npx, tics).filter(function (x) { return x.value > 0; });'
-   write(unit, '(A)') '    } else if (!plain && (!byDefault || s > 1)) {'
-   write(unit, '(A)') '      appendMinors(ticks, 1, scale10(1, s), true, minorCount(tics, 1, true), lo, hi, -Infinity,'
-   write(unit, '(A)') '        Infinity);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return ticks;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- time axes (set xdata time): mirrors foresight_time and the time ticks ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  var DAY_SEC = 86400, WEEK_SEC = 7 * DAY_SEC, YEAR_SEC = 365.25 * DAY_SEC, MON_SEC = YEAR_SEC / 12;'
-   write(unit, '(A)') '  var DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];'
-   write(unit, '(A)') '  var MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August",'
-   write(unit, '(A)') '    "September", "October", "November", "December"];'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // days from 1970-01-01 to y-m-d (H. Hinnant''s algorithm), m and d may overflow'
-   write(unit, '(A)') '  function daysFromCivil(y, m, d) {'
-   write(unit, '(A)') '    var yy = y + Math.floor((m - 1) / 12), mm = modulo(m - 1, 12) + 1;'
-   write(unit, '(A)') '    if (mm <= 2) yy -= 1;'
-   write(unit, '(A)') '    var era = Math.floor(yy / 400), yoe = yy - era * 400;'
-   write(unit, '(A)') '    var doy = Math.trunc((153 * (mm + (mm > 2 ? -3 : 9)) + 2) / 5) + d - 1;'
-   write(unit, '(A)') '    var doe = yoe * 365 + Math.trunc(yoe / 4) - Math.trunc(yoe / 100) + doy;'
-   write(unit, '(A)') '    return era * 146097 + doe - 719468;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function civilFromDays(days) {'
-   write(unit, '(A)') '    var z = days + 719468, era = Math.floor(z / 146097), doe = z - era * 146097;'
-   write(unit, '(A)') '    var yoe = Math.trunc((doe - Math.trunc(doe / 1460) + Math.trunc(doe / 36524) -'
-   write(unit, '(A)') '      Math.trunc(doe / 146096)) / 365);'
-   write(unit, '(A)') '    var y = yoe + era * 400, doy = doe - (365 * yoe + Math.trunc(yoe / 4) - Math.trunc(yoe / 100));'
-   write(unit, '(A)') '    var mp = Math.trunc((5 * doy + 2) / 153), d = doy - Math.trunc((153 * mp + 2) / 5) + 1;'
-   write(unit, '(A)') '    var m = mp + (mp < 10 ? 3 : -9);'
-   write(unit, '(A)') '    if (m <= 2) y += 1;'
-   write(unit, '(A)') '    return {y: y, m: m, d: d};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function civilTime(y, mo, d, h, mi, s) {'
-   write(unit, '(A)') '    return daysFromCivil(y, mo, d) * DAY_SEC + (h * 3600 + mi * 60) + s;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function timeParts(t) {'
-   write(unit, '(A)') '    var whole = Math.floor(t), days = Math.floor(whole / DAY_SEC), rest = whole - days * 86400;'
-   write(unit, '(A)') '    var c = civilFromDays(days);'
-   write(unit, '(A)') '    return {year: c.y, month: c.m, day: c.d, hour: Math.trunc(rest / 3600),'
-   write(unit, '(A)') '      minute: Math.trunc((rest % 3600) / 60), second: rest % 60, fraction: t - whole,'
-   write(unit, '(A)') '      yday: days - daysFromCivil(c.y, 1, 1) + 1, wday: modulo(days + 4, 7)};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function padded(n, width, pad) {'
-   write(unit, '(A)') '    var text = String(Math.abs(n));'
-   write(unit, '(A)') '    while (text.length < width) text = pad + text;'
-   write(unit, '(A)') '    return n < 0 ? "-" + text : text;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // gnuplot''s strftime (see foresight_time)'
-   write(unit, '(A)') '  function strftime(format, t) {'
-   write(unit, '(A)') '    var text = "", i = 0, c, prec, p, h12, a, n;'
-   write(unit, '(A)') '    if (!isFinite(t)) return "";'
-   write(unit, '(A)') '    p = timeParts(t);'
-   write(unit, '(A)') '    h12 = modulo(p.hour + 11, 12) + 1;'
-   write(unit, '(A)') '    var hasTH = format.indexOf("%tH") >= 0, hasTM = format.indexOf("%tM") >= 0;'
-   write(unit, '(A)') '    while (i < format.length) {'
-   write(unit, '(A)') '      if (format[i] !== "%" || i === format.length - 1) { text += format[i]; i++; continue; }'
-   write(unit, '(A)') '      i++;'
-   write(unit, '(A)') '      prec = -1;'
-   write(unit, '(A)') '      if (format[i] === "." && i < format.length - 1 && /[0-9]/.test(format[i + 1])) {'
-   write(unit, '(A)') '        prec = Number(format[i + 1]);'
-   write(unit, '(A)') '        i += 2;'
-   write(unit, '(A)') '        if (i >= format.length) break;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      c = format[i];'
-   write(unit, '(A)') '      switch (c) {'
-   write(unit, '(A)') '        case "a": text += DAY_NAMES[p.wday].slice(0, 3); break;'
-   write(unit, '(A)') '        case "A": text += DAY_NAMES[p.wday]; break;'
-   write(unit, '(A)') '        case "b": case "h": text += MONTH_NAMES[p.month - 1].slice(0, 3); break;'
-   write(unit, '(A)') '        case "B": text += MONTH_NAMES[p.month - 1]; break;'
-   write(unit, '(A)') '        case "d": text += padded(p.day, 2, "0"); break;'
-   write(unit, '(A)') '        case "D": text += padded(p.month, 2, "0") + "/" + padded(p.day, 2, "0") + "/" +'
-   write(unit, '(A)') '          padded(modulo(p.year, 100), 2, "0"); break;'
-   write(unit, '(A)') '        case "F": text += padded(p.year, 4, "0") + "-" + padded(p.month, 2, "0") + "-" +'
-   write(unit, '(A)') '          padded(p.day, 2, "0"); break;'
-   write(unit, '(A)') '        case "H": text += padded(p.hour, 2, "0"); break;'
-   write(unit, '(A)') '        case "I": text += padded(h12, 2, "0"); break;'
-   write(unit, '(A)') '        case "k": text += padded(p.hour, 2, " "); break;'
-   write(unit, '(A)') '        case "l": text += padded(h12, 2, " "); break;'
-   write(unit, '(A)') '        case "p": text += p.hour < 12 ? "am" : "pm"; break;'
-   write(unit, '(A)') '        case "j": text += padded(p.yday, 3, "0"); break;'
-   write(unit, '(A)') '        case "m": text += padded(p.month, 2, "0"); break;'
-   write(unit, '(A)') '        case "M": text += padded(p.minute, 2, "0"); break;'
-   write(unit, '(A)') '        case "S":'
-   write(unit, '(A)') '          text += padded(p.second, 2, "0");'
-   write(unit, '(A)') '          if (prec > 0) {'
-   write(unit, '(A)') '            text += "." + padded(Math.trunc(p.fraction * Math.pow(10, prec)), prec, "0");'
-   write(unit, '(A)') '          }'
-   write(unit, '(A)') '          break;'
-   write(unit, '(A)') '        case "s": text += padded(Math.floor(t), 1, "0"); break;'
-   write(unit, '(A)') '        case "T": text += padded(p.hour, 2, "0") + ":" + padded(p.minute, 2, "0") + ":" +'
-   write(unit, '(A)') '          padded(p.second, 2, "0"); break;'
-   write(unit, '(A)') '        case "R": text += padded(p.hour, 2, "0") + ":" + padded(p.minute, 2, "0"); break;'
-   write(unit, '(A)') '        case "r": text += padded(h12, 2, "0") + ":" + padded(p.minute, 2, "0") + ":" +'
-   write(unit, '(A)') '          padded(p.second, 2, "0") + " " + (p.hour < 12 ? "am" : "pm"); break;'
-   write(unit, '(A)') '        case "w": text += padded(p.wday, 2, "0"); break;'
-   write(unit, '(A)') '        case "U": text += padded(Math.trunc((p.yday + 7 - p.wday) / 7), 2, "0"); break;'
-   write(unit, '(A)') '        case "W":'
-   write(unit, '(A)') '          text += padded(Math.trunc((p.yday + 7 - modulo(p.wday + 6, 7)) / 7), 2, "0");'
-   write(unit, '(A)') '          break;'
-   write(unit, '(A)') '        case "y": text += padded(modulo(p.year, 100), 2, "0"); break;'
-   write(unit, '(A)') '        case "Y": text += padded(p.year, 4, "0"); break;'
-   write(unit, '(A)') '        case "%": text += "%"; break;'
-   write(unit, '(A)') '        case "t":'
-   write(unit, '(A)') '          if (i < format.length - 1) {'
-   write(unit, '(A)') '            i++;'
-   write(unit, '(A)') '            a = Math.abs(t);'
-   write(unit, '(A)') '            if (format[i] === "H") {'
-   write(unit, '(A)') '              text += (t < 0 ? "-" : "") + padded(Math.trunc(a / 3600), 1, "0");'
-   write(unit, '(A)') '            } else if (format[i] === "M") {'
-   write(unit, '(A)') '              n = hasTH ? Math.trunc((a - 3600 * Math.trunc(a / 3600)) / 60) : Math.trunc(a / 60);'
-   write(unit, '(A)') '              text += (!hasTH && t < 0 ? "-" : "") + padded(n, 2, "0");'
-   write(unit, '(A)') '            } else if (format[i] === "S") {'
-   write(unit, '(A)') '              n = hasTH || hasTM ? Math.trunc(a - 60 * Math.trunc(a / 60)) : Math.trunc(a);'
-   write(unit, '(A)') '              text += (!(hasTH || hasTM) && t < 0 ? "-" : "") + padded(n, 2, "0");'
-   write(unit, '(A)') '            }'
-   write(unit, '(A)') '          }'
-   write(unit, '(A)') '          break;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      i++;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return text;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // t moved to a whole time unit of the level (gnuplot''s time_tic_just)'
-   write(unit, '(A)') '  function timeJustify(level, t) {'
-   write(unit, '(A)') '    if (level <= 0 || !isFinite(t)) return t;'
-   write(unit, '(A)') '    var p = timeParts(t), frac = p.fraction;'
-   write(unit, '(A)') '    if (level >= 3) { p.hour = 0; p.minute = 0; p.second = 0; frac = 0; }'
-   write(unit, '(A)') '    if (level >= 1) { if (p.second > 55) p.minute++; p.second = 0; frac = 0; }'
-   write(unit, '(A)') '    if (level >= 2) { if (p.minute > 55) p.hour++; p.minute = 0; }'
-   write(unit, '(A)') '    if (level >= 5) { if (p.day > 25) p.month++; p.day = 1; }'
-   write(unit, '(A)') '    return civilTime(p.year, p.month, p.day, p.hour, p.minute, p.second + frac);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function duodecimal(arg, guide) {'
-   write(unit, '(A)') '    var power = Math.pow(12, Math.floor(Math.log(arg) / Math.log(12)));'
-   write(unit, '(A)') '    var xnorm = arg / power, posns = guide / xnorm;'
-   write(unit, '(A)') '    if (posns > 24) return power / 24;'
-   write(unit, '(A)') '    if (posns > 12) return power / 12;'
-   write(unit, '(A)') '    if (posns > 6) return power / 6;'
-   write(unit, '(A)') '    if (posns > 4) return power / 4;'
-   write(unit, '(A)') '    if (posns > 2) return power / 2;'
-   write(unit, '(A)') '    if (posns > 1) return power;'
-   write(unit, '(A)') '    if (posns > 0.5) return power * 2;'
-   write(unit, '(A)') '    if (posns > 1 / 3) return power * 3;'
-   write(unit, '(A)') '    return power * Math.ceil(xnorm);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // gnuplot''s quantize_time_tics: the step in whole time units and its level'
-   write(unit, '(A)') '  function quantizeTimeTics(tic, xr) {'
-   write(unit, '(A)') '    var level = 0, ns;'
-   write(unit, '(A)') '    if (tic > 5) { tic = duodecimal(xr / 60, 12) * 60; if (tic >= 60) level = 1; }'
-   write(unit, '(A)') '    if (tic > 300) { tic = duodecimal(xr / 3600, 12) * 3600; if (tic >= 3600) level = 2; }'
-   write(unit, '(A)') '    if (tic > 3600) { tic = duodecimal(xr / DAY_SEC, 12) * DAY_SEC; if (tic >= DAY_SEC) level = 3; }'
-   write(unit, '(A)') '    if (tic > 2 * DAY_SEC) {'
-   write(unit, '(A)') '      ns = gnuplotStep(xr / WEEK_SEC);'
-   write(unit, '(A)') '      tic = Math.max(scale10(ns.m, ns.e) * WEEK_SEC, WEEK_SEC);'
-   write(unit, '(A)') '      level = 4;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (tic > 3 * WEEK_SEC) {'
-   write(unit, '(A)') '      ns = gnuplotStep(xr / MON_SEC);'
-   write(unit, '(A)') '      tic = Math.max(scale10(ns.m, ns.e) * MON_SEC, MON_SEC);'
-   write(unit, '(A)') '      level = 5;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (tic > MON_SEC) {'
-   write(unit, '(A)') '      tic = duodecimal(xr / YEAR_SEC, 12) * YEAR_SEC;'
-   write(unit, '(A)') '      if (tic >= YEAR_SEC) level = 6;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return {tic: tic, level: level};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function timeLevel(step) {'
-   write(unit, '(A)') '    if (step >= 365 * DAY_SEC) return 6;'
-   write(unit, '(A)') '    if (step >= 28 * DAY_SEC) return 5;'
-   write(unit, '(A)') '    if (step >= WEEK_SEC) return 4;'
-   write(unit, '(A)') '    if (step >= DAY_SEC) return 3;'
-   write(unit, '(A)') '    if (step >= 3600) return 2;'
-   write(unit, '(A)') '    if (step >= 60) return 1;'
-   write(unit, '(A)') '    return 0;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function autoTimeMinitics(level, incr) {'
-   write(unit, '(A)') '    var t = 0, rules;'
-   write(unit, '(A)') '    if (level <= 1) rules = [[5, 1], [10, 5], [20, 10], [60, 20], [120, 60], [360, 120], [720, 180],'
-   write(unit, '(A)') '      [1440, 360]];'
-   write(unit, '(A)') '    else if (level === 2) rules = [[1200, 600], [3600, 1800], [7200, 3600], [21600, 7200],'
-   write(unit, '(A)') '      [43200, 10800], [86400, 21600]];'
-   write(unit, '(A)') '    if (rules) {'
-   write(unit, '(A)') '      rules.forEach(function (r) { if (incr >= r[0]) t = r[1]; });'
-   write(unit, '(A)') '      return t;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (level === 3) rules = [[7200, 3600], [14400, 7200], [25200, 10800], [46800, 21600],'
-   write(unit, '(A)') '      [DAY_SEC, 43200], [2 * DAY_SEC, DAY_SEC]];'
-   write(unit, '(A)') '    else if (level === 4) rules = [[2 * DAY_SEC, DAY_SEC], [7 * DAY_SEC, 7 * DAY_SEC]];'
-   write(unit, '(A)') '    else if (level === 5) rules = [[2 * DAY_SEC, DAY_SEC], [15 * DAY_SEC, 10 * DAY_SEC],'
-   write(unit, '(A)') '      [2 * MON_SEC, MON_SEC], [6 * MON_SEC, 3 * MON_SEC], [2 * YEAR_SEC, YEAR_SEC]];'
-   write(unit, '(A)') '    else rules = [[2 * MON_SEC, MON_SEC], [6 * MON_SEC, 3 * MON_SEC], [2 * YEAR_SEC, YEAR_SEC],'
-   write(unit, '(A)') '      [10 * YEAR_SEC, 5 * YEAR_SEC], [50 * YEAR_SEC, 10 * YEAR_SEC],'
-   write(unit, '(A)') '      [100 * YEAR_SEC, 20 * YEAR_SEC],'
-   write(unit, '(A)') '      [200 * YEAR_SEC, 50 * YEAR_SEC], [300 * YEAR_SEC, 100 * YEAR_SEC]];'
-   write(unit, '(A)') '    rules.forEach(function (r) { if (incr > r[0]) t = r[1]; });'
-   write(unit, '(A)') '    return t;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // gnuplot''s looks_like_numeric: the first conversion is a numeric printf one'
-   write(unit, '(A)') '  function looksNumeric(format) {'
-   write(unit, '(A)') '    var i = format.indexOf("%");'
-   write(unit, '(A)') '    if (i < 0) return false;'
-   write(unit, '(A)') '    i++;'
-   write(unit, '(A)') '    while (i < format.length && /[0-9.\-+ #]/.test(format[i])) i++;'
-   write(unit, '(A)') '    return i < format.length && /[efgEFG]/.test(format[i]);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  var TIME_CONVERSIONS = "aAbBhdDFHIklpjmMSsTRrwUWyY%";'
-   write(unit, '(A)') '  function isTimeFormat(format) {'
-   write(unit, '(A)') '    for (var i = 0; i < format.length; i++) {'
-   write(unit, '(A)') '      if (format[i] !== "%") continue;'
-   write(unit, '(A)') '      i++;'
-   write(unit, '(A)') '      if (i >= format.length) return false;'
-   write(unit, '(A)') '      if (format[i] === "." && /[0-9]/.test(format[i + 1] || "") && format[i + 2] === "S") {'
-   write(unit, '(A)') '        i += 2;'
-   write(unit, '(A)') '        continue;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (format[i] === "t" && /[HMS]/.test(format[i + 1] || "")) { i++; continue; }'
-   write(unit, '(A)') '      if (TIME_CONVERSIONS.indexOf(format[i]) < 0) return false;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return true;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the label format of a time axis (mirror of time_tick_format)'
-   write(unit, '(A)') '  function timeTickFormat(format, level, lo, hi, timefmt) {'
-   write(unit, '(A)') '    if (format && isTimeFormat(format) && !looksNumeric(format)) return format;'
-   write(unit, '(A)') '    var a = timeParts(timeJustify(level, lo)), b = timeParts(timeJustify(level, hi));'
-   write(unit, '(A)') '    var monthFirst = timefmt.indexOf("m") + 1 < timefmt.indexOf("d") + 1, chosen = "";'
-   write(unit, '(A)') '    if (a.year === b.year && a.yday === b.yday) {'
-   write(unit, '(A)') '      if (a.hour !== b.hour) chosen = "%H";'
-   write(unit, '(A)') '      if (level < 3) chosen += (chosen ? ":" : "") + "%M";'
-   write(unit, '(A)') '      if (level < 2) chosen += ":%S";'
-   write(unit, '(A)') '    } else {'
-   write(unit, '(A)') '      if (a.year !== b.year) {'
-   write(unit, '(A)') '        chosen = (monthFirst ? "%m/%d/%" : "%d/%m/%") +'
-   write(unit, '(A)') '          (Math.trunc(a.year / 100) !== Math.trunc(b.year / 100) ? "Y" : "y");'
-   write(unit, '(A)') '      } else {'
-   write(unit, '(A)') '        chosen = monthFirst ? "%m/%d" : "%d/%m";'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (level < 4) chosen += "\n%H:%M";'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return chosen;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ticks of a time axis over [lo, hi] (either order; mirror of time_ticks, without extension)'
-   write(unit, '(A)') '  function timeTicks(lo, hi, tics, timefmt) {'
-   write(unit, '(A)') '    var SIGNIF = 0.01, ticks = [], step, level, q, ns, start, last, tmin, tmax, k, nsteps;'
-   write(unit, '(A)') '    var tic, internal, value, ministep = 0, miniend, mplace, format;'
-   write(unit, '(A)') '    tics = tics || {mode: "auto", minor: "", format: ""};'
-   write(unit, '(A)') '    if (tics.mode === "none" || lo === hi || !isFinite(hi - lo)) return ticks;'
-   write(unit, '(A)') '    var hasStart = false, hasEnd = false;'
-   write(unit, '(A)') '    if (tics.mode === "fixed") {'
-   write(unit, '(A)') '      step = Math.abs(Number(tics.step));'
-   write(unit, '(A)') '      if (!(step > 0)) return ticks;'
-   write(unit, '(A)') '      level = timeLevel(step);'
-   write(unit, '(A)') '      hasStart = tics.start !== "";'
-   write(unit, '(A)') '      hasEnd = tics.end !== "";'
-   write(unit, '(A)') '    } else {'
-   write(unit, '(A)') '      ns = gnuplotStep(Math.abs(hi - lo));'
-   write(unit, '(A)') '      q = quantizeTimeTics(scale10(ns.m, ns.e), Math.abs(hi - lo));'
-   write(unit, '(A)') '      step = q.tic;'
-   write(unit, '(A)') '      level = q.level;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    format = timeTickFormat(tics.format || "", level, lo, hi, timefmt);'
-   write(unit, '(A)') '    var lmin = Math.min(lo, hi), lmax = Math.max(lo, hi);'
-   write(unit, '(A)') '    start = hasStart ? Number(tics.start) : step * Math.floor(lmin / step);'
-   write(unit, '(A)') '    last = (hasEnd ? Number(tics.end) : step * Math.ceil(lmax / step)) + SIGNIF * step;'
-   write(unit, '(A)') '    if (step < Math.abs(lmax) + Math.abs(lmin)) {'
-   write(unit, '(A)') '      tmin = lmin - SIGNIF * step;'
-   write(unit, '(A)') '      tmax = lmax + SIGNIF * step;'
-   write(unit, '(A)') '    } else {'
-   write(unit, '(A)') '      tmin = lmin;'
-   write(unit, '(A)') '      tmax = lmax;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if ((tmax - tmin) / step > MAX_TICKS || last < start) return ticks;'
-   write(unit, '(A)') '    nsteps = Math.trunc((last - start) / step) + 1;'
-   write(unit, '(A)') '    miniend = step;'
-   write(unit, '(A)') '    if (typeof tics.minor === "number" && tics.minor > 1) ministep = step / tics.minor;'
-   write(unit, '(A)') '    else if (tics.minor === "auto") {'
-   write(unit, '(A)') '      ministep = autoTimeMinitics(level, step);'
-   write(unit, '(A)') '      miniend = 0.9 * step;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    for (k = 0; k < nsteps; k++) {'
-   write(unit, '(A)') '      tic = start + k * step;'
-   write(unit, '(A)') '      internal = timeJustify(level, tic);'
-   write(unit, '(A)') '      if (internal > tmax) break;'
-   write(unit, '(A)') '      if (internal >= tmin) {'
-   write(unit, '(A)') '        value = Math.abs(internal) < step * SIGNIF ? 0 : internal;'
-   write(unit, '(A)') '        ticks.push({value: value, major: true, label: strftime(format, value), sup: ""});'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (ministep > 0) {'
-   write(unit, '(A)') '        for (mplace = ministep; mplace < miniend; mplace += ministep) {'
-   write(unit, '(A)') '          if (internal + mplace >= tmin && internal + mplace <= tmax &&'
-   write(unit, '(A)') '            internal + mplace >= start - step * SIGNIF && internal + mplace <= last) {'
-   write(unit, '(A)') '            ticks.push({value: internal + mplace, major: false, label: "", sup: ""});'
-   write(unit, '(A)') '          }'
-   write(unit, '(A)') '        }'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    return ticks.sort(function (x, y) { return x.value - y.value; });'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- enhanced text (mirror of foresight_enhanced): gnuplot''s markup as styled runs ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- font metrics (generated by scripts/gen_fonts.py: do not edit) ----'
-   write(unit, '(A)') '  // faces 1-8: Liberation Sans, Latin Modern Roman (regular, bold, italic, bold italic),'
-   write(unit, '(A)') '  // font units in fixed-width base 64 (A-Z a-z 0-9 + /): advances of the characters 32-126'
-   write(unit, '(A)') '  // then 160-255, 2 digits each (__: none); kerning of the ASCII pairs, 5 digits each'
-   write(unit, '(A)') '  // ((left - 32) * 95 + right - 32 in 3, the value + 2048 in 2)'
-   write(unit, '(A)') '  var FONT_UPM = [2048, 2048, 2048, 2048, 1000, 1000, 1000, 1000];'
-   write(unit, '(A)') '  var FONT_ADVANCE = ['
-   write(unit, '(A)') '    "I5I5LXRzRzcdVWGHKqKqMdSsI5KqI5I5RzRzRzRzRzRzRzRzRzRzI5I5SsSsSsRzgfVWVWXHXHVWTjY5XHI5QAVW" +'
-   write(unit, '(A)') '    "RzaqXHY5VWY5XHVWTjXHVWeNVWVWTjI5I5I5PBRzKqRzRzQARzRzI5RzRzHHHHQAHHaqRzRzRzRzKqQAI5RzQAXH" +'
-   write(unit, '(A)') '    "QAQAQAKsIUKsSsI5KqRzRzRzRzIURzKqXlL2RzSsKqXlRrMzRkKqKqKqScRMKqKqKqLsRzasasasTjVWVWVWVWVW" +'
-   write(unit, '(A)') '    "VWgAXHVWVWVWVWI5I5I5I5XHXHY5Y5Y5Y5Y5SsY5XHXHXHXHVWVWTjRzRzRzRzRzRzcdQARzRzRzRzI5I5I5I5Rz" +'
-   write(unit, '(A)') '    "RzRzRzRzRzRzRkTjRzRzRzRzQARzQA",'
-   write(unit, '(A)') '    "I5KqPLRzRzcdXHHnKqKqMdSsI5KqI5I5RzRzRzRzRzRzRzRzRzRzKqKqSsSsSsTjfNXHXHXHXHVWTjY5XHI5RzXH" +'
-   write(unit, '(A)') '    "TjaqXHY5VWY5XHVWTjXHVWeNVWVWTjKqI5KqSsRzKqRzTjRzTjRzKqTjTjI5I5RzI5cdTjTjTjTjMdRzKqTjRzY5" +'
-   write(unit, '(A)') '    "RzRzQAMdI9MdSsI5KqRzRzRzRzI9RzKqXlL2RzSsKqXlRrMzRkKqKqKqScRzKqKqKqLsRzasasasTjXHXHXHXHXH" +'
-   write(unit, '(A)') '    "XHgAXHVWVWVWVWI5I5I5I5XHXHY5Y5Y5Y5Y5SsY5XHXHXHXHVWVWTjRzRzRzRzRzRzcdRzRzRzRzRzI5I5I5I5Tj" +'
-   write(unit, '(A)') '    "TjTjTjTjTjTjRkTjTjTjTjTjRzTjRz",'
-   write(unit, '(A)') '    "I5I5LXRzRzcdVWGHKqKqMdSsI5KqI5I5RzRzRzRzRzRzRzRzRzRzI5I5SsSsSsRzgfVWVWXHXHVWTjY5XHI5QAVW" +'
-   write(unit, '(A)') '    "RzaqXHY5VWY5XHVWTjXHVWeNVWVWTjI5I5I5PBRzKqRzRzQARzRzI5RzRzHHHHQAHHaqRzRzRzRzKqQAI5RzQAXH" +'
-   write(unit, '(A)') '    "QAQAQAKsIUKsSsI5KqRzRzRzRzIURzKqXlL2RzSsKqXlRrMzRkKqKqKqScRMKqKqKqLsRzasasasTjVWVWVWVWVW" +'
-   write(unit, '(A)') '    "VWgAXHVWVWVWVWI5I5I5I5XHXHY5Y5Y5Y5Y5SsY5XHXHXHXHVWVWTjRzRzRzRzRzRzcdQARzRzRzRzI5I5I5I5Rz" +'
-   write(unit, '(A)') '    "RzRzRzRzRzRzRkTjRzRzRzRzQARzQA",'
-   write(unit, '(A)') '    "I5KqPLRzRzcdXHHnKqKqMdSsI5KqI5I5RzRzRzRzRzRzRzRzRzRzKqKqSsSsSsTjfNXHXHXHXHVWTjY5XHI5RzXH" +'
-   write(unit, '(A)') '    "TjaqXHY5VWY5XHVWTjXHVWeNVWVWTjKqI5KqSsRzKqRzTjRzTjRzKqTjTjI5I5RzI5cdTjTjTjTjMdRzKqTjRzY5" +'
-   write(unit, '(A)') '    "RzRzQAMdI9MdSsI5KqRzRzRzRzI9RzKqXlL2RzSsKqXlRrMzRkKqKqKqScRzKqKqKqLsRzasasasTjXHXHXHXHXH" +'
-   write(unit, '(A)') '    "XHgAXHVWVWVWVWI5I5I5I5XHXHY5Y5Y5Y5Y5SsY5XHXHXHXHVWVWTjRzRzRzRzRzRzcdRzRzRzRzRzI5I5I5I5Tj" +'
-   write(unit, '(A)') '    "TjTjTjTjTjTjRkTjTjTjTjTjRzTjRz",'
-   write(unit, '(A)') '    "FNEWF2NBH0NBMKEWGFGFH0MKEWFNEWH0H0H0H0H0H0H0H0H0H0H0EWEWMKMKMKHYMKLuLELSL8KpKNMRLuFpICMK" +'
-   write(unit, '(A)') '    "JxOVLuMKKpMKLgIsLSLuLuQELuLuJjEWH0EWIsLuH0H0IsG8IsG8EyH0IsEWEyIQEWNBIsH0IsIQGIGKGFIsIQLS" +'
-   write(unit, '(A)') '    "IQIQG8H0EWH0IsH0EWG8LuMKLuEWHkH0KrHBIsMKFNKrH0F3MKFnFnH0IsJjMKG8FuGjIsM5M5M5HYLuLuLuLuLu" +'
-   write(unit, '(A)') '    "LuOHLSKpKpKpKpFpFpFpFpL8LuMKMKMKMKMKMKMKLuLuLuLuLuJxH0H0H0H0H0H0H0LSG8G8G8G8G8EWEWEWEWH0" +'
-   write(unit, '(A)') '    "IsH0H0H0H0H0MKH0IsIsIsIsIQIsIQ",'
-   write(unit, '(A)') '    "F/FeHhO+I/O+N+E/G/G/I/N+E/F/E/I/I/I/I/I/I/I/I/I/I/I/E/E/N+N+N+IfN+NlMyM/NyL0LUOIOEG0JSOF" +'
-   write(unit, '(A)') '    "K0REOENgMSNgNfJ/MgN1NlSlNlNlK/E/I/E/IsNlI/IvJ/H/J/IPFfI/J/E/FfJfE/O+J/I/J/JfHaHGG/J/JfM/" +'
-   write(unit, '(A)') '    "JfJfH/I/E/I/IsI/FeH/NlN+NlE/K3I/KuHwJ/N+F/KuI/GvN+GdGdI/J/K/N+H/GhHiJ/PXPXPXIfNlNlNlNlNl" +'
-   write(unit, '(A)') '    "NlQSM/L0L0L0L0G0G0G0G0NyOENgNgNgNgNgN+N+N1N1N1N1NlLUJVIvIvIvIvIvIvM/H/IPIPIPIPE/E/E/E/I/" +'
-   write(unit, '(A)') '    "J/I/I/I/I/I/N+I/J/J/J/J/JfJ/Jf",'
-   write(unit, '(A)') '    "FmEzGRMyH0MyL/EzGZGZH/L/EzFmEzH/H/H/H/H/H/H/H/H/H/H/EzEzMKL/MKH/L/LnLALMLzKmKNMGLnGCINMB" +'
-   write(unit, '(A)') '    "JzOBLnL/KmL/LZIyLMLnLnPnLnLnJlEzH0EzIsLnH/H/HMHMH/HMEzHMH/EzEzHMEAMyIyH/H/HMGmGZFMIZHMKY" +'
-   write(unit, '(A)') '    "HQHmGZH0EWH0IsH/EzHMMBL/LnEWHqH/KrHZIyL/FmKrH/F/L/GCFnH/H/JjL/HMF3GtIyMnMnMnH/LnLnLnLnLn" +'
-   write(unit, '(A)') '    "LnNzLMKmKmKmKmGCGCGCGCLzLnL/L/L/L/L/L/L/LnLnLnLnLnJzIZH/H/H/H/H/H/LMHMHMHMHMHMEzEzEzEzH/" +'
-   write(unit, '(A)') '    "IyH/H/H/H/H/L/H/IZIZIZIZHmH/Hm",'
-   write(unit, '(A)') '    "GeGCIGOwI/OwN2FkHZHZJPN2FkGeFkJPJPJPJPJPJPJPJPJPJPJPFkFkN+N2N+JPN2NiMxM7NsL1LXN/OAHYJjN/" +'
-   write(unit, '(A)') '    "K6QxOANXMTNXNbKKMcNxNiSINiNiLFFkI/FkIsNiJPJPIUIUJPIUGQIUJPFkFkIUEpOwKKJPJPIUH2HnGBJtIUMA" +'
-   write(unit, '(A)') '    "IxIyHrI/E/I/IsJPGCIUNlN2NiE/KtJPKuIgKKN2GeKuJPG7N2G/GfJPJPK/N2IUGsHwKKPGPGPGJPNiNiNiNiNi" +'
-   write(unit, '(A)') '    "NiP/M7L1L1L1L1HYHYHYHYNsOANXNXNXNXNXN2N2NxNxNxNxNiLYKZJPJPJPJPJPJPM7IUIUIUIUIUFkFkFkFkJP" +'
-   write(unit, '(A)') '    "KKJPJPJPJPJPN2JPJtJtJtJtIyJPIy"'
-   write(unit, '(A)') '  ];'
-   write(unit, '(A)') '  var FONT_KERN = ['
-   write(unit, '(A)') '    "AAhePAA0fbAA5fbAZgdoAw/ePAxzdoAx1doAx2e0Ax4doAyVfbAyWfbAyYfbA4mcdA4ocdA47ePBBUe0BCIdo" +'
-   write(unit, '(A)') '    "BCKdoBCLdoBCNdoBCte0BHQfbBHcb4BHeb4BHxdoBLCfbBLEfbBLFfbBLHfbBNMfbBNYcdBNZePBNacdBNmcd" +'
-   write(unit, '(A)') '    "BNncdBNtdoBN7fbBONcdBOPcdBORcdBOVe0BObcdBOee0BOfcdBOhe0BOjePBOlePBQWdEBQXePBQYdEBQke0" +'
-   write(unit, '(A)') '    "BQle0BQrdoBRLdoBRPePBRTfbBRZePBRce0BRfe0BRje0BR1ePBR2fbBR3ePBSDfbBSEfbBSKe0BSqe0BSufb" +'
-   write(unit, '(A)') '    "BS4fbBS7fbBS+fbBTCfuBUnfbBUzb4BU0dEBU1b4BVBePBVCd7BVIdoBVodoBVsdEBVwe0BV2dEBV3doBV4dE" +'
-   write(unit, '(A)') '    "BV8ePBV9ePBpAfbB56ePB58ePB/2doB/4doCBVePCBXePCETdoCEVdo",'
-   write(unit, '(A)') '    "AAhe0AA5fbAZgePAw/e0AxzdoAx1doAx2ePAx4dEAyVe0AyWfbAyYe0A4mcdA4ocdA47ePBBUfbBCIdoBCKdo" +'
-   write(unit, '(A)') '    "BCLePBCNdEBCte0BHQfbBHcb4BHeb4BHxdoBLEfbBLFfbBLHe0BNYcdBNZePBNacdBNmcdBNncdBNtdoBN7fb" +'
-   write(unit, '(A)') '    "BONdoBOPdoBORdoBOVfbBObdoBOeePBOfdoBOhdoBOjdoBOldoBQWdEBQXePBQYdEBQkePBQlePBQrdoBRLeP" +'
-   write(unit, '(A)') '    "BRPePBRTfbBRZdoBRcePBRfe0BRje0BR1ePBR2fXBR3ePBSDfbBSEfbBSKePBSqe0BSufbBSyfuBS4fbBS7fb" +'
-   write(unit, '(A)') '    "BS+fbBTCfbBUnfbBUzcdBU0ePBU1cdBVBdoBVCdoBVIdEBVoePBVsePBVwe0BV2doBV3ePBV4doBV8ePBV9eP" +'
-   write(unit, '(A)') '    "B56ePB58ePB/2doB/4doCBVe0CBXe0CETdoCEVdo",'
-   write(unit, '(A)') '    "AAhe0AA5fbAZgdoAw/e0AxzdoAx1ePAx2fbAx4doAyVfbAyWfbAyYfuA4afbA4mb4A4ob4A47doBBUfbBCIdo" +'
-   write(unit, '(A)') '    "BCKePBCLe0BCNdEBCtfbBHQe0BHcb4BHeb4BHxdoBLCfbBLEfbBLFfbBLHe0BNYdEBNZdEBNadEBNmdoBNndo" +'
-   write(unit, '(A)') '    "BNtdoBN7fbBONdEBOPdEBORdEBOVfuBObdEBOedoBOfdEBOhdoBOjdoBOldoBQWdoBQXe0BQYdoBQkfbBQlfb" +'
-   write(unit, '(A)') '    "BQrePBRLe0BRPe0BRTfbBRZe0BRcfbBRffbBRjfbBR1e0BR2fbBR3e0BSKfbBSqfbBSufbBSyfuBUnfbBUzdE" +'
-   write(unit, '(A)') '    "BU0doBU1dEBVBe0BVCe0BVIePBVodoBVsePBVwfbBV2ePBV3ePBV4ePBV8e0BV9e0B56ePB57fbB58e0B/2do" +'
-   write(unit, '(A)') '    "B/4doCBVePCBXePCETdoCEVdo",'
-   write(unit, '(A)') '    "AAhe0AA5fbAZgdoAw/e0AxzdoAx1doAx2ePAx4doA4mcdA4ocdA47ePBBUfbBCIdoBCKePBCLePBCNdoBHQe0" +'
-   write(unit, '(A)') '    "BHcb4BHeb4BHxdoBLCfbBLFfbBLHfbBNYdoBNZePBNadoBNmdoBNndoBNtdoBN7fbBONe0BOPe0BORe0BOVfb" +'
-   write(unit, '(A)') '    "BObe0BOefbBOfe0BOhfbBOje0BOle0BQWdEBQXe0BQYdEBQke0BQle0BQrdoBRLe0BRPe0BRTe0BRZe0BRcfb" +'
-   write(unit, '(A)') '    "BRffbBRjfbBR1doBR2e0BR3doBSDe0BSEe0BSKePBSqfbBSufbBSyfuBS4fbBS7fbBS+fbBTCfbBUnfbBUzdE" +'
-   write(unit, '(A)') '    "BU0doBU1dEBVBePBVCePBVIdoBVoe0BVse0BVwe0BV2e0BV3e0BV4e0BV8e0BV9e0BpAfbB56ePB58ePB/2eP" +'
-   write(unit, '(A)') '    "B/4ePCBVe0CBXe0CETe0CEVe0",'
-   write(unit, '(A)') '    "AxifkAxmfkAxufkAxwfkAxzetAx0fkAx1eRAx2eRAx4etAyCfkAyDfkAyEfkAyOfkAyQfkAyTfkAyUfkAyVeR" +'
-   write(unit, '(A)') '    "AyWetAyYetA19fkA2SfkA2TfkA2UfkA2VfkA47eRA49fkA5BfkA5JfkA5LfkA5betA5detA5eetA5fetA5het" +'
-   write(unit, '(A)') '    "A5netA5oetA5petA5qetA5setA5tetA5vetA5wetA5xetA5zetA50etA9ggcBAYfkBAcfkBAmfkBBEfkBBLet" +'
-   write(unit, '(A)') '    "BBMfkBCIetBCKeRBCLeRBCNetBGSfkBGnfkBGofkBGpfkBGqfkBHcetBHeetBHxetBIRfkBIVfkBIffkBKxfk" +'
-   write(unit, '(A)') '    "BK1fkBK9fkBK/fkBLCetBLDfkBLEeRBLFeRBLHetBLifkBLjfkBLkfkBLlfkBLnfkBNtetBONetBOPetBOQet" +'
-   write(unit, '(A)') '    "BORetBOTetBOaetBObetBOcetBOeetBOfetBOhetBOietBOjetBOketBOlfkBOmetBQreRBQtfkBQxfkBQ5fk" +'
-   write(unit, '(A)') '    "BQ7fkBRLetBRNetBROetBRPetBRRetBRXetBRYetBRZetBRaetBRcetBRdetBRfetBRgetBRhetBRjetBRket" +'
-   write(unit, '(A)') '    "BSKeRBSMfkBSQfkBSYfkBSafkBSqetBSsetBStetBSuetBSwetBS2etBS3etBS4etBS5etBS7etBS8etBS+et" +'
-   write(unit, '(A)') '    "BS/etBTAetBTCetBTDetBTrfkBTvfkBT3fkBT5fkBVIetBVoetBVqetBVretBVsetBVuetBV1etBV2etBV3et" +'
-   write(unit, '(A)') '    "BV5etBV6etBV8etBV9etBV+etBV/etBWBetBhpgcBh1fkBh2fkBh4fkBjBgcBjCgcBjDgcBjIgcBjNgcBjPgc" +'
-   write(unit, '(A)') '    "BjUfkBjVfkBjWfkBjXfkBklfkBkofkBnRetBn7gcBoDgcBoZgcBo3gcBqjgcBruetBrvetBr6fkBsMfkBsNfk" +'
-   write(unit, '(A)') '    "BsOfkBsPfkBsRfkBwLetBwMetBwYfkBwafkBwkfkBzJetBzKetBzVfkBznfkBzofkBzpfkBzqfkBzsfkB0oet" +'
-   write(unit, '(A)') '    "B0petB00fkB1GfkB1HfkB1IfkB1JfkB1LfkB2UgcB2VgcB2WgcB2bgcB2ggcB2igcB2nfkB2ofkB2pfkB2qfk" +'
-   write(unit, '(A)') '    "B3zgcB30gcB31gcB36gcB3/gcB4BgcB4GfkB4HfkB4IfkB4JfkB+DfkB+FfkB/ifkCArfICAtfkCAvfkCA5fk" +'
-   write(unit, '(A)') '    "CCKfkCCMfkCCOfkCCYfkCETetCEVetCFIfkCFMfkCFWfk",'
-   write(unit, '(A)') '    "AxifgAxmfgAxufgAxwfgAxzegAx0fgAx1eAAx2eAAx4egAyCfgAyDfgAyEfgAyOfgAyQfgAyTfgAyUfgAyVeA" +'
-   write(unit, '(A)') '    "AyWegAyYegA19fgA2SfgA2TfgA2UfgA2VfgA47eAA49fgA5BfgA5JfgA5LfgA5begA5degA5eegA5fegA5heg" +'
-   write(unit, '(A)') '    "A5negA5oegA5pegA5qegA5segA5tegA5vegA5wegA5xegA5zegA50egA9gggBAYfgBAcfgBAmfgBBEfgBBLeg" +'
-   write(unit, '(A)') '    "BBMfgBCIegBCKeABCLeABCNegBGSfgBGnfgBGofgBGpfgBGqfgBHcegBHeegBHxegBIRfgBIVfgBIffgBKxfg" +'
-   write(unit, '(A)') '    "BK1fgBK9fgBK/fgBLCegBLDfgBLEeABLFeABLHegBLifgBLjfgBLkfgBLlfgBLnfgBNtegBONegBOPegBOQeg" +'
-   write(unit, '(A)') '    "BORegBOTegBOaegBObegBOcegBOeegBOfegBOhegBOiegBOjegBOkegBOlfgBOmegBQreABQtfgBQxfgBQ5fg" +'
-   write(unit, '(A)') '    "BQ7fgBRLegBRNegBROegBRPegBRRegBRXegBRYegBRZegBRaegBRcegBRdegBRfegBRgegBRhegBRjegBRkeg" +'
-   write(unit, '(A)') '    "BSKeABSMfgBSQfgBSYfgBSafgBSqegBSsegBStegBSuegBSwegBS2egBS3egBS4egBS5egBS7egBS8egBS+eg" +'
-   write(unit, '(A)') '    "BS/egBTAegBTCegBTDegBTrfgBTvfgBT3fgBT5fgBVIegBVoegBVqegBVregBVsegBVuegBV1egBV2egBV3eg" +'
-   write(unit, '(A)') '    "BV5egBV6egBV8egBV9egBV+egBV/egBWBegBhpggBh1fgBh2fgBh4fgBjBggBjCggBjDggBjIggBjNggBjPgg" +'
-   write(unit, '(A)') '    "BjUfgBjVfgBjWfgBjXfgBklfgBkofgBnRegBn7ggBoDggBoZggBo3ggBqjggBruegBrvegBr6fgBsMfgBsNfg" +'
-   write(unit, '(A)') '    "BsOfgBsPfgBsRfgBwLegBwMegBwYfgBwafgBwkfgBzJegBzKegBzVfgBznfgBzofgBzpfgBzqfgBzsfgB0oeg" +'
-   write(unit, '(A)') '    "B0pegB00fgB1GfgB1HfgB1IfgB1JfgB1LfgB2UggB2VggB2WggB2bggB2gggB2iggB2nfgB2ofgB2pfgB2qfg" +'
-   write(unit, '(A)') '    "B3zggB30ggB31ggB36ggB3/ggB4BggB4GfgB4HfgB4IfgB4JfgB+DfgB+FfgB/ifgCArfACAtfgCAvfgCA5fg" +'
-   write(unit, '(A)') '    "CCKfgCCMfgCCOfgCCYfgCETegCEVegCFIfgCFMfgCFWfg",'
-   write(unit, '(A)') '    "AxifNAxmfNAxufNAxwfNAxzezAx0fNAx1eaAx2eaAx4ezAyAfNAyBfNAyCfNAyDfNAyEfNAyGfNAyHfmAyIfa" +'
-   write(unit, '(A)') '    "AyJfaAyKfmAyLfaAyMfNAyNfNAyOfNAyPfaAyQfNAyRfNAySfNAyTfNAyUfNAyVfNAyWfNAyYfNAyZfNA19fm" +'
-   write(unit, '(A)') '    "A2SfmA2TfmA2UfmA2VfmA47eaA49fmA5BfmA5JfmA5LfmA5bezA5fezA5oezA5pezA5sezA5vezA5wezBAYfN" +'
-   write(unit, '(A)') '    "BAcfNBAkfNBAmfNBA2fNBA4fNBA5fNBA6fNBA8fNBA+fNBA/fNBBCfNBBDfNBBEfNBBFfNBBHfNBBIfNBBKfN" +'
-   write(unit, '(A)') '    "BBLfNBBMfNBBNfNBBOfNBBPfNBCIezBCKeaBCLeaBCNezBCVfNBCXfNBCYfNBCZfNBCbfNBCjfNBClfNBGSfm" +'
-   write(unit, '(A)') '    "BGnfmBGofmBGpfmBGqfmBHxezBKxfmBK1fmBK9fmBK/fmBLCezBLDfmBLEeaBLFeaBLHezBLPfNBLQfmBLRfN" +'
-   write(unit, '(A)') '    "BLSfNBLTfNBLVfNBLWfmBLXfmBLZfmBLafmBLbfmBLcfmBLdfNBLffNBLgfmBLifmBLjfmBLkfmBLlfmBNtez" +'
-   write(unit, '(A)') '    "BONezBOPezBOQezBORezBOTezBOZezBOaezBObezBOcezBOeezBOfezBOhezBOiezBOlezBOmezBPOfmBPSfm" +'
-   write(unit, '(A)') '    "BPafmBPcfmBPsfNBPufNBPvfNBPwfNBPyfNBP1fmBP6fNBP+fNBQFfNBQreaBQtfaBQxfaBQ5faBQ7faBRLez" +'
-   write(unit, '(A)') '    "BRNezBROezBRPezBRRezBRTfaBRUfaBRXezBRYezBRZezBRaezBRcezBRdezBRefaBRfezBRgezBRjezBRkez" +'
-   write(unit, '(A)') '    "BSKeaBSMfmBSQfmBSYfmBSafmBSqezBSuezBS3ezBS4ezBS7ezBS+ezBS/ezBTrfmBTvfmBT3fmBT5fmBVIez" +'
-   write(unit, '(A)') '    "BVoezBVsezBV2ezBV5ezBV8ezBi/fNBjBfNBjCfNBjDfNBjFfNBjNfNBjPfNBkefNBkgfNBkhfNBkifNBkkfN" +'
-   write(unit, '(A)') '    "BksfNBkufNBmIgzBnRezBncfNBnefNBnffNBngfNBnifNBnqfNBnsfNBn7gzBoDgzBoZgzBo3gzByAhNB2SfN" +'
-   write(unit, '(A)') '    "B2UfNB2VfNB2WfNB2YfNB2gfNB2ifNB3xfNB3zfNB30fNB31fNB33fNB3/fNB4BfNB6vfNB6xfNB6yfNB6zfN" +'
-   write(unit, '(A)') '    "B61fNB69fNB6/fNCCVgz",'
-   write(unit, '(A)') '    "AxifFAxmfFAxufFAxwfFAxzeoAx0fFAx1eKAx2eKAx4eoAyAfFAyBfFAyCfFAyDfFAyEfFAyGfFAyHfjAyIfU" +'
-   write(unit, '(A)') '    "AyJfUAyKfjAyLfUAyMfFAyNfFAyOfFAyPfUAyQfFAyRfFAySfFAyTfFAyUfFAyVfFAyWfFAyYfFAyZfFA19fj" +'
-   write(unit, '(A)') '    "A2SfjA2TfjA2UfjA2VfjA47eKA49fjA5BfjA5JfjA5LfjA5beoA5feoA5oeoA5peoA5seoA5veoA5weoBAYfF" +'
-   write(unit, '(A)') '    "BAcfFBAkfFBAmfFBA2fFBA4fFBA5fFBA6fFBA8fFBA+fFBA/fFBBCfFBBDfFBBEfFBBFfFBBHfFBBIfFBBKfF" +'
-   write(unit, '(A)') '    "BBLfFBBMfFBBNfFBBOfFBBPfFBCIeoBCKeKBCLeKBCNeoBCVfFBCXfFBCYfFBCZfFBCbfFBCjfFBClfFBGSfj" +'
-   write(unit, '(A)') '    "BGnfjBGofjBGpfjBGqfjBHxeoBKxfjBK1fjBK9fjBK/fjBLCeoBLDfjBLEeKBLFeKBLHeoBLPfFBLQfjBLRfF" +'
-   write(unit, '(A)') '    "BLSfFBLTfFBLVfFBLWfjBLXfjBLZfjBLafjBLbfjBLcfjBLdfFBLffFBLgfjBLifjBLjfjBLkfjBLlfjBNteo" +'
-   write(unit, '(A)') '    "BONeoBOPeoBOQeoBOReoBOTeoBOZeoBOaeoBObeoBOceoBOeeoBOfeoBOheoBOieoBOleoBOmeoBPOfjBPSfj" +'
-   write(unit, '(A)') '    "BPafjBPcfjBPsfFBPufFBPvfFBPwfFBPyfFBP1fjBP6fFBP+fFBQFfFBQreKBQtfUBQxfUBQ5fUBQ7fUBRLeo" +'
-   write(unit, '(A)') '    "BRNeoBROeoBRPeoBRReoBRTfUBRUfUBRXeoBRYeoBRZeoBRaeoBRceoBRdeoBRefUBRfeoBRgeoBRjeoBRkeo" +'
-   write(unit, '(A)') '    "BSKeKBSMfjBSQfjBSYfjBSafjBSqeoBSueoBS3eoBS4eoBS7eoBS+eoBS/eoBTrfjBTvfjBT3fjBT5fjBVIeo" +'
-   write(unit, '(A)') '    "BVoeoBVseoBV2eoBV5eoBV8eoBi/fFBjBfFBjCfFBjDfFBjFfFBjNfFBjPfFBkefFBkgfFBkhfFBkifFBkkfF" +'
-   write(unit, '(A)') '    "BksfFBkufFBmIg7BnReoBncfFBnefFBnffFBngfFBnifFBnqfFBnsfFBn7g7BoDg7BoZg7Bo3g7ByAhYB2SfF" +'
-   write(unit, '(A)') '    "B2UfFB2VfFB2WfFB2YfFB2gfFB2ifFB3xfFB3zfFB30fFB31fFB33fFB3/fFB4BfFB6vfFB6xfFB6yfFB6zfF" +'
-   write(unit, '(A)') '    "B61fFB69fFB6/fFCCVg7"'
-   write(unit, '(A)') '  ];'
-   write(unit, '(A)') '  // ---- end of font metrics ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the faces'' tables (mirror of foresight_fontdata), read once: advances by code point and'
-   write(unit, '(A)') '  // kerning by pair (left * 65536 + right), font units'
-   write(unit, '(A)') '  var fontFaces = null;'
-   write(unit, '(A)') '  function faceTables() {'
-   write(unit, '(A)') '    var DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";'
-   write(unit, '(A)') '    function number(text, at, width) {'
-   write(unit, '(A)') '      for (var n = 0, k = 0; k < width; k++) n = 64 * n + DIGITS.indexOf(text[at + k]);'
-   write(unit, '(A)') '      return n;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (fontFaces) return fontFaces;'
-   write(unit, '(A)') '    fontFaces = FONT_UPM.map(function (upm, f) {'
-   write(unit, '(A)') '      var advance = {}, kern = {}, a = FONT_ADVANCE[f], p = FONT_KERN[f], k, key;'
-   write(unit, '(A)') '      for (k = 0; k < a.length; k += 2) {'
-   write(unit, '(A)') '        if (a[k] !== "_") advance[k < 190 ? k / 2 + 32 : k / 2 + 65] = number(a, k, 2);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      for (k = 0; k < p.length; k += 5) {'
-   write(unit, '(A)') '        key = number(p, k, 3);'
-   write(unit, '(A)') '        kern[(Math.floor(key / 95) + 32) * 65536 + key % 95 + 32] = number(p, k + 3, 2) - 2048;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      return {upm: upm, advance: advance, kern: kern};'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    return fontFaces;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the compiled-in face (1-8) of a CSS family, weight and style (mirror of family_face and'
-   write(unit, '(A)') '  // face_of): Latin Modern Roman for the serif names, Liberation Sans for every other family'
-   write(unit, '(A)') '  var SERIF_FAMILIES = ["serif", "latinmodernroman", "latinmodern", "lmroman", "lmroman10",'
-   write(unit, '(A)') '    "cmuserif", "computermodern"];'
-   write(unit, '(A)') '  function faceOf(family, bold, italic) {'
-   write(unit, '(A)') '    var key = String(family || "").toLowerCase().replace(/[ ''"]/g, "");'
-   write(unit, '(A)') '    return (SERIF_FAMILIES.indexOf(key) >= 0 ? 5 : 1) + (bold ? 1 : 0) + (italic ? 2 : 0);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the width of `text` in `face` at `size` (mirror of text_advance): advances and kerning; a'
-   write(unit, '(A)') '  // character a sans face lacks from the serif face of the same style, one no face has 0.556 em'
-   write(unit, '(A)') '  // (the viewer knows the characters 32-126 and 160-255, kerning ASCII pairs only)'
-   write(unit, '(A)') '  function textWidth(text, face, size) {'
-   write(unit, '(A)') '    var t = faceTables(), f = t[face - 1], other = face <= 4 ? t[face + 3] : null;'
-   write(unit, '(A)') '    var units = 0, em = 0, prev = 0;'
-   write(unit, '(A)') '    Array.from(text).forEach(function (ch) {'
-   write(unit, '(A)') '      var code = ch.codePointAt(0), a = f.advance[code];'
-   write(unit, '(A)') '      if (a === undefined) {'
-   write(unit, '(A)') '        prev = 0;'
-   write(unit, '(A)') '        em += other && other.advance[code] !== undefined ? other.advance[code] / other.upm : 0.556;'
-   write(unit, '(A)') '        return;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      units += a + (prev ? f.kern[prev * 65536 + code] || 0 : 0);'
-   write(unit, '(A)') '      prev = code;'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    return size * (units / f.upm + em);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the face of a run (mirror of run_face): its family if set, else the base face''s; bold or'
-   write(unit, '(A)') '  // italic if the run or the base face is'
-   write(unit, '(A)') '  function runFace(r, base) {'
-   write(unit, '(A)') '    var family = r.family ? (faceOf(r.family) > 4 ? 2 : 1) : Math.floor((base - 1) / 4) + 1;'
-   write(unit, '(A)') '    var style = ((base - 1) % 4) | (r.bold ? 1 : 0) | (r.italic ? 2 : 0);'
-   write(unit, '(A)') '    return 4 * (family - 1) + style + 1;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') '  var LATIN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";'
-   write(unit, '(A)') '  var GREEK = [945, 946, 967, 948, 949, 966, 947, 951, 953, 981, 954, 955, 956, 957, 959, 960,'
-   write(unit, '(A)') '    952, 961, 963, 964, 965, 982, 969, 958, 968, 950, 913, 914, 935, 916, 917, 934, 915, 919, 921,'
-   write(unit, '(A)') '    977, 922, 923, 924, 925, 927, 928, 920, 929, 931, 932, 933, 962, 937, 926, 936, 918];'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the characters 160-255 in the Symbol font (Adobe''s encoding): its symbols'
-   write(unit, '(A)') '  var HIGH = [8364, 978, 8242, 8804, 8260, 8734, 402, 9827, 9830, 9829, 9824, 8596, 8592, 8593,'
-   write(unit, '(A)') '    8594, 8595, 176, 177, 8243, 8805, 215, 8733, 8706, 8226, 247, 8800, 8801, 8776, 8230, 9168,'
-   write(unit, '(A)') '    9135, 8629, 8501, 8465, 8476, 8472, 8855, 8853, 8709, 8745, 8746, 8835, 8839, 8836, 8834,'
-   write(unit, '(A)') '    8838, 8712, 8713, 8736, 8711, 174, 169, 8482, 8719, 8730, 8901, 172, 8743, 8744, 8660, 8656,'
-   write(unit, '(A)') '    8657, 8658, 8659, 9674, 9001, 174, 169, 8482, 8721, 9115, 9116, 9117, 9121, 9122, 9123, 9127,'
-   write(unit, '(A)') '    9128, 9129, 9130, 0, 9002, 8747, 8992, 9134, 8993, 9118, 9119, 9120, 9124, 9125, 9126, 9131,'
-   write(unit, '(A)') '    9132, 9133, 0];'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // whether `text` holds a character of the markup'
-   write(unit, '(A)') '  function hasMarkup(text) { return /[\^_{}@&~\\]/.test(text); }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the letters of the Symbol font (Adobe''s encoding) as the Greek letters, the characters 160-255'
-   write(unit, '(A)') '  // as its symbols'
-   write(unit, '(A)') '  function greek(text) {'
-   write(unit, '(A)') '    return Array.from(text).map(function (c) {'
-   write(unit, '(A)') '      var k = LATIN.indexOf(c), code = c.codePointAt(0);'
-   write(unit, '(A)') '      if (k < 0 && code >= 160 && code <= 255 && HIGH[code - 160] > 0) {'
-   write(unit, '(A)') '        return String.fromCodePoint(HIGH[code - 160]);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      return k < 0 ? c : String.fromCodePoint(GREEK[k]);'
-   write(unit, '(A)') '    }).join("");'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the leading decimal number of `text`, 0 if none (mirror of number_of)'
-   write(unit, '(A)') '  function numberOf(text) {'
-   write(unit, '(A)') '    var m = /^[0-9.+\-eE]*/.exec(text)[0], v = Number(m);'
-   write(unit, '(A)') '    return m && isFinite(v) ? v : 0;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // width of `runs` [base size], each run in its face (base: the face of the text, 1 if none):'
-   write(unit, '(A)') '  // phantom runs take none unless `all` (mirror of runs_width)'
-   write(unit, '(A)') '  function runsWidth(runs, all, base) {'
-   write(unit, '(A)') '    var face = base || 1;'
-   write(unit, '(A)') '    return runs.reduce(function (w, r) {'
-   write(unit, '(A)') '      return w - r.back + (all || !r.phantom ?'
-   write(unit, '(A)') '        textWidth(r.symbol ? greek(r.text) : r.text, runFace(r, face), r.size) : 0);'
-   write(unit, '(A)') '    }, 0);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the width [px] of a tick label (mirror of the svg device''s text_width): in the axis'' font,'
-   write(unit, '(A)') '  // the page''s family if it names none, at its size or the page''s `fs`; enhanced text by its'
-   write(unit, '(A)') '  // runs; the superscript at 0.75 size'
-   write(unit, '(A)') '  function labelWidth(tick, tics, fs, markup, pageFamily) {'
-   write(unit, '(A)') '    var font = (tics && tics.font) || {};'
-   write(unit, '(A)') '    var face = faceOf(font.family || pageFamily, font.bold, font.italic);'
-   write(unit, '(A)') '    var size = font.size > 0 ? font.size : fs, text = String(tick.label);'
-   write(unit, '(A)') '    var w = markup && hasMarkup(text) ?'
-   write(unit, '(A)') '      Math.max(0, runsWidth(enhancedRuns(text), true, face)) * size : textWidth(text, face, size);'
-   write(unit, '(A)') '    return w + (tick.sup ? textWidth(tick.sup, face, 0.75 * size) : 0);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the runs of the enhanced `text`:'
-   write(unit, '(A)') '  // {text, size, shift, back, bold, italic, hidden, phantom, family, symbol (Latin `text`)}'
-   write(unit, '(A)') '  function enhancedRuns(text) {'
-   write(unit, '(A)') '    var c = Array.from(text), at = {pos: 0}, runs = [];'
-   write(unit, '(A)') '    var base = {size: 1, shift: 0, bold: false, italic: false, hidden: false, phantom: false,'
-   write(unit, '(A)') '      symbol: false, family: ""};'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    function copy(state) { return Object.assign({}, state); }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    function put(piece, state) {'
-   write(unit, '(A)') '      var last = runs[runs.length - 1];'
-   write(unit, '(A)') '      if (last && last.size === state.size && last.shift === state.shift &&'
-   write(unit, '(A)') '        last.bold === state.bold && last.italic === state.italic && last.hidden === state.hidden &&'
-   write(unit, '(A)') '        last.phantom === state.phantom && !state.phantom && last.family === state.family &&'
-   write(unit, '(A)') '        last.symbol === state.symbol) {'
-   write(unit, '(A)') '        last.text += piece;'
-   write(unit, '(A)') '        return;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      runs.push({text: piece, size: state.size, shift: state.shift, back: 0, bold: state.bold,'
-   write(unit, '(A)') '        italic: state.italic, hidden: state.hidden, phantom: state.phantom, family: state.family,'
-   write(unit, '(A)') '        symbol: state.symbol});'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    function sequence(state, group) {'
-   write(unit, '(A)') '      while (at.pos < c.length) {'
-   write(unit, '(A)') '        if (group && c[at.pos] === "}") { at.pos++; return; }'
-   write(unit, '(A)') '        element(state);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    // `/Font:Bold:Italic=N` or `/*F` after `{`: the style'
-   write(unit, '(A)') '    function fontSpec(state) {'
-   write(unit, '(A)') '      var j = at.pos, spec, k, v, name;'
-   write(unit, '(A)') '      while (j < c.length && c[j] !== " " && c[j] !== "}") j++;'
-   write(unit, '(A)') '      spec = c.slice(at.pos + 1, j).join("");'
-   write(unit, '(A)') '      at.pos = j;'
-   write(unit, '(A)') '      if (c[at.pos] === " ") at.pos++;'
-   write(unit, '(A)') '      k = spec.search(/[=*]/);'
-   write(unit, '(A)') '      if (k >= 0) {'
-   write(unit, '(A)') '        v = numberOf(spec.slice(k + 1));'
-   write(unit, '(A)') '        if (v > 0) state.size = spec[k] === "*" ? state.size * v : v / 12;'
-   write(unit, '(A)') '        spec = spec.slice(0, k);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (spec.indexOf(":Bold") >= 0) state.bold = true;'
-   write(unit, '(A)') '      if (spec.indexOf(":Italic") >= 0) state.italic = true;'
-   write(unit, '(A)') '      name = spec.split(":")[0];'
-   write(unit, '(A)') '      if (name === "Symbol") state.symbol = true;'
-   write(unit, '(A)') '      else if (name) state.family = name;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    function element(state) {'
-   write(unit, '(A)') '      var inner, first, w, raise, m;'
-   write(unit, '(A)') '      switch (c[at.pos]) {'
-   write(unit, '(A)') '        case "\\":'
-   write(unit, '(A)') '          // gnuplot''s \U+hhhh: the character of that code point (its hex digits read greedily)'
-   write(unit, '(A)') '          if (c[at.pos + 1] === "U" && c[at.pos + 2] === "+" &&'
-   write(unit, '(A)') '            /[0-9a-fA-F]/.test(c[at.pos + 3] || "")) {'
-   write(unit, '(A)') '            m = at.pos + 3;'
-   write(unit, '(A)') '            w = 0;'
-   write(unit, '(A)') '            while (m < c.length && /[0-9a-fA-F]/.test(c[m])) {'
-   write(unit, '(A)') '              if (w < 16777216) w = 16 * w + parseInt(c[m], 16);'
-   write(unit, '(A)') '              m++;'
-   write(unit, '(A)') '            }'
-   write(unit, '(A)') '            put(String.fromCodePoint(w <= 0x10FFFF ? w : 0xFFFD), state);'
-   write(unit, '(A)') '            at.pos = m;'
-   write(unit, '(A)') '            break;'
-   write(unit, '(A)') '          }'
-   write(unit, '(A)') '          if (at.pos < c.length - 1) at.pos++;'
-   write(unit, '(A)') '          put(c[at.pos], state);'
-   write(unit, '(A)') '          at.pos++;'
-   write(unit, '(A)') '          break;'
-   write(unit, '(A)') '        case "^":'
-   write(unit, '(A)') '        case "_":'
-   write(unit, '(A)') '          inner = copy(state);'
-   write(unit, '(A)') '          inner.size = 0.8 * state.size;'
-   write(unit, '(A)') '          inner.shift = state.shift + (c[at.pos] === "^" ? 0.5 : -0.3) * state.size;'
-   write(unit, '(A)') '          at.pos++;'
-   write(unit, '(A)') '          if (at.pos < c.length) element(inner);'
-   write(unit, '(A)') '          break;'
-   write(unit, '(A)') '        case "{":'
-   write(unit, '(A)') '          at.pos++;'
-   write(unit, '(A)') '          inner = copy(state);'
-   write(unit, '(A)') '          if (c[at.pos] === "/") fontSpec(inner);'
-   write(unit, '(A)') '          sequence(inner, true);'
-   write(unit, '(A)') '          break;'
-   write(unit, '(A)') '        case "@":'
-   write(unit, '(A)') '          // the next element takes no room: the one after it steps back over it'
-   write(unit, '(A)') '          inner = copy(state);'
-   write(unit, '(A)') '          inner.phantom = true;'
-   write(unit, '(A)') '          at.pos++;'
-   write(unit, '(A)') '          first = runs.length;'
-   write(unit, '(A)') '          if (at.pos < c.length) element(inner);'
-   write(unit, '(A)') '          w = runsWidth(runs.slice(first), true);'
-   write(unit, '(A)') '          if (at.pos < c.length) {'
-   write(unit, '(A)') '            first = runs.length;'
-   write(unit, '(A)') '            element(state);'
-   write(unit, '(A)') '            if (first < runs.length) runs[first].back += w;'
-   write(unit, '(A)') '          }'
-   write(unit, '(A)') '          break;'
-   write(unit, '(A)') '        case "&":'
-   write(unit, '(A)') '          // the next element invisible, its room kept'
-   write(unit, '(A)') '          inner = copy(state);'
-   write(unit, '(A)') '          inner.hidden = true;'
-   write(unit, '(A)') '          at.pos++;'
-   write(unit, '(A)') '          if (at.pos < c.length) element(inner);'
-   write(unit, '(A)') '          break;'
-   write(unit, '(A)') '        case "~":'
-   write(unit, '(A)') '          // ~a{.8-}: the second element over the first, raised by the fraction of the size'
-   write(unit, '(A)') '          at.pos++;'
-   write(unit, '(A)') '          first = runs.length;'
-   write(unit, '(A)') '          if (at.pos < c.length) element(state);'
-   write(unit, '(A)') '          w = runsWidth(runs.slice(first));'
-   write(unit, '(A)') '          if (at.pos < c.length) {'
-   write(unit, '(A)') '            raise = 0;'
-   write(unit, '(A)') '            inner = copy(state);'
-   write(unit, '(A)') '            if (c[at.pos] === "{") {'
-   write(unit, '(A)') '              at.pos++;'
-   write(unit, '(A)') '              m = /^[+\-]?[0-9.]*/.exec(c.slice(at.pos).join(""))[0];'
-   write(unit, '(A)') '              if (/[0-9]/.test(m)) {'
-   write(unit, '(A)') '                raise = numberOf(m);'
-   write(unit, '(A)') '                at.pos += m.length;'
-   write(unit, '(A)') '              }'
-   write(unit, '(A)') '              inner.shift = state.shift + raise * state.size;'
-   write(unit, '(A)') '              first = runs.length;'
-   write(unit, '(A)') '              sequence(inner, true);'
-   write(unit, '(A)') '            } else {'
-   write(unit, '(A)') '              first = runs.length;'
-   write(unit, '(A)') '              element(inner);'
-   write(unit, '(A)') '            }'
-   write(unit, '(A)') '            if (first < runs.length) {'
-   write(unit, '(A)') '              runs[first].back += w;'
-   write(unit, '(A)') '              runs[runs.length - 1].phantom = true;'
-   write(unit, '(A)') '            }'
-   write(unit, '(A)') '          }'
-   write(unit, '(A)') '          break;'
-   write(unit, '(A)') '        default:'
-   write(unit, '(A)') '          put(c[at.pos], state);'
-   write(unit, '(A)') '          at.pos++;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    sequence(base, false);'
-   write(unit, '(A)') '    return runs;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // `v` with two decimals, no trailing zeros (mirror of fixed)'
-   write(unit, '(A)') '  function fixed(v) { return String(Number(v.toFixed(2))); }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the <tspan> attributes and texts of the runs at `fontSize` [px] (mirror of markup_svg; one'
-   write(unit, '(A)') '  // span with no attribute is the text alone), the Symbol font as the Greek letters'
-   write(unit, '(A)') '  function runsSpans(runs, fontSize) {'
-   write(unit, '(A)') '    var shift = 0;'
-   write(unit, '(A)') '    return runs.map(function (r) {'
-   write(unit, '(A)') '      var a = {};'
-   write(unit, '(A)') '      if (r.size !== 1) a["font-size"] = fixed(r.size * fontSize);'
-   write(unit, '(A)') '      if (r.back !== 0) a.dx = fixed(-r.back * fontSize);'
-   write(unit, '(A)') '      if (r.shift !== shift) a.dy = fixed(-(r.shift - shift) * fontSize);'
-   write(unit, '(A)') '      if (r.bold) a["font-weight"] = "bold";'
-   write(unit, '(A)') '      if (r.italic) a["font-style"] = "italic";'
-   write(unit, '(A)') '      if (r.family) a["font-family"] = r.family;'
-   write(unit, '(A)') '      if (r.hidden) a.fill = "none";'
-   write(unit, '(A)') '      shift = r.shift;'
-   write(unit, '(A)') '      return {attributes: a, text: r.symbol ? greek(r.text) : r.text};'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- 3D views: a 3D panel''s scene re-projected by the mouse (mirror of foresight_view3d) ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // gnuplot''s trans_mat of a view (view3d_setup): rot_z, then rot_x, then half the scale, then'
-   write(unit, '(A)') '  // the azimuth; row vectors, 4 x 4'
-   write(unit, '(A)') '  function view3dMatrix(rotX, rotZ, scale, azimuth) {'
-   write(unit, '(A)') '    function unit() { return [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]; }'
-   write(unit, '(A)') '    function mul(a, b) {'
-   write(unit, '(A)') '      var r = unit(), i, j, k;'
-   write(unit, '(A)') '      for (i = 0; i < 4; i++) {'
-   write(unit, '(A)') '        for (j = 0; j < 4; j++) {'
-   write(unit, '(A)') '          r[i][j] = 0;'
-   write(unit, '(A)') '          for (k = 0; k < 4; k++) r[i][j] += a[i][k] * b[k][j];'
-   write(unit, '(A)') '        }'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      return r;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    function rz(a) {'
-   write(unit, '(A)') '      var c = Math.cos(a * Math.PI / 180), s = Math.sin(a * Math.PI / 180), r = unit();'
-   write(unit, '(A)') '      r[0][0] = c; r[0][1] = -s; r[1][0] = s; r[1][1] = c;'
-   write(unit, '(A)') '      return r;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    function rx(a) {'
-   write(unit, '(A)') '      var c = Math.cos(a * Math.PI / 180), s = Math.sin(a * Math.PI / 180), r = unit();'
-   write(unit, '(A)') '      r[1][1] = c; r[1][2] = -s; r[2][1] = s; r[2][2] = c;'
-   write(unit, '(A)') '      return r;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    var m = mul(rz(rotZ), rx(rotX)), half = unit();'
-   write(unit, '(A)') '    half[0][0] = half[1][1] = half[2][2] = scale / 2;'
-   write(unit, '(A)') '    m = mul(m, half);'
-   write(unit, '(A)') '    if (azimuth) m = mul(m, rz(azimuth));'
-   write(unit, '(A)') '    return m;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the view coordinates of the box point p (normalized, -1..1 over the box; view3d_xyz)'
-   write(unit, '(A)') '  function view3dPoint(m, p) {'
-   write(unit, '(A)') '    var r = [0, 0, 0, 0], i;'
-   write(unit, '(A)') '    for (i = 0; i < 4; i++) r[i] = m[3][i] + p[0] * m[0][i] + p[1] * m[1][i] + p[2] * m[2][i];'
-   write(unit, '(A)') '    if (r[3] === 0) r[3] = 1e-5;'
-   write(unit, '(A)') '    return [r[0] / r[3], r[1] / r[3], r[2] / r[3]];'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the page position [px, y down] of the view point v in the frame f = [xmiddle, ymiddle,'
-   write(unit, '(A)') '  // xscaler, yscaler, height] (terminal units, page height px; view3d_page)'
-   write(unit, '(A)') '  function view3dPage(f, v) {'
-   write(unit, '(A)') '    return [(v[0] * f[2] + f[0]) * 0.01, f[4] - (v[1] * f[3] + f[1]) * 0.01];'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the draw list of a scene at the view (rotX, rotZ): every segment, polygon, point and text'
-   write(unit, '(A)') '  // projected, farthest first (the view z, nearest largest), as a painter draws them. A scene:'
-   write(unit, '(A)') '  // {v: [rot_x, rot_z, scale, azimuth], f: frame, l: [[color, width, dash, [x, y, z, ...]]],'
-   write(unit, '(A)') '  // q: [[fill, stroke, [x, y, z, ...]]], p: [[color, size, [x, y, z, ...]]],'
-   write(unit, '(A)') '  // t: [[text, x, y, z, anchor, color]]}'
-   write(unit, '(A)') '  function sceneDrawList(scene, rotX, rotZ) {'
-   write(unit, '(A)') '    var m = view3dMatrix(rotX, rotZ, scene.v[2], scene.v[3]), ops = [];'
-   write(unit, '(A)') '    function project(xyz, k) {'
-   write(unit, '(A)') '      var v = view3dPoint(m, [xyz[k], xyz[k + 1], xyz[k + 2]]);'
-   write(unit, '(A)') '      return {page: view3dPage(scene.f, v), z: v[2]};'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    (scene.l || []).forEach(function (line) {'
-   write(unit, '(A)') '      var xyz = line[3], k, a, b;'
-   write(unit, '(A)') '      for (k = 0; k + 5 < xyz.length; k += 3) {'
-   write(unit, '(A)') '        a = project(xyz, k);'
-   write(unit, '(A)') '        b = project(xyz, k + 3);'
-   write(unit, '(A)') '        ops.push({kind: "l", depth: (a.z + b.z) / 2, color: line[0], width: line[1],'
-   write(unit, '(A)') '          dash: line[2], points: [a.page, b.page]});'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    (scene.q || []).forEach(function (poly) {'
-   write(unit, '(A)') '      var xyz = poly[2], pts = [], depth = 0, k, a;'
-   write(unit, '(A)') '      for (k = 0; k + 2 < xyz.length; k += 3) {'
-   write(unit, '(A)') '        a = project(xyz, k);'
-   write(unit, '(A)') '        pts.push(a.page);'
-   write(unit, '(A)') '        depth += a.z;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      ops.push({kind: "q", depth: depth / pts.length, fill: poly[0], stroke: poly[1],'
-   write(unit, '(A)') '        points: pts});'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    (scene.p || []).forEach(function (mark) {'
-   write(unit, '(A)') '      var xyz = mark[2], k, a;'
-   write(unit, '(A)') '      for (k = 0; k + 2 < xyz.length; k += 3) {'
-   write(unit, '(A)') '        a = project(xyz, k);'
-   write(unit, '(A)') '        ops.push({kind: "p", depth: a.z, color: mark[0], size: mark[1], points: [a.page]});'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    (scene.t || []).forEach(function (text) {'
-   write(unit, '(A)') '      var a = project(text, 1);'
-   write(unit, '(A)') '      // texts last: over the data, as the labels of the box'
-   write(unit, '(A)') '      ops.push({kind: "t", depth: Infinity, text: text[0], anchor: text[4], color: text[5],'
-   write(unit, '(A)') '        points: [a.page]});'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    ops.sort(function (a, b) { return a.depth - b.depth; });'
-   write(unit, '(A)') '    return ops;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // gnuplot''s drag rotation (mouse.c): rot_x follows the vertical motion, 360 degrees a page'
-   write(unit, '(A)') '  // height (up: larger), rot_z the horizontal one against it, both rounded and wrapped to'
-   write(unit, '(A)') '  // [0, 360)'
-   write(unit, '(A)') '  function dragView(start, dx, dy, width, height) {'
-   write(unit, '(A)') '    var rx = Math.floor(0.5 + ((start[0] - 360 * dy / height) % 360));'
-   write(unit, '(A)') '    var rz = Math.floor(0.5 + ((start[1] - 360 * dx / width) % 360));'
-   write(unit, '(A)') '    if (rx < 0) rx += 360;'
-   write(unit, '(A)') '    if (rz < 0) rz += 360;'
-   write(unit, '(A)') '    return [rx, rz];'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  var core = {niceStep: niceStep, gnuplotStep: gnuplotStep,'
-   write(unit, '(A)') '    decimalStr: decimalStr, linearTicks: linearTicks,'
-   write(unit, '(A)') '    logTicks: logTicks, formatDecimal: formatDecimal, parseDecimal: parseDecimal,'
-   write(unit, '(A)') '    decimalOf: decimalOf, readTics: readTics, strftime: strftime, timeTicks: timeTicks,'
-   write(unit, '(A)') '    hasMarkup: hasMarkup, enhancedRuns: enhancedRuns, runsSpans: runsSpans,'
-   write(unit, '(A)') '    faceOf: faceOf, textWidth: textWidth, labelWidth: labelWidth,'
-   write(unit, '(A)') '    view3dMatrix: view3dMatrix, view3dPoint: view3dPoint, view3dPage: view3dPage,'
-   write(unit, '(A)') '    sceneDrawList: sceneDrawList, dragView: dragView};'
-   write(unit, '(A)') '  if (typeof module === "object" && module.exports) {'
-   write(unit, '(A)') '    module.exports = core;'
-   write(unit, '(A)') '    return;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- axis mapping: unit coordinate [0, 1] <-> data value ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function Axis(range, log, tics, timefmt) {'
-   write(unit, '(A)') '    this.log = log;'
-   write(unit, '(A)') '    this.tics = tics;'
-   write(unit, '(A)') '    this.timefmt = timefmt || "";'
-   write(unit, '(A)') '    this.a = log ? Math.log10(range[0]) : range[0];'
-   write(unit, '(A)') '    this.b = log ? Math.log10(range[1]) : range[1];'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') '  Axis.prototype.toUnit = function (v) {'
-   write(unit, '(A)') '    return ((this.log ? Math.log10(v) : v) - this.a) / (this.b - this.a);'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') '  Axis.prototype.toData = function (u) {'
-   write(unit, '(A)') '    var t = this.a + u * (this.b - this.a);'
-   write(unit, '(A)') '    return this.log ? Math.pow(10, t) : t;'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') '  // a value as the coordinate readout shows it: a time as a date and time on a time axis'
-   write(unit, '(A)') '  Axis.prototype.show = function (v) {'
-   write(unit, '(A)') '    return this.timefmt && !this.log ? strftime("%Y-%m-%d %H:%M:%S", v) : shortNumber(v);'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') '  Axis.prototype.ticks = function (u0, u1, npx) {'
-   write(unit, '(A)') '    var lo = this.toData(u0), hi = this.toData(u1);'
-   write(unit, '(A)') '    if (this.timefmt && !this.log) return timeTicks(lo, hi, this.tics, this.timefmt);'
-   write(unit, '(A)') '    return this.log ? logTicks(lo, hi, npx, this.tics) : linearTicks(lo, hi, npx, this.tics);'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- SVG helpers ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function numbers(text) { return text.split(" ").map(Number); }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function element(parent, name, attributes) {'
-   write(unit, '(A)') '    var node = document.createElementNS(NS, name);'
-   write(unit, '(A)') '    Object.keys(attributes).forEach(function (k) { node.setAttribute(k, attributes[k]); });'
-   write(unit, '(A)') '    if (parent) parent.appendChild(node);'
-   write(unit, '(A)') '    return node;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function line(parent, x1, y1, x2, y2, color, width, dashes) {'
-   write(unit, '(A)') '    var attributes = {x1: x1, y1: y1, x2: x2, y2: y2, stroke: color, "stroke-width": width};'
-   write(unit, '(A)') '    if (dashes) attributes["stroke-dasharray"] = dashes;'
-   write(unit, '(A)') '    return element(parent, "line", attributes);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  var XML_NS = "http://www.w3.org/XML/1998/namespace";'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // `text` into `node`: as enhanced text at `markup` [px] font size (<tspan> elements), or as it'
-   write(unit, '(A)') '  // is (0)'
-   write(unit, '(A)') '  function styledText(node, text, markup) {'
-   write(unit, '(A)') '    var spans = markup && hasMarkup(text) ? runsSpans(enhancedRuns(text), markup) : null;'
-   write(unit, '(A)') '    if (!spans) {'
-   write(unit, '(A)') '      node.appendChild(document.createTextNode(text));'
-   write(unit, '(A)') '      return;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (spans.length === 1 && Object.keys(spans[0].attributes).length === 0) {'
-   write(unit, '(A)') '      node.appendChild(document.createTextNode(spans[0].text));'
-   write(unit, '(A)') '      return;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    // the blanks at the ends of the runs kept (mirror of the svg device)'
-   write(unit, '(A)') '    node.closest("text").setAttributeNS(XML_NS, "xml:space", "preserve");'
-   write(unit, '(A)') '    spans.forEach(function (span) {'
-   write(unit, '(A)') '      element(node, "tspan", span.attributes).textContent = span.text;'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // a tick label; new lines in it are further lines below with `lines` (the x axis), else blanks;'
-   write(unit, '(A)') '  // enhanced text at `markup` [px] font size, as it is with 0; moved by the offset of the axis'
-   write(unit, '(A)') '  // `tics` (characters 0.6 by 1 `fs` [px], y up) and in their color (mirror of tick_label)'
-   write(unit, '(A)') '  function label(parent, x, y, tick, anchor, rotate, lines, markup, tics, fs, step) {'
-   write(unit, '(A)') '    if (tics && tics.offset) {'
-   write(unit, '(A)') '      x += tics.offset[0] * 0.6 * fs;'
-   write(unit, '(A)') '      y -= tics.offset[1] * fs;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    var attributes = {x: x, y: y, "text-anchor": anchor};'
-   write(unit, '(A)') '    // the axis'' font (mirror of font_attributes)'
-   write(unit, '(A)') '    if (tics && tics.font) {'
-   write(unit, '(A)') '      if (tics.font.size > 0) attributes["font-size"] = shortNumber(tics.font.size);'
-   write(unit, '(A)') '      if (tics.font.family) {'
-   write(unit, '(A)') '        attributes["font-family"] = tics.font.family.indexOf(" ") >= 0 ?'
-   write(unit, '(A)') '          "''" + tics.font.family + "''" : tics.font.family;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (tics.font.bold) attributes["font-weight"] = "bold";'
-   write(unit, '(A)') '      if (tics.font.italic) attributes["font-style"] = "italic";'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (tics && tics.color) attributes.fill = tics.color;'
-   write(unit, '(A)') '    if (rotate) attributes.transform = "rotate(" + (-rotate) + " " + x + " " + y + ")";'
-   write(unit, '(A)') '    var node = element(parent, "text", attributes), parts = String(tick.label).split("\n");'
-   write(unit, '(A)') '    if (!lines || rotate) parts = [parts.join(" ")];'
-   write(unit, '(A)') '    styledText(node, parts[0], markup);'
-   write(unit, '(A)') '    parts.slice(1).forEach(function (part) {'
-   write(unit, '(A)') '      styledText(element(node, "tspan", {x: x, dy: step || "1.25em"}), part, markup);'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    if (tick.sup) {'
-   write(unit, '(A)') '      element(node, "tspan", {dy: "-0.45em", "font-size": "0.75em"}).textContent = tick.sup;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    // its width, as foresight measured the labels it wrote'
-   write(unit, '(A)') '    node.setAttribute("data-width", String(labelWidth(tick, tics, fs, markup, pageFamily())));'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the page''s font family: the first of the SVG root''s list'
-   write(unit, '(A)') '  function pageFamily() {'
-   write(unit, '(A)') '    var svg = document.querySelector("svg");'
-   write(unit, '(A)') '    return svg ? String(svg.getAttribute("font-family") || "").split(",")[0] : "";'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function shortNumber(v) { return String(Number(v.toPrecision(6))); }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- plot panel ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function Panel(svg, group, index) {'
-   write(unit, '(A)') '    var area = numbers(group.getAttribute("data-area"));'
-   write(unit, '(A)') '    var logs = numbers(group.getAttribute("data-log"));'
-   write(unit, '(A)') '    var mirror = group.getAttribute("data-mirror");'
-   write(unit, '(A)') '    this.svg = svg;'
-   write(unit, '(A)') '    this.group = group;'
-   write(unit, '(A)') '    this.suffix = index > 0 ? String(index) : "";'
-   write(unit, '(A)') '    this.left = area[0];'
-   write(unit, '(A)') '    this.right = area[1];'
-   write(unit, '(A)') '    this.top = area[2];'
-   write(unit, '(A)') '    this.bottom = area[3];'
-   write(unit, '(A)') '    this.x = new Axis(numbers(group.getAttribute("data-x")), logs[0] === 1,'
-   write(unit, '(A)') '      readTics(group.getAttribute("data-xtics"), group.getAttribute("data-xformat")),'
-   write(unit, '(A)') '      group.getAttribute("data-xtime"));'
-   write(unit, '(A)') '    this.y = new Axis(numbers(group.getAttribute("data-y")), logs[1] === 1,'
-   write(unit, '(A)') '      readTics(group.getAttribute("data-ytics"), group.getAttribute("data-yformat")),'
-   write(unit, '(A)') '      group.getAttribute("data-ytime"));'
-   write(unit, '(A)') '    // second y axis: only when drawn; its series share the unit view of the plot area'
-   write(unit, '(A)') '    this.y2 = group.hasAttribute("data-y2") ? new Axis(numbers(group.getAttribute("data-y2")),'
-   write(unit, '(A)') '      logs[2] === 1, readTics(group.getAttribute("data-y2tics"),'
-   write(unit, '(A)') '        group.getAttribute("data-y2format")), group.getAttribute("data-y2time")) : null;'
-   write(unit, '(A)') '    // second x axis: only when drawn, its series share the unit view as well'
-   write(unit, '(A)') '    this.x2 = group.hasAttribute("data-x2") ? new Axis(numbers(group.getAttribute("data-x2")),'
-   write(unit, '(A)') '      group.getAttribute("data-x2log") === "1", readTics(group.getAttribute("data-x2tics"),'
-   write(unit, '(A)') '        group.getAttribute("data-x2format")), group.getAttribute("data-x2time")) : null;'
-   write(unit, '(A)') '    this.x2mirror = group.getAttribute("data-x2mirror") === "1";'
-   write(unit, '(A)') '    // ticks mirrored on the opposite border: x, y, y2 (absent: gnuplot defaults)'
-   write(unit, '(A)') '    this.mirror = (mirror ? numbers(mirror) : [1, 1, 0]).map(function (m) { return m === 1; });'
-   write(unit, '(A)') '    this.fontSize = Number(group.getAttribute("data-font-size"));'
-   write(unit, '(A)') '    // gnuplot''s character cell (v_char, h_char, v_tic, h_tic [px]): the page places the ticks'
-   write(unit, '(A)') '    // and their labels as gnuplot does; absent, foresight''s own places (mirror of draw_frame)'
-   write(unit, '(A)') '    this.cell = group.hasAttribute("data-cell") ?'
-   write(unit, '(A)') '      numbers(group.getAttribute("data-cell")) : null;'
-   write(unit, '(A)') '    // tick labels read as enhanced text (gnuplot''s markup), unless an axis says noenhanced'
-   write(unit, '(A)') '    this.enhanced = group.getAttribute("data-enhanced") === "1";'
-   write(unit, '(A)') '    this.grid = group.getAttribute("data-grid") === "1";'
-   write(unit, '(A)') '    // grid lines (x, y, x2, y2 major, mx, my minor; x and y by default) and their style (mirror of'
-   write(unit, '(A)') '    // draw_grid): "color width dashes"'
-   write(unit, '(A)') '    var lines = (group.getAttribute("data-grid-lines") || "x y").split(" ");'
-   write(unit, '(A)') '    var drawn = this.gridLines = {};'
-   write(unit, '(A)') '    lines.forEach(function (w) { drawn[w] = true; });'
-   write(unit, '(A)') '    var gstyle = group.getAttribute("data-grid-style");'
-   write(unit, '(A)') '    this.gridStyle = gstyle ? gstyle.split(" ") : null;'
-   write(unit, '(A)') '    this.plot = group.querySelector(".fs-plot");'
-   write(unit, '(A)') '    // gnuplot''s front objects in data space: a layer of the plot area''s geometry over the markers'
-   write(unit, '(A)') '    this.front = group.querySelector(".fs-front");'
-   write(unit, '(A)') '    this.gridGroup = group.querySelector(".fs-grid");'
-   write(unit, '(A)') '    // polar panel: its grid is data geometry (zoomed with the series), its r tick labels and'
-   write(unit, '(A)') '    // theta labels page geometry, hidden while zoomed'
-   write(unit, '(A)') '    this.polarGrid = group.querySelector(".fs-pgrid");'
-   write(unit, '(A)') '    this.polarLabels = group.querySelector(".fs-polar");'
-   write(unit, '(A)') '    // titles of the histogram groups under the x axis: page geometry, hidden while zoomed; so'
-   write(unit, '(A)') '    // are the labels and arrows placed at data coordinates (set label, set arrow)'
-   write(unit, '(A)') '    this.groupTitles = group.querySelector(".fs-groups");'
-   write(unit, '(A)') '    this.anchored = Array.prototype.slice.call(group.querySelectorAll(".fs-anchored"));'
-   write(unit, '(A)') '    this.xticks = group.querySelector(".fs-xticks");'
-   write(unit, '(A)') '    this.yticks = group.querySelector(".fs-yticks");'
-   write(unit, '(A)') '    this.y2ticks = group.querySelector(".fs-y2ticks");'
-   write(unit, '(A)') '    this.x2ticks = group.querySelector(".fs-x2ticks");'
-   write(unit, '(A)') '    this.caps = group.querySelector(".fs-caps");'
-   write(unit, '(A)') '    this.bars = readBars(group);'
-   write(unit, '(A)') '    this.marks = group.querySelector(".fs-marks");'
-   write(unit, '(A)') '    this.marksOverflow = this.marks ? this.marks.getAttribute("overflow") : "hidden";'
-   write(unit, '(A)') '    this.heads = group.querySelector(".fs-heads");'
-   write(unit, '(A)') '    this.vectors = readVectors(group);'
-   write(unit, '(A)') '    this.labels = group.querySelector(".fs-labels");'
-   write(unit, '(A)') '    this.points = readPoints(group);'
-   write(unit, '(A)') '    this.original = [this.gridGroup.innerHTML, this.xticks.innerHTML, this.yticks.innerHTML,'
-   write(unit, '(A)') '      this.caps ? this.caps.innerHTML : "", this.y2ticks ? this.y2ticks.innerHTML : "",'
-   write(unit, '(A)') '      this.marks ? this.marks.innerHTML : "", this.heads ? this.heads.innerHTML : "",'
-   write(unit, '(A)') '      this.labels ? this.labels.innerHTML : "", this.x2ticks ? this.x2ticks.innerHTML : ""];'
-   write(unit, '(A)') '    this.view = {u0: 0, u1: 1, v0: 0, v1: 1};'
-   write(unit, '(A)') '    this.history = [];'
-   write(unit, '(A)') '    this.hidden = {};  // series numbers hidden by a click on their key entry'
-   write(unit, '(A)') '    this.linked = [];  // panels sharing the x axis, zoomed together (set by start)'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // number of the plotted series of an element (its data-series or an ancestor''s), 0 if none'
-   write(unit, '(A)') '  function seriesOf(node) {'
-   write(unit, '(A)') '    var owner = node.closest("[data-series]");'
-   write(unit, '(A)') '    return owner ? Number(owner.getAttribute("data-series")) : 0;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // error bars of the plot area: segments in viewBox coordinates (unit square, y downward)'
-   write(unit, '(A)') '  function readBars(group) {'
-   write(unit, '(A)') '    var bars = [], pattern = /M([^,]+),([^L]+)L([^,]+),([^M]+)/g;'
-   write(unit, '(A)') '    group.querySelectorAll(".fs-ybars, .fs-xbars").forEach(function (path) {'
-   write(unit, '(A)') '      var d = path.getAttribute("d").replace(/\s+/g, ""), m;'
-   write(unit, '(A)') '      var style = {vertical: path.getAttribute("class") === "fs-ybars", series: seriesOf(path),'
-   write(unit, '(A)') '        cap: Number(path.getAttribute("data-cap")), color: path.getAttribute("stroke"),'
-   write(unit, '(A)') '        width: path.getAttribute("stroke-width")};'
-   write(unit, '(A)') '      while ((m = pattern.exec(d)) !== null) {'
-   write(unit, '(A)') '        bars.push({style: style, ends: [[+m[1], +m[2]], [+m[3], +m[4]]]});'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    return bars;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // arrows (vectors) of the plot area: shafts in viewBox coordinates (unit square, y downward)'
-   write(unit, '(A)') '  function readVectors(group) {'
-   write(unit, '(A)') '    var vectors = [], pattern = /M([^,]+),([^L]+)L([^,]+),([^M]+)/g;'
-   write(unit, '(A)') '    group.querySelectorAll(".fs-vectors").forEach(function (path) {'
-   write(unit, '(A)') '      var d = path.getAttribute("d").replace(/\s+/g, ""), m;'
-   write(unit, '(A)') '      var style = {head: Number(path.getAttribute("data-head")), series: seriesOf(path),'
-   write(unit, '(A)') '        filled: path.getAttribute("data-filled") === "1", color: path.getAttribute("stroke"),'
-   write(unit, '(A)') '        width: path.getAttribute("stroke-width"),'
-   write(unit, '(A)') '        length: Number(path.getAttribute("data-length") || 0),'
-   write(unit, '(A)') '        fixed: path.getAttribute("data-fixed") === "1",'
-   write(unit, '(A)') '        angle: Number(path.getAttribute("data-angle") || HEAD_ANGLE)};'
-   write(unit, '(A)') '      while ((m = pattern.exec(d)) !== null) {'
-   write(unit, '(A)') '        vectors.push({style: style, ends: [[+m[1], +m[2]], [+m[3], +m[4]]]});'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    return vectors;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // barbs of an arrowhead at tip, pointing away from tail (mirror of sized_head): length [px]'
-   write(unit, '(A)') '  // and angle [deg]; without a length gnuplot''s default head (mirror of arrow_head): 0.3 of the'
-   write(unit, '(A)') '  // shaft, within 0.3 and 2 tics (HEAD_LENGTH / 2 each); none on a zero length shaft (gnuplot);'
-   write(unit, '(A)') '  // a length longer than half the shaft halved, its angle widened, unless fixed (sized_head)'
-   write(unit, '(A)') '  function arrowHead(tail, tip, length, angle, fixed) {'
-   write(unit, '(A)') '    var shaft = Math.hypot(tip[0] - tail[0], tip[1] - tail[1]), tic = HEAD_LENGTH / 2;'
-   write(unit, '(A)') '    var l = length || Math.max(0.3 * tic, Math.min(0.3 * shaft, 2 * tic));'
-   write(unit, '(A)') '    var a = Math.atan2(tail[1] - tip[1], tail[0] - tip[0]);'
-   write(unit, '(A)') '    var h = (angle || HEAD_ANGLE) * Math.PI / 180;'
-   write(unit, '(A)') '    if (length && !fixed && length > shaft / 2) {'
-   write(unit, '(A)') '      l = shaft / 2;'
-   write(unit, '(A)') '      h = Math.atan(Math.tan(h) * length / l);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (shaft === 0) return [tip, tip];'
-   write(unit, '(A)') '    return [[tip[0] + l * Math.cos(a + h), tip[1] + l * Math.sin(a + h)],'
-   write(unit, '(A)') '      [tip[0] + l * Math.cos(a - h), tip[1] + l * Math.sin(a - h)]];'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // point type markers: centres in viewBox coordinates (unit square, y downward) and the marker'
-   write(unit, '(A)') '  function readPoints(group) {'
-   write(unit, '(A)') '    var points = [];'
-   write(unit, '(A)') '    group.querySelectorAll(".fs-pts").forEach(function (path) {'
-   write(unit, '(A)') '      var centres = path.getAttribute("d").replace(/\s+/g, "").split("M").filter(Boolean)'
-   write(unit, '(A)') '        .map(function (pair) { return pair.split(",").map(Number); });'
-   write(unit, '(A)') '      points.push({pt: Number(path.getAttribute("data-pt")), series: seriesOf(path),'
-   write(unit, '(A)') '        size: Number(path.getAttribute("data-size")), lw: path.getAttribute("data-lw"),'
-   write(unit, '(A)') '        color: path.getAttribute("data-color"), centres: centres});'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    return points;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function px(v) { return v.toFixed(2); }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // path of a marker of half width r centred on (x, y), gnuplot svg shapes (mirror of marker_path)'
-   write(unit, '(A)') '  function markerPath(x, y, r, shape) {'
-   write(unit, '(A)') '    var poly = function (xs, ys) {'
-   write(unit, '(A)') '      return xs.map(function (a, k) {'
-   write(unit, '(A)') '        return (k ? "L" : "M") + px(x + r * a) + "," + px(y + r * ys[k]);'
-   write(unit, '(A)') '      }).join("") + "Z";'
-   write(unit, '(A)') '    };'
-   write(unit, '(A)') '    var circle = function (c) {'
-   write(unit, '(A)') '      var arc = "A" + px(c) + "," + px(c) + " 0 1 0 ";'
-   write(unit, '(A)') '      return "M" + px(x - c) + "," + px(y) + arc + px(x + c) + "," + px(y) + arc + px(x - c) + "," +'
-   write(unit, '(A)') '        px(y) + "Z";'
-   write(unit, '(A)') '    };'
-   write(unit, '(A)') '    var plus = "M" + px(x - r) + "," + px(y) + "H" + px(x + r) + "M" + px(x) + "," + px(y - r) +'
-   write(unit, '(A)') '      "V" + px(y + r);'
-   write(unit, '(A)') '    var cross = "M" + px(x - r) + "," + px(y - r) + "L" + px(x + r) + "," + px(y + r) + "M" +'
-   write(unit, '(A)') '      px(x + r) + "," + px(y - r) + "L" + px(x - r) + "," + px(y + r);'
-   write(unit, '(A)') '    if (shape === 0) return circle(0.5);'
-   write(unit, '(A)') '    if (shape === 1) return plus;'
-   write(unit, '(A)') '    if (shape === 2) return cross;'
-   write(unit, '(A)') '    if (shape === 3) return plus + cross;'
-   write(unit, '(A)') '    if (shape <= 5) return poly([-1, 1, 1, -1], [-1, -1, 1, 1]);'
-   write(unit, '(A)') '    if (shape <= 7) return circle(r);'
-   write(unit, '(A)') '    if (shape <= 9) return poly([0, -1.33, 1.33], [-1.33, 0.67, 0.67]);'
-   write(unit, '(A)') '    if (shape <= 11) return poly([0, -1.33, 1.33], [1.33, -0.67, -0.67]);'
-   write(unit, '(A)') '    if (shape <= 13) return poly([0, 1.414, 0, -1.414], [-1.414, 0, 1.414, 0]);'
-   write(unit, '(A)') '    return poly([0, 1.265, 0.782, -0.782, -1.265], [1.33, 0.411, -1.067, -1.067, 0.411]);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the font size of the enhanced tick labels of an axis with `tics` settings, 0 for them as'
-   write(unit, '(A)') '  // they are'
-   write(unit, '(A)') '  Panel.prototype.markup = function (tics) {'
-   write(unit, '(A)') '    return this.enhanced && !(tics && tics.plain) ? this.fontSize : 0;'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  Panel.prototype.isHome = function () {'
-   write(unit, '(A)') '    var v = this.view;'
-   write(unit, '(A)') '    return v.u0 === 0 && v.u1 === 1 && v.v0 === 0 && v.v1 === 1;'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  Panel.prototype.contains = function (p) {'
-   write(unit, '(A)') '    return p.x >= this.left && p.x <= this.right && p.y >= this.top && p.y <= this.bottom;'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // page pixel -> current view unit coordinates'
-   write(unit, '(A)') '  Panel.prototype.unitAt = function (p) {'
-   write(unit, '(A)') '    var v = this.view;'
-   write(unit, '(A)') '    return {u: v.u0 + (p.x - this.left) / (this.right - this.left) * (v.u1 - v.u0),'
-   write(unit, '(A)') '      v: v.v0 + (this.bottom - p.y) / (this.bottom - this.top) * (v.v1 - v.v0)};'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // a view change spreads its x window to the linked panels, unless it comes from one (alone)'
-   write(unit, '(A)') '  Panel.prototype.setView = function (view, record, alone) {'
-   write(unit, '(A)') '    if (!(view.u1 - view.u0 > 1e-12 && view.v1 - view.v0 > 1e-12)) return;'
-   write(unit, '(A)') '    if (record) this.history.push(this.view);'
-   write(unit, '(A)') '    this.view = view;'
-   write(unit, '(A)') '    this.redraw();'
-   write(unit, '(A)') '    this.saveState();'
-   write(unit, '(A)') '    if (alone || !linkX) return;'
-   write(unit, '(A)') '    this.linked.forEach(function (q) {'
-   write(unit, '(A)') '      q.setView({u0: view.u0, u1: view.u1, v0: q.view.v0, v1: q.view.v1}, record, true);'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  Panel.prototype.redraw = function () {'
-   write(unit, '(A)') '    var v = this.view;'
-   write(unit, '(A)') '    this.plot.setAttribute("viewBox", [v.u0, 1 - v.v1, v.u1 - v.u0, v.v1 - v.v0].join(" "));'
-   write(unit, '(A)') '    if (this.front) this.front.setAttribute("viewBox", this.plot.getAttribute("viewBox"));'
-   write(unit, '(A)') '    this.gridGroup.setAttribute("display", this.grid ? "inline" : "none");'
-   write(unit, '(A)') '    if (this.polarGrid) this.polarGrid.setAttribute("display", this.grid ? "inline" : "none");'
-   write(unit, '(A)') '    if (this.groupTitles) {'
-   write(unit, '(A)') '      this.groupTitles.setAttribute("display", this.isHome() ? "inline" : "none");'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    var home = this.isHome();'
-   write(unit, '(A)') '    this.anchored.forEach(function (g) { g.setAttribute("display", home ? "inline" : "none"); });'
-   write(unit, '(A)') '    if (this.polarLabels) {'
-   write(unit, '(A)') '      this.polarLabels.setAttribute("display", this.isHome() ? "inline" : "none");'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (this.isHome()) {'
-   write(unit, '(A)') '      this.gridGroup.innerHTML = this.original[0];'
-   write(unit, '(A)') '      this.xticks.innerHTML = this.original[1];'
-   write(unit, '(A)') '      this.yticks.innerHTML = this.original[2];'
-   write(unit, '(A)') '      if (this.caps) this.caps.innerHTML = this.original[3];'
-   write(unit, '(A)') '      if (this.y2ticks) this.y2ticks.innerHTML = this.original[4];'
-   write(unit, '(A)') '      if (this.marks) {'
-   write(unit, '(A)') '        this.marks.innerHTML = this.original[5];'
-   write(unit, '(A)') '        this.marks.setAttribute("overflow", this.marksOverflow);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (this.heads) this.heads.innerHTML = this.original[6];'
-   write(unit, '(A)') '      if (this.labels) this.labels.innerHTML = this.original[7];'
-   write(unit, '(A)') '      if (this.x2ticks) this.x2ticks.innerHTML = this.original[8];'
-   write(unit, '(A)') '    } else {'
-   write(unit, '(A)') '      this.drawTicks();'
-   write(unit, '(A)') '      this.drawCaps();'
-   write(unit, '(A)') '      this.drawMarks();'
-   write(unit, '(A)') '      this.drawHeads();'
-   write(unit, '(A)') '      this.drawLabels();'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    this.showSeries();'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // hidden series: their plot elements and overlays not displayed, their key entries dimmed'
-   write(unit, '(A)') '  Panel.prototype.showSeries = function () {'
-   write(unit, '(A)') '    var self = this;'
-   write(unit, '(A)') '    this.group.querySelectorAll(".fs-series, .fs-marks [data-series], .fs-caps [data-series], " +'
-   write(unit, '(A)') '      ".fs-heads [data-series], .fs-labels [data-series]")'
-   write(unit, '(A)') '      .forEach(function (node) {'
-   write(unit, '(A)') '        node.setAttribute("display", self.hidden[seriesOf(node)] ? "none" : "inline");'
-   write(unit, '(A)') '      });'
-   write(unit, '(A)') '    this.group.querySelectorAll(".fs-key-entry").forEach(function (node) {'
-   write(unit, '(A)') '      node.setAttribute("opacity", self.hidden[seriesOf(node)] ? 0.3 : 1);'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  Panel.prototype.toggleSeries = function (series) {'
-   write(unit, '(A)') '    this.hidden[series] = !this.hidden[series];'
-   write(unit, '(A)') '    this.redraw();'
-   write(unit, '(A)') '    this.saveState();'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // point type markers keep their pixel shape: recomputed in the pixel overlay for the current view'
-   write(unit, '(A)') '  Panel.prototype.drawMarks = function () {'
-   write(unit, '(A)') '    var self = this, v = this.view;'
-   write(unit, '(A)') '    var w = this.right - this.left, h = this.bottom - this.top;'
-   write(unit, '(A)') '    if (!this.marks) return;'
-   write(unit, '(A)') '    clear(this.marks);'
-   write(unit, '(A)') '    this.marks.setAttribute("overflow", "visible");'
-   write(unit, '(A)') '    this.points.forEach(function (p) {'
-   write(unit, '(A)') '      var r = p.size / 2, shape = p.pt > 0 ? modulo(p.pt - 1, 15) + 1 : 0, d = [];'
-   write(unit, '(A)') '      if (self.hidden[p.series]) return;'
-   write(unit, '(A)') '      var filled = shape === 0 || (shape >= 5 && shape % 2 === 1);'
-   write(unit, '(A)') '      p.centres.forEach(function (c) {'
-   write(unit, '(A)') '        var x = (c[0] - v.u0) / (v.u1 - v.u0) * w, y = (c[1] - (1 - v.v1)) / (v.v1 - v.v0) * h;'
-   write(unit, '(A)') '        // drawn whole (the overlay overflows), only those centred in the plot area'
-   write(unit, '(A)') '        if (x >= 0 && x <= w && y >= 0 && y <= h) d.push(markerPath(x, y, r, shape));'
-   write(unit, '(A)') '      });'
-   write(unit, '(A)') '      element(self.marks, "path", {"data-series": p.series, fill: filled ? p.color : "none",'
-   write(unit, '(A)') '        stroke: p.color, "stroke-width": p.lw, d: d.join("")});'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // arrowheads keep their pixel size: redrawn in the pixel overlay from the shafts in the view'
-   write(unit, '(A)') '  Panel.prototype.drawHeads = function () {'
-   write(unit, '(A)') '    var self = this, v = this.view;'
-   write(unit, '(A)') '    var w = this.right - this.left, h = this.bottom - this.top;'
-   write(unit, '(A)') '    if (!this.heads) return;'
-   write(unit, '(A)') '    clear(this.heads);'
-   write(unit, '(A)') '    this.vectors.forEach(function (vec) {'
-   write(unit, '(A)') '      var s = vec.style, p = vec.ends.map(function (e) {'
-   write(unit, '(A)') '        return [(e[0] - v.u0) / (v.u1 - v.u0) * w, (e[1] - (1 - v.v1)) / (v.v1 - v.v0) * h];'
-   write(unit, '(A)') '      });'
-   write(unit, '(A)') '      var draw = function (tail, tip) {'
-   write(unit, '(A)') '        var b = arrowHead(tail, tip, s.length, s.angle, s.fixed);'
-   write(unit, '(A)') '        element(self.heads, s.filled ? "polygon" : "polyline", {"data-series": s.series,'
-   write(unit, '(A)') '          points: [b[0], tip, b[1]].map(function (q) {'
-   write(unit, '(A)') '            return px(q[0]) + "," + px(q[1]);'
-   write(unit, '(A)') '          }).join(" "),'
-   write(unit, '(A)') '          fill: s.filled ? s.color : "none", stroke: s.color, "stroke-width": s.width});'
-   write(unit, '(A)') '      };'
-   write(unit, '(A)') '      if (self.hidden[s.series]) return;'
-   write(unit, '(A)') '      if (s.head === 1 || s.head === 3) draw(p[0], p[1]);'
-   write(unit, '(A)') '      if (s.head === 2 || s.head === 3) draw(p[1], p[0]);'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // data labels keep their pixel size: their anchors move with the view'
-   write(unit, '(A)') '  Panel.prototype.drawLabels = function () {'
-   write(unit, '(A)') '    var v = this.view, w = this.right - this.left, h = this.bottom - this.top;'
-   write(unit, '(A)') '    if (!this.labels) return;'
-   write(unit, '(A)') '    this.labels.querySelectorAll(".fs-label").forEach(function (t) {'
-   write(unit, '(A)') '      var x = (Number(t.getAttribute("data-u")) - v.u0) / (v.u1 - v.u0) * w +'
-   write(unit, '(A)') '        Number(t.getAttribute("data-dx"));'
-   write(unit, '(A)') '      var y = (Number(t.getAttribute("data-v")) - (1 - v.v1)) / (v.v1 - v.v0) * h +'
-   write(unit, '(A)') '        Number(t.getAttribute("data-dy"));'
-   write(unit, '(A)') '      t.setAttribute("x", px(x));'
-   write(unit, '(A)') '      t.setAttribute("y", px(y));'
-   write(unit, '(A)') '      if (t.hasAttribute("data-rotate")) {'
-   write(unit, '(A)') '        t.setAttribute("transform", "rotate(" + t.getAttribute("data-rotate") + " " + px(x) + " " +'
-   write(unit, '(A)') '          px(y) + ")");'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // error bar caps keep their pixel length: recomputed in the pixel overlay for the current view'
-   write(unit, '(A)') '  Panel.prototype.drawCaps = function () {'
-   write(unit, '(A)') '    var self = this, v = this.view;'
-   write(unit, '(A)') '    var w = this.right - this.left, h = this.bottom - this.top;'
-   write(unit, '(A)') '    if (!this.caps) return;'
-   write(unit, '(A)') '    clear(this.caps);'
-   write(unit, '(A)') '    this.bars.forEach(function (bar) {'
-   write(unit, '(A)') '      var half = bar.style.cap / 2;'
-   write(unit, '(A)') '      if (self.hidden[bar.style.series]) return;'
-   write(unit, '(A)') '      bar.ends.forEach(function (end) {'
-   write(unit, '(A)') '        var x = (end[0] - v.u0) / (v.u1 - v.u0) * w;'
-   write(unit, '(A)') '        var y = (end[1] - (1 - v.v1)) / (v.v1 - v.v0) * h;'
-   write(unit, '(A)') '        if (bar.style.vertical) {'
-   write(unit, '(A)') '          line(self.caps, x - half, y, x + half, y, bar.style.color, bar.style.width);'
-   write(unit, '(A)') '        } else {'
-   write(unit, '(A)') '          line(self.caps, x, y - half, x, y + half, bar.style.color, bar.style.width);'
-   write(unit, '(A)') '        }'
-   write(unit, '(A)') '      });'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // regenerate ticks, tick labels and grid for the current view (mirror of draw_frame/draw_grid)'
-   write(unit, '(A)') '  Panel.prototype.drawTicks = function () {'
-   write(unit, '(A)') '    var self = this, v = this.view, fs = this.fontSize, cell = this.cell;'
-   write(unit, '(A)') '    var w = this.right - this.left, h = this.bottom - this.top;'
-   write(unit, '(A)') '    clear(this.gridGroup);'
-   write(unit, '(A)') '    clear(this.xticks);'
-   write(unit, '(A)') '    clear(this.yticks);'
-   write(unit, '(A)') '    var xt = this.x.tics || {}, yt = this.y.tics || {}, angle = xt.rotate || 0;'
-   write(unit, '(A)') '    var rad = angle * Math.PI / 180;'
-   write(unit, '(A)') '    var xs = xt.out ? -1 : 1, shift = xt.out ? tickLength(xt, true, cell, 2) : 0;'
-   write(unit, '(A)') '    // the line of the ticks: the border, or the zero axis of the other coordinate (on_zero)'
-   write(unit, '(A)') '    var xbase = zeroLine(xt, this.y, v.v0, v.v1, this.bottom, -h);'
-   write(unit, '(A)') '    var ybase = zeroLine(yt, this.x, v.u0, v.u1, this.left, w);'
-   write(unit, '(A)') '    if (xbase === null) xbase = this.bottom;'
-   write(unit, '(A)') '    if (ybase === null) ybase = this.left;'
-   write(unit, '(A)') '    this.x.ticks(v.u0, v.u1, w).forEach(function (t) {'
-   write(unit, '(A)') '      var p = self.left + (self.x.toUnit(t.value) - v.u0) / (v.u1 - v.u0) * w;'
-   write(unit, '(A)') '      var length = tickLength(xt, t.major, cell, 2);'
-   write(unit, '(A)') '      if (p < self.left - 0.5 || p > self.right + 0.5 || !inRange(xt, t.value)) return;'
-   write(unit, '(A)') '      line(self.xticks, p, xbase, p, xbase - xs * length, FRAME_COLOR, 1);'
-   write(unit, '(A)') '      if (self.mirror[0] && xbase === self.bottom) {'
-   write(unit, '(A)') '        line(self.xticks, p, self.top, p, self.top + xs * length, FRAME_COLOR, 1);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (!t.major) {'
-   write(unit, '(A)') '        if (!self.polarGrid) gridLine(self, p, self.bottom, p, self.top, "mx");'
-   write(unit, '(A)') '        return;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      // rotated: the glyph band centred on the tick (mirror of rotated_anchor)'
-   write(unit, '(A)') '      if (angle) {'
-   write(unit, '(A)') '        label(self.xticks, p + 0.35 * fs * Math.sin(rad), xbase + shift +'
-   write(unit, '(A)') '          (cell ? cell[1] : GAP + 0.35 * fs) + 0.35 * fs * Math.cos(rad), t, xt.anchor, angle,'
-   write(unit, '(A)') '          false, self.markup(xt), xt, fs);'
-   write(unit, '(A)') '      } else if (cell) {'
-   write(unit, '(A)') '        // gnuplot''s: centred a v_char below the outward ticks (on the axis, a tick length below'
-   write(unit, '(A)') '        // it), lines a v_char apart'
-   write(unit, '(A)') '        label(self.xticks, p, xbase + (xbase === self.bottom ? shift : tickLength(xt, true, cell,'
-   write(unit, '(A)') '          2)) + cell[0] + 0.35 * tickSize(xt, fs), t, "middle", 0, true, self.markup(xt), xt, fs,'
-   write(unit, '(A)') '          "1.5em");'
-   write(unit, '(A)') '      } else {'
-   write(unit, '(A)') '        label(self.xticks, p, xbase + shift + GAP + fs, t, "middle", 0, true,'
-   write(unit, '(A)') '          self.markup(xt), xt, fs);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (self.polarGrid) return;'
-   write(unit, '(A)') '      gridLine(self, p, self.bottom, p, self.top, t.major ? "x" : "mx");'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    this.y.ticks(v.v0, v.v1, h).forEach(function (t) {'
-   write(unit, '(A)') '      var p = self.bottom - (self.y.toUnit(t.value) - v.v0) / (v.v1 - v.v0) * h;'
-   write(unit, '(A)') '      var length = tickLength(yt, t.major, cell, 3);'
-   write(unit, '(A)') '      if (p < self.top - 0.5 || p > self.bottom + 0.5 || !inRange(yt, t.value)) return;'
-   write(unit, '(A)') '      var ys = yt.out ? -1 : 1;'
-   write(unit, '(A)') '      line(self.yticks, ybase, p, ybase + ys * length, p, FRAME_COLOR, 1);'
-   write(unit, '(A)') '      if (self.mirror[1] && ybase === self.left) {'
-   write(unit, '(A)') '        line(self.yticks, self.right, p, self.right - ys * length, p, FRAME_COLOR, 1);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (!t.major) {'
-   write(unit, '(A)') '        if (!self.polarGrid) gridLine(self, self.left, p, self.right, p, "my");'
-   write(unit, '(A)') '        return;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      label(self.yticks, ybase - (cell ? cell[1] : GAP) -'
-   write(unit, '(A)') '        (yt.out ? tickLength(yt, true, cell, 3) : 0), p + 0.35 * fs, t,'
-   write(unit, '(A)') '        "end", 0, false, self.markup(yt), yt, fs);'
-   write(unit, '(A)') '      if (self.polarGrid) return;'
-   write(unit, '(A)') '      gridLine(self, self.left, p, self.right, p, t.major ? "y" : "my");'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    this.drawX2Ticks();'
-   write(unit, '(A)') '    if (!this.y2ticks) return;'
-   write(unit, '(A)') '    clear(this.y2ticks);'
-   write(unit, '(A)') '    this.y2.ticks(v.v0, v.v1, h).forEach(function (t) {'
-   write(unit, '(A)') '      var p = self.bottom - (self.y2.toUnit(t.value) - v.v0) / (v.v1 - v.v0) * h;'
-   write(unit, '(A)') '      var y2t = self.y2.tics || {}, s2 = y2t.out ? -1 : 1;'
-   write(unit, '(A)') '      var length = tickLength(y2t, t.major, cell, 3);'
-   write(unit, '(A)') '      if (p < self.top - 0.5 || p > self.bottom + 0.5 || !inRange(y2t, t.value)) return;'
-   write(unit, '(A)') '      line(self.y2ticks, self.right, p, self.right - s2 * length, p, FRAME_COLOR, 1);'
-   write(unit, '(A)') '      if (self.mirror[2]) {'
-   write(unit, '(A)') '        line(self.y2ticks, self.left, p, self.left + s2 * length, p, FRAME_COLOR, 1);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (t.major) {'
-   write(unit, '(A)') '        label(self.y2ticks, self.right + (cell ? cell[1] : GAP) +'
-   write(unit, '(A)') '          (y2t.out ? tickLength(y2t, true, cell, 3) : 0), p + 0.35 * fs,'
-   write(unit, '(A)') '          t, "start", 0, false, self.markup(y2t), y2t, fs);'
-   write(unit, '(A)') '        gridLine(self, self.left, p, self.right, p, "y2");'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // a grid line of the panel if its kind (x, y, x2, y2, mx, my) is drawn, in the grid style'
-   write(unit, '(A)') '  function gridLine(panel, x1, y1, x2, y2, kind) {'
-   write(unit, '(A)') '    if (!panel.gridLines[kind]) return;'
-   write(unit, '(A)') '    var st = panel.gridStyle;'
-   write(unit, '(A)') '    line(panel.gridGroup, x1, y1, x2, y2, st ? st[0] : GRID_COLOR, st ? Number(st[1]) : 0.5,'
-   write(unit, '(A)') '      st ? (st[2] || "") : GRID_DASHES);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // tick length of an axis'' settings (mirror of tick_length): the major length times its scale'
-   write(unit, '(A)') '  // the page coordinate of the zero of `axis` in the view [lo, hi] (unit), from `start` by `span`'
-   write(unit, '(A)') '  // [px], if the ticks set `tics` lie on it (gnuplot `axis`: a linear axis with 0 in view); else'
-   write(unit, '(A)') '  // null (mirror of on_zero)'
-   write(unit, '(A)') '  function zeroLine(tics, axis, lo, hi, start, span) {'
-   write(unit, '(A)') '    var u;'
-   write(unit, '(A)') '    if (!tics.axis || axis.log) return null;'
-   write(unit, '(A)') '    u = (axis.toUnit(0) - lo) / (hi - lo);'
-   write(unit, '(A)') '    return u >= 0 && u <= 1 ? start + u * span : null;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // whether a tick at value `v` is drawn: within the data range of rangelimited ticks (mirror of'
-   write(unit, '(A)') '  // within)'
-   write(unit, '(A)') '  function inRange(tics, v) {'
-   write(unit, '(A)') '    var tol;'
-   write(unit, '(A)') '    if (!tics.range) return true;'
-   write(unit, '(A)') '    tol = 1e-9 * Math.max(Math.abs(tics.range[1] - tics.range[0]), Math.abs(tics.range[0]),'
-   write(unit, '(A)') '      Math.abs(tics.range[1]), Number.MIN_VALUE);'
-   write(unit, '(A)') '    return v >= tics.range[0] - tol && v <= tics.range[1] + tol;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // with the page''s cell, its v_tic (k = 2, the x axes) or h_tic (k = 3, the y axes)'
-   write(unit, '(A)') '  function tickLength(tics, major, cell, k) {'
-   write(unit, '(A)') '    var scale = tics.scale || [1, 0.5];'
-   write(unit, '(A)') '    return (cell ? cell[k] : TICK_MAJOR) * (major ? scale[0] : scale[1]);'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the font size of an axis'' tick labels [px], the page''s `fs` unless set'
-   write(unit, '(A)') '  function tickSize(tics, fs) {'
-   write(unit, '(A)') '    return tics && tics.font && tics.font.size > 0 ? tics.font.size : fs;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // second x axis ticks above the top border (mirror of the x2 part of draw_frame)'
-   write(unit, '(A)') '  Panel.prototype.drawX2Ticks = function () {'
-   write(unit, '(A)') '    var self = this, v = this.view, fs = this.fontSize, w = this.right - this.left;'
-   write(unit, '(A)') '    var cell = this.cell;'
-   write(unit, '(A)') '    if (!this.x2ticks) return;'
-   write(unit, '(A)') '    clear(this.x2ticks);'
-   write(unit, '(A)') '    var x2t = this.x2.tics || {}, s2 = x2t.out ? -1 : 1;'
-   write(unit, '(A)') '    this.x2.ticks(v.u0, v.u1, w).forEach(function (t) {'
-   write(unit, '(A)') '      var p = self.left + (self.x2.toUnit(t.value) - v.u0) / (v.u1 - v.u0) * w;'
-   write(unit, '(A)') '      var length = tickLength(x2t, t.major, cell, 2);'
-   write(unit, '(A)') '      if (p < self.left - 0.5 || p > self.right + 0.5 || !inRange(x2t, t.value)) return;'
-   write(unit, '(A)') '      line(self.x2ticks, p, self.top, p, self.top + s2 * length, FRAME_COLOR, 1);'
-   write(unit, '(A)') '      if (self.x2mirror) {'
-   write(unit, '(A)') '        line(self.x2ticks, p, self.bottom, p, self.bottom - s2 * length, FRAME_COLOR, 1);'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (t.major) {'
-   write(unit, '(A)') '        label(self.x2ticks, p, self.top - (x2t.out ? tickLength(x2t, true, cell, 2) : 0) -'
-   write(unit, '(A)') '          (cell ? cell[0] - 0.35 * tickSize(x2t, fs) : GAP + 0.25 * fs),'
-   write(unit, '(A)') '          t, "middle", 0, false, self.markup(x2t), x2t, fs);'
-   write(unit, '(A)') '        gridLine(self, p, self.bottom, p, self.top, "x2");'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // zoom by factors (fx, fy) about the page point p'
-   write(unit, '(A)') '  Panel.prototype.zoomAt = function (p, fx, fy) {'
-   write(unit, '(A)') '    var c = this.unitAt(p), v = this.view;'
-   write(unit, '(A)') '    this.setView({u0: c.u + (v.u0 - c.u) * fx, u1: c.u + (v.u1 - c.u) * fx,'
-   write(unit, '(A)') '      v0: c.v + (v.v0 - c.v) * fy, v1: c.v + (v.v1 - c.v) * fy}, false);'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // zoom to the page-pixel box between points p and q'
-   write(unit, '(A)') '  Panel.prototype.zoomBox = function (p, q) {'
-   write(unit, '(A)') '    var a = this.unitAt(p), b = this.unitAt(q);'
-   write(unit, '(A)') '    this.setView({u0: Math.min(a.u, b.u), u1: Math.max(a.u, b.u),'
-   write(unit, '(A)') '      v0: Math.min(a.v, b.v), v1: Math.max(a.v, b.v)}, true);'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // linked panels record the same zooms: they undo theirs together'
-   write(unit, '(A)') '  Panel.prototype.unzoom = function () {'
-   write(unit, '(A)') '    if (!this.history.length) return;'
-   write(unit, '(A)') '    this.setView(this.history.pop(), false, true);'
-   write(unit, '(A)') '    if (!linkX) return;'
-   write(unit, '(A)') '    this.linked.forEach(function (q) {'
-   write(unit, '(A)') '      if (q.history.length) q.setView(q.history.pop(), false, true);'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  Panel.prototype.autoscale = function () {'
-   write(unit, '(A)') '    if (!this.isHome()) this.setView({u0: 0, u1: 1, v0: 0, v1: 1}, true);'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // follow the end of the data: a zoomed x window slides to the end of the x axis, keeping its'
-   write(unit, '(A)') '  // width, and the y window fits the points shown (gnuplot autoscale within the window); a page'
-   write(unit, '(A)') '  // reloaded with new data (live monitoring) shows the latest part of it'
-   write(unit, '(A)') '  Panel.prototype.follow = function () {'
-   write(unit, '(A)') '    var v = this.view, w = v.u1 - v.u0, lo = Infinity, hi = -Infinity, u0, pad, self = this;'
-   write(unit, '(A)') '    if (w >= 1 - 1e-12) return;'
-   write(unit, '(A)') '    u0 = 1 - w;'
-   write(unit, '(A)') '    this.data().forEach(function (c) {'
-   write(unit, '(A)') '      if (c[0] < u0 || c[0] > 1 || self.hidden[c[2]]) return;'
-   write(unit, '(A)') '      lo = Math.min(lo, c[1]);'
-   write(unit, '(A)') '      hi = Math.max(hi, c[1]);'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    if (lo > hi) {'
-   write(unit, '(A)') '      lo = v.v0;'
-   write(unit, '(A)') '      hi = v.v1;'
-   write(unit, '(A)') '    } else {'
-   write(unit, '(A)') '      pad = hi > lo ? 0.05 * (hi - lo) : 0.05;'
-   write(unit, '(A)') '      lo -= pad;'
-   write(unit, '(A)') '      hi += pad;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    this.setView({u0: u0, u1: 1, v0: lo, v1: hi}, false, true);'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // plotted points in unit coordinates (y upward) with their series: [u, v, series], read once'
-   write(unit, '(A)') '  Panel.prototype.data = function () {'
-   write(unit, '(A)') '    var pair = /(-?[0-9.]+),(-?[0-9.]+)/g, coords = [];'
-   write(unit, '(A)') '    if (this.coords) return this.coords;'
-   write(unit, '(A)') '    this.plot.querySelectorAll("polyline, path").forEach(function (node) {'
-   write(unit, '(A)') '      var text = node.getAttribute("points") || node.getAttribute("d") || "", m;'
-   write(unit, '(A)') '      var series = seriesOf(node);'
-   write(unit, '(A)') '      while ((m = pair.exec(text)) !== null) coords.push([+m[1], 1 - m[2], series]);'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    this.coords = coords;'
-   write(unit, '(A)') '    return coords;'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  Panel.prototype.toggleGrid = function () {'
-   write(unit, '(A)') '    this.grid = !this.grid;'
-   write(unit, '(A)') '    this.redraw();'
-   write(unit, '(A)') '    this.saveState();'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // zoom and grid persist in the URL hash as data values, so a reload with new data keeps the view;'
-   write(unit, '(A)') '  // keys are g, x, y for the first panel, g1, x1, y1 for the second, and so on'
-   write(unit, '(A)') '  Panel.prototype.state = function () {'
-   write(unit, '(A)') '    var v = this.view, n = this.suffix, items = ["g" + n + "=" + (this.grid ? 1 : 0)];'
-   write(unit, '(A)') '    var hidden = Object.keys(this.hidden).filter(function (k) { return this.hidden[k]; }, this);'
-   write(unit, '(A)') '    if (!this.isHome()) {'
-   write(unit, '(A)') '      items.push("x" + n + "=" + [this.x.toData(v.u0), this.x.toData(v.u1)].join(","));'
-   write(unit, '(A)') '      items.push("y" + n + "=" + [this.y.toData(v.v0), this.y.toData(v.v1)].join(","));'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (hidden.length) items.push("s" + n + "=" + hidden.join(","));'
-   write(unit, '(A)') '    return items;'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // page settings first: l=0 x zoom not linked, f=1 following the end of the data'
-   write(unit, '(A)') '  Panel.prototype.saveState = function () {'
-   write(unit, '(A)') '    var page = (linkX ? [] : ["l=0"]).concat(following ? ["f=1"] : []);'
-   write(unit, '(A)') '    var state = page.concat.apply(page, panels.map(function (p) { return p.state(); })).join("&");'
-   write(unit, '(A)') '    try {'
-   write(unit, '(A)') '      history.replaceState(null, "", "#" + state);'
-   write(unit, '(A)') '    } catch (e) {'
-   write(unit, '(A)') '      // file:// pages may refuse history updates: a fragment-only replace is always allowed'
-   write(unit, '(A)') '      location.replace("#" + state);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  Panel.prototype.loadState = function () {'
-   write(unit, '(A)') '    var state = hashState(), x, y, view, n = this.suffix, self = this;'
-   write(unit, '(A)') '    if (state["g" + n] === "0" || state["g" + n] === "1") this.grid = state["g" + n] === "1";'
-   write(unit, '(A)') '    if (state["s" + n]) {'
-   write(unit, '(A)') '      state["s" + n].split(",").forEach(function (k) { if (Number(k) > 0) self.hidden[k] = true; });'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    if (state["x" + n] && state["y" + n]) {'
-   write(unit, '(A)') '      x = state["x" + n].split(",").map(Number);'
-   write(unit, '(A)') '      y = state["y" + n].split(",").map(Number);'
-   write(unit, '(A)') '      view = {u0: this.x.toUnit(x[0]), u1: this.x.toUnit(x[1]),'
-   write(unit, '(A)') '        v0: this.y.toUnit(y[0]), v1: this.y.toUnit(y[1])};'
-   write(unit, '(A)') '      if ([view.u0, view.u1, view.v0, view.v1].every(isFinite)) this.view = view;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    this.redraw();'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function hashState() {'
-   write(unit, '(A)') '    var state = {};'
-   write(unit, '(A)') '    location.hash.slice(1).split("&").forEach(function (item) {'
-   write(unit, '(A)') '      var pair = item.split("=");'
-   write(unit, '(A)') '      if (pair.length === 2) state[pair[0]] = pair[1];'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    return state;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- page: overlays and input handling ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  var panels = [];'
-   write(unit, '(A)') '  var linkX = true;      // panels with the same x axis zoom and pan their x together'
-   write(unit, '(A)') '  var following = false; // zoomed x windows follow the end of the data'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // panels sharing their x axis: same range and scale (a dashboard over the same iterations)'
-   write(unit, '(A)') '  function linkPanels() {'
-   write(unit, '(A)') '    panels.forEach(function (p) {'
-   write(unit, '(A)') '      p.linked = panels.filter(function (q) {'
-   write(unit, '(A)') '        return q !== p && q.group.getAttribute("data-x") === p.group.getAttribute("data-x") &&'
-   write(unit, '(A)') '          q.x.log === p.x.log;'
-   write(unit, '(A)') '      });'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // ---- 3D views turned by the mouse: the panel''s scene (its <metadata class="fs-scene">) drawn'
-   write(unit, '(A)') '  // in place of the static drawing while the view differs from the script''s ----'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function View3D(group) {'
-   write(unit, '(A)') '    var b = group.getBBox();'
-   write(unit, '(A)') '    this.group = group;'
-   write(unit, '(A)') '    this.scene = JSON.parse(group.querySelector("metadata.fs-scene").textContent);'
-   write(unit, '(A)') '    this.home = [this.scene.v[0], this.scene.v[1]];'
-   write(unit, '(A)') '    this.view = this.home.slice();'
-   write(unit, '(A)') '    this.layer = null;'
-   write(unit, '(A)') '    this.box = {left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height};'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  View3D.prototype.contains = function (p) {'
-   write(unit, '(A)') '    return p.x >= this.box.left && p.x <= this.box.right && p.y >= this.box.top &&'
-   write(unit, '(A)') '      p.y <= this.box.bottom;'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the children kept while turning: the title, the key and the color box (2D overlays)'
-   write(unit, '(A)') '  View3D.prototype.kept = function (c) {'
-   write(unit, '(A)') '    var keep = this.scene.keep || "", tag = c.tagName.toLowerCase();'
-   write(unit, '(A)') '    if (c === this.layer || tag === "metadata") return true;'
-   write(unit, '(A)') '    if (c.classList.contains("fs-key-entry") || c.classList.contains("fs-colorbox")) return true;'
-   write(unit, '(A)') '    return tag === "text" && keep !== "" && c.textContent !== "" &&'
-   write(unit, '(A)') '      keep.split("\n").indexOf(c.textContent) >= 0;'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // the static drawing at the script''s view, the scene''s at any other'
-   write(unit, '(A)') '  View3D.prototype.setView = function (view) {'
-   write(unit, '(A)') '    var self = this, home = view[0] === this.home[0] && view[1] === this.home[1], layer;'
-   write(unit, '(A)') '    this.view = view;'
-   write(unit, '(A)') '    Array.prototype.forEach.call(this.group.children, function (c) {'
-   write(unit, '(A)') '      if (self.kept(c)) return;'
-   write(unit, '(A)') '      if (home) {'
-   write(unit, '(A)') '        if (c.hasAttribute("data-scene-hidden")) {'
-   write(unit, '(A)') '          c.removeAttribute("data-scene-hidden");'
-   write(unit, '(A)') '          c.removeAttribute("display");'
-   write(unit, '(A)') '        }'
-   write(unit, '(A)') '      } else if (!c.hasAttribute("data-scene-hidden") && c.getAttribute("display") !== "none") {'
-   write(unit, '(A)') '        c.setAttribute("data-scene-hidden", "1");'
-   write(unit, '(A)') '        c.setAttribute("display", "none");'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    if (this.layer) this.layer.parentNode.removeChild(this.layer);'
-   write(unit, '(A)') '    this.layer = null;'
-   write(unit, '(A)') '    if (home) return;'
-   write(unit, '(A)') '    layer = element(this.group, "g", {"class": "fs-scene-view"});'
-   write(unit, '(A)') '    this.layer = layer;'
-   write(unit, '(A)') '    sceneDrawList(this.scene, view[0], view[1]).forEach(function (op) {'
-   write(unit, '(A)') '      var pts = op.points.map(function (q) { return fixed(q[0]) + "," + fixed(q[1]); }), a;'
-   write(unit, '(A)') '      if (op.kind === "l") {'
-   write(unit, '(A)') '        a = {points: pts.join(" "), fill: "none", stroke: op.color, "stroke-width": op.width,'
-   write(unit, '(A)') '          "stroke-linecap": "round"};'
-   write(unit, '(A)') '        if (op.dash) a["stroke-dasharray"] = op.dash;'
-   write(unit, '(A)') '        element(layer, "polyline", a);'
-   write(unit, '(A)') '      } else if (op.kind === "q") {'
-   write(unit, '(A)') '        a = {points: pts.join(" "), fill: op.fill, stroke: op.stroke || op.fill,'
-   write(unit, '(A)') '          "stroke-width": 0.5};'
-   write(unit, '(A)') '        element(layer, "polygon", a);'
-   write(unit, '(A)') '      } else if (op.kind === "p") {'
-   write(unit, '(A)') '        element(layer, "circle", {cx: fixed(op.points[0][0]), cy: fixed(op.points[0][1]),'
-   write(unit, '(A)') '          r: op.size, fill: op.color});'
-   write(unit, '(A)') '      } else {'
-   write(unit, '(A)') '        a = {x: fixed(op.points[0][0]), y: fixed(op.points[0][1]), "text-anchor": op.anchor};'
-   write(unit, '(A)') '        if (op.color) a.fill = op.color;'
-   write(unit, '(A)') '        element(layer, "text", a).textContent = op.text;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  };'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  // a key entry toggles its series: a transparent box over the entry takes the clicks'
-   write(unit, '(A)') '  function keyTargets(svg) {'
-   write(unit, '(A)') '    // the entries of the 2D panels (a 3D view''s are static)'
-   write(unit, '(A)') '    svg.querySelectorAll(".fs-axes:not([data-3d]) .fs-key-entry").forEach(function (node) {'
-   write(unit, '(A)') '      var b = node.getBBox();'
-   write(unit, '(A)') '      element(node, "rect", {x: b.x - 2, y: b.y - 2, width: b.width + 4, height: b.height + 4,'
-   write(unit, '(A)') '        fill: "transparent", cursor: "pointer"}).appendChild(document.createElementNS(NS, "title"))'
-   write(unit, '(A)') '        .textContent = "click: hide or show this series";'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function start() {'
-   write(unit, '(A)') '    var svg = document.querySelector("svg");'
-   write(unit, '(A)') '    if (!svg || !svg.querySelector(".fs-axes")) return;'
-   write(unit, '(A)') '    if (svg.hasAttribute("data-frame")) FRAME_COLOR = svg.getAttribute("data-frame");'
-   write(unit, '(A)') '    if (svg.hasAttribute("data-grid-color")) GRID_COLOR = svg.getAttribute("data-grid-color");'
-   write(unit, '(A)') '    var views = [], turned = null;'
-   write(unit, '(A)') '    svg.querySelectorAll(".fs-axes").forEach(function (group, k) {'
-   write(unit, '(A)') '      // a 3D view: no zoom nor pan; turned by the mouse when the page carries its scene'
-   write(unit, '(A)') '      if (group.hasAttribute("data-3d")) {'
-   write(unit, '(A)') '        if (group.querySelector("metadata.fs-scene")) views.push(new View3D(group));'
-   write(unit, '(A)') '        return;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      panels.push(new Panel(svg, group, k));'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    if (!panels.length && !views.length) return;'
-   write(unit, '(A)') '    if (panels.length) {'
-   write(unit, '(A)') '      linkPanels();'
-   write(unit, '(A)') '      keyTargets(svg);'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '    var panel = panels[0] || null;'
-   write(unit, '(A)') '    var width = Number(svg.getAttribute("width"));'
-   write(unit, '(A)') '    var height = Number(svg.getAttribute("height"));'
-   write(unit, '(A)') '    var refresh = Number(svg.getAttribute("data-refresh") || 0);'
-   write(unit, '(A)') '    // overlays in the theme colors on a themed page: its frame color, its page color (first rect)'
-   write(unit, '(A)') '    var ink = svg.hasAttribute("data-frame") ? FRAME_COLOR : "#555";'
-   write(unit, '(A)') '    var readout = element(svg, "text", {x: 4, y: height - 4, "font-size": 10, fill: ink});'
-   write(unit, '(A)') '    var box = element(svg, "rect", {fill: "none", stroke: ink, "stroke-dasharray": "3,3",'
-   write(unit, '(A)') '      display: "none"});'
-   write(unit, '(A)') '    var help = helpOverlay(svg);'
-   write(unit, '(A)') '    var drag = null;'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    function point(evt) {'
-   write(unit, '(A)') '      var p = svg.createSVGPoint();'
-   write(unit, '(A)') '      p.x = evt.clientX;'
-   write(unit, '(A)') '      p.y = evt.clientY;'
-   write(unit, '(A)') '      return p.matrixTransform(svg.getScreenCTM().inverse());'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    // panel under the page point p, or null'
-   write(unit, '(A)') '    function panelAt(p) {'
-   write(unit, '(A)') '      // topmost first: a panel drawn later (an inset) lies over the earlier ones'
-   write(unit, '(A)') '      for (var k = panels.length - 1; k >= 0; k--) if (panels[k].contains(p)) return panels[k];'
-   write(unit, '(A)') '      return null;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    // 3D view under the page point p, or null'
-   write(unit, '(A)') '    function viewAt(p) {'
-   write(unit, '(A)') '      for (var k = views.length - 1; k >= 0; k--) if (views[k].contains(p)) return views[k];'
-   write(unit, '(A)') '      return null;'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    function showReadout(p) {'
-   write(unit, '(A)') '      var c, hit = panelAt(p);'
-   write(unit, '(A)') '      if (drag && drag.turn) return;'
-   write(unit, '(A)') '      if (!hit) { readout.textContent = ""; return; }'
-   write(unit, '(A)') '      panel = hit;'
-   write(unit, '(A)') '      c = panel.unitAt(p);'
-   write(unit, '(A)') '      readout.textContent = "x = " + panel.x.show(panel.x.toData(c.u)) +'
-   write(unit, '(A)') '        "   y = " + panel.y.show(panel.y.toData(c.v)) +'
-   write(unit, '(A)') '        (panel.y2 ? "   y2 = " + panel.y2.show(panel.y2.toData(c.v)) : "") +'
-   write(unit, '(A)') '        (panel.x2 ? "   x2 = " + panel.x2.show(panel.x2.toData(c.u)) : "");'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    svg.addEventListener("contextmenu", function (evt) { evt.preventDefault(); });'
-   write(unit, '(A)') '    svg.addEventListener("wheel", function (evt) {'
-   write(unit, '(A)') '      var p = point(evt), f;'
-   write(unit, '(A)') '      if (!panelAt(p)) return;'
-   write(unit, '(A)') '      panel = panelAt(p);'
-   write(unit, '(A)') '      evt.preventDefault();'
-   write(unit, '(A)') '      f = evt.deltaY < 0 ? 1 / ZOOM_FACTOR : ZOOM_FACTOR;'
-   write(unit, '(A)') '      panel.zoomAt(p, evt.ctrlKey ? 1 : f, evt.shiftKey ? 1 : f);'
-   write(unit, '(A)') '    }, {passive: false});'
-   write(unit, '(A)') '    svg.addEventListener("mousedown", function (evt) {'
-   write(unit, '(A)') '      var p = point(evt), entry = evt.target.closest(".fs-key-entry"), v3 = viewAt(p);'
-   write(unit, '(A)') '      if (v3 && evt.button === 0 && !entry) {'
-   write(unit, '(A)') '        // gnuplot''s left drag on a 3D view: turn it'
-   write(unit, '(A)') '        evt.preventDefault();'
-   write(unit, '(A)') '        turned = v3;'
-   write(unit, '(A)') '        drag = {button: 0, turn: v3, start: p, from: v3.view.slice()};'
-   write(unit, '(A)') '        return;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (entry && evt.button === 0 && panels.length) {'
-   write(unit, '(A)') '        evt.preventDefault();'
-   write(unit, '(A)') '        panels.filter(function (q) { return q.group.contains(entry); })[0]'
-   write(unit, '(A)') '          .toggleSeries(seriesOf(entry));'
-   write(unit, '(A)') '        return;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (!panelAt(p)) return;'
-   write(unit, '(A)') '      panel = panelAt(p);'
-   write(unit, '(A)') '      evt.preventDefault();'
-   write(unit, '(A)') '      drag = {button: evt.button, start: p, view: panel.view};'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    window.addEventListener("mousemove", function (evt) {'
-   write(unit, '(A)') '      var p = point(evt), v, du, dv;'
-   write(unit, '(A)') '      showReadout(p);'
-   write(unit, '(A)') '      if (!drag) return;'
-   write(unit, '(A)') '      if (drag.turn) {'
-   write(unit, '(A)') '        v = dragView(drag.from, p.x - drag.start.x, p.y - drag.start.y, width, height);'
-   write(unit, '(A)') '        if (v[0] !== drag.turn.view[0] || v[1] !== drag.turn.view[1]) drag.turn.setView(v);'
-   write(unit, '(A)') '        readout.textContent = "view: " + v[0] + ", " + v[1] + "   (u: the script''s view)";'
-   write(unit, '(A)') '        return;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (drag.button === 0) {'
-   write(unit, '(A)') '        v = drag.view;'
-   write(unit, '(A)') '        du = (p.x - drag.start.x) / (panel.right - panel.left) * (v.u1 - v.u0);'
-   write(unit, '(A)') '        dv = (p.y - drag.start.y) / (panel.bottom - panel.top) * (v.v1 - v.v0);'
-   write(unit, '(A)') '        panel.setView({u0: v.u0 - du, u1: v.u1 - du, v0: v.v0 + dv, v1: v.v1 + dv}, false);'
-   write(unit, '(A)') '      } else if (drag.button === 2) {'
-   write(unit, '(A)') '        box.setAttribute("x", Math.min(p.x, drag.start.x));'
-   write(unit, '(A)') '        box.setAttribute("y", Math.min(p.y, drag.start.y));'
-   write(unit, '(A)') '        box.setAttribute("width", Math.abs(p.x - drag.start.x));'
-   write(unit, '(A)') '        box.setAttribute("height", Math.abs(p.y - drag.start.y));'
-   write(unit, '(A)') '        box.setAttribute("display", "inline");'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    window.addEventListener("mouseup", function (evt) {'
-   write(unit, '(A)') '      var p = point(evt);'
-   write(unit, '(A)') '      if (drag && drag.button === 2) {'
-   write(unit, '(A)') '        box.setAttribute("display", "none");'
-   write(unit, '(A)') '        if (Math.abs(p.x - drag.start.x) >= MIN_BOX && Math.abs(p.y - drag.start.y) >= MIN_BOX) {'
-   write(unit, '(A)') '          panel.zoomBox(drag.start, p);'
-   write(unit, '(A)') '        }'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      drag = null;'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    document.addEventListener("keydown", function (evt) {'
-   write(unit, '(A)') '      if (evt.ctrlKey || evt.metaKey || evt.altKey) return;'
-   write(unit, '(A)') '      if (evt.key === "u" && turned) {'
-   write(unit, '(A)') '        turned.setView(turned.home.slice());'
-   write(unit, '(A)') '        readout.textContent = "";'
-   write(unit, '(A)') '        turned = null;'
-   write(unit, '(A)') '        return;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (!panel) {'
-   write(unit, '(A)') '        if (evt.key === "h" || evt.key === "?") {'
-   write(unit, '(A)') '          help.setAttribute("display", help.getAttribute("display") === "none" ? "inline" : "none");'
-   write(unit, '(A)') '        }'
-   write(unit, '(A)') '        return;'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      if (evt.key === "u") panel.unzoom();'
-   write(unit, '(A)') '      else if (evt.key === "a") panel.autoscale();'
-   write(unit, '(A)') '      else if (evt.key === "g") panel.toggleGrid();'
-   write(unit, '(A)') '      else if (evt.key === "l") {'
-   write(unit, '(A)') '        linkX = !linkX;'
-   write(unit, '(A)') '        readout.textContent = "x zoom " + (linkX ? "linked" : "per panel");'
-   write(unit, '(A)') '        panel.saveState();'
-   write(unit, '(A)') '      } else if (evt.key === "f") {'
-   write(unit, '(A)') '        following = !following;'
-   write(unit, '(A)') '        readout.textContent = following ? "following the end of the data" : "follow off";'
-   write(unit, '(A)') '        if (following) panels.forEach(function (q) { q.follow(); });'
-   write(unit, '(A)') '        panel.saveState();'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '      else if (evt.key === "h" || evt.key === "?") {'
-   write(unit, '(A)') '        help.setAttribute("display", help.getAttribute("display") === "none" ? "inline" : "none");'
-   write(unit, '(A)') '      }'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '    linkX = hashState().l !== "0";'
-   write(unit, '(A)') '    following = hashState().f === "1";'
-   write(unit, '(A)') '    panels.forEach(function (p) { p.loadState(); });'
-   write(unit, '(A)') '    if (following) panels.forEach(function (p) { p.follow(); });'
-   write(unit, '(A)') '    if (refresh > 0) {'
-   write(unit, '(A)') '      (function reload() {'
-   write(unit, '(A)') '        setTimeout(function () { if (drag) reload(); else location.reload(); }, refresh * 1000);'
-   write(unit, '(A)') '      })();'
-   write(unit, '(A)') '    }'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  function helpOverlay(svg) {'
-   write(unit, '(A)') '    var lines = ["wheel: zoom (shift: x only, ctrl: y only)", "left drag: pan (3D view: turn it)",'
-   write(unit, '(A)') '      "right drag: zoom box", "u: undo zoom (3D view: the script''s view)", "a: autoscale",'
-   write(unit, '(A)') '      "g: toggle grid",'
-   write(unit, '(A)') '      "click a key entry: hide or show its series", "l: link or unlink the x zoom of the panels",'
-   write(unit, '(A)') '      "f: follow the end of the data (zoom first)", "h: toggle this help"];'
-   write(unit, '(A)') '    var group = element(svg, "g", {display: "none"});'
-   write(unit, '(A)') '    var page = Array.prototype.filter.call(svg.children, function (c) {'
-   write(unit, '(A)') '      return c.tagName.toLowerCase() === "rect";'
-   write(unit, '(A)') '    })[0];'
-   write(unit, '(A)') '    var themed = svg.hasAttribute("data-frame");'
-   write(unit, '(A)') '    element(group, "rect", {x: 20, y: 20, width: 310, height: 16 * lines.length + 12,'
-   write(unit, '(A)') '      fill: themed && page ? page.getAttribute("fill") : "white",'
-   write(unit, '(A)') '      stroke: themed ? FRAME_COLOR : "#555", opacity: 0.95});'
-   write(unit, '(A)') '    lines.forEach(function (text, i) {'
-   write(unit, '(A)') '      element(group, "text", {x: 30, y: 38 + 16 * i, "font-size": 12}).textContent = text;'
-   write(unit, '(A)') '    });'
-   write(unit, '(A)') '    return group;'
-   write(unit, '(A)') '  }'
-   write(unit, '(A)') ''
-   write(unit, '(A)') '  start();'
-   write(unit, '(A)') '})();'
+   call put('// foresight interactive viewer: gnuplot-like zoom, pan and hotkeys on a foresight SVG plot.')
+   call put('//')
+   call put('// The page is fully drawn by foresight; this script only changes the plot area viewBox and')
+   call put('// regenerates ticks and grid. The tick rules mirror src/lib/foresight_ticks.F90 and the tick')
+   call put('// formats src/lib/foresight_format.F90 line by line: keep them in sync.')
+   call put('// Embedded into src/lib/foresight_viewer_js.F90 by scripts/embed_js.sh (lines <= 100 characters).')
+   call put('(function () {')
+   call put('  "use strict";')
+   call put('')
+   call put('  var TOL = 1e-9, SCI_HIGH = 1e5, SCI_LOW = 1e-3, MAX_TICKS = 1000;')
+   call put('  var MAX_POWER = 10000;')
+   call put('  var TICK_MAJOR = 6, TICK_MINOR = 3, GAP = 6;')
+   call put('  var HEAD_LENGTH = 18, HEAD_ANGLE = 15; // longest default head barb [px], angle: as Fortran')
+   call put('  // frame and grid colors; a themed page overrides them (data-frame, data-grid-color of its svg)')
+   call put('  var FRAME_COLOR = "black", GRID_COLOR = "#a0a0a0", GRID_DASHES = "2,3";')
+   call put('  var ZOOM_FACTOR = 1.25, MIN_BOX = 4;')
+   call put('  var NS = "http://www.w3.org/2000/svg";')
+   call put('  var POW10 = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14,')
+   call put('    1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22];')
+   call put('')
+   call put('  // ---- tick rules (mirror of foresight_ticks.F90) ----')
+   call put('')
+   call put('  // x * 10**e with a single rounding for |e| <= 22 (exact powers of ten), beyond in steps of')
+   call put('  // 1e22 (mirror of grid_value)')
+   call put('  function scale10(x, e) {')
+   call put('    var y = x, k = e;')
+   call put('    while (k > 22) { y *= 1e22; k -= 22; }')
+   call put('    while (k < -22) { y /= 1e22; k += 22; }')
+   call put('    return k >= 0 ? y * POW10[k] : y / POW10[-k];')
+   call put('  }')
+   call put('')
+   call put('  function modulo(a, b) { return ((a % b) + b) % b; }')
+   call put('')
+   call put('  function niceStep(raw) {')
+   call put('    var e = Math.floor(Math.log10(raw)), f = scale10(raw, -e), m;')
+   call put('    if (f < 1.5) m = 1;')
+   call put('    else if (f < 3) m = 2;')
+   call put('    else if (f < 7) m = 5;')
+   call put('    else { m = 1; e += 1; }')
+   call put('    return {m: m, e: e};')
+   call put('  }')
+   call put('')
+   call put('  // gnuplot''s automatic step of an axis `range` long (quantize_normal_tics, guide 20), as')
+   call put('  // foresight_ticks gnuplot_step: the range normalised to its decade, f in [1, 10), steps by')
+   call put('  // 0.2 (f < 2), 0.5 (f < 5) or 1 decade')
+   call put('  function gnuplotStep(range) {')
+   call put('    if (!(range > 0 && isFinite(range))) return {m: 1, e: 0};')
+   call put('    var p = Math.floor(Math.log10(range)), f = scale10(range, -p);')
+   call put('    if (f >= 10) { p += 1; f = scale10(range, -p); }')
+   call put('    else if (f < 1) { p -= 1; f = scale10(range, -p); }')
+   call put('    if (f < 2) return {m: 2, e: p - 1};')
+   call put('    if (f < 5) return {m: 5, e: p - 1};')
+   call put('    return {m: 1, e: p};')
+   call put('  }')
+   call put('')
+   call put('  function decimalStr(n, ndec) {')
+   call put('    if (n === 0) return "0";')
+   call put('    var digits = String(Math.abs(n)), str, fraction;')
+   call put('    if (ndec <= 0) {')
+   call put('      str = digits + "0".repeat(-ndec);')
+   call put('    } else {')
+   call put('      if (digits.length <= ndec) digits = "0".repeat(ndec - digits.length + 1) + digits;')
+   call put('      fraction = digits.slice(digits.length - ndec).replace(/0+$/, "");')
+   call put('      str = digits.slice(0, digits.length - ndec) + (fraction ? "." + fraction : "");')
+   call put('    }')
+   call put('    return n < 0 ? "-" + str : str;')
+   call put('  }')
+   call put('')
+   call put('  function isScientific(magnitude) {')
+   call put('    return magnitude >= SCI_HIGH || (magnitude > 0 && magnitude < SCI_LOW);')
+   call put('  }')
+   call put('')
+   call put('  // ---- user tick formats (mirror of foresight_format.F90) ----')
+   call put('')
+   call put('  // exact value of a decimal text as n * 10**e, no trailing zeros in n; null if malformed')
+   call put('  function parseDecimal(text) {')
+   call put('    var m = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eEdD]([+-]?\d{1,4}))?$/.exec(text), digits, n, e;')
+   call put('    if (!m || (m[2] + (m[3] || "")).length === 0) return null;')
+   call put('    digits = (m[2] + (m[3] || "")).replace(/^0+(?=\d)/, "");')
+   call put('    if (digits.length > 18) return null;')
+   call put('    n = Number(digits);')
+   call put('    e = Number(m[4] || 0) - (m[3] || "").length;')
+   call put('    if (n === 0) e = 0;')
+   call put('    while (n !== 0 && n % 10 === 0) { n /= 10; e += 1; }')
+   call put('    return {n: m[1] === "-" ? -n : n, e: e};')
+   call put('  }')
+   call put('')
+   call put('  // v rounded to 15 significant digits, as n * 10**e (mirror of decimal_of)')
+   call put('  function decimalOf(v) {')
+   call put('    var a = Math.abs(v), e, n;')
+   call put('    if (v === 0) return {n: 0, e: 0};')
+   call put('    e = Math.floor(Math.log10(a));')
+   call put('    n = Math.round(scale10(a, 14 - e));')
+   call put('    if (n < 1e14) { e -= 1; n = Math.round(scale10(a, 14 - e)); }')
+   call put('    if (n >= 1e15) { n = Math.trunc(n / 10); e += 1; }')
+   call put('    e -= 14;')
+   call put('    while (n % 10 === 0) { n /= 10; e += 1; }')
+   call put('    return {n: v < 0 ? -n : n, e: e};')
+   call put('  }')
+   call put('')
+   call put('  // the next conversion of a format from position at.i: {text (literal, %% resolved), flags,')
+   call put('  // width, prec, type ("" at the end)}; null if unsupported (mirror of next_conversion)')
+   call put('  function nextConversion(format, at) {')
+   call put('    var c = {text: "", flags: "", width: 0, prec: -1, type: ""}, m;')
+   call put('    var re = /^%([-+ 0#'']*)(\d{0,3})(?:\.(\d{0,2}))?([feEgGhHtlsTLScbBPxXo])/;')
+   call put('    while (at.i < format.length) {')
+   call put('      if (format[at.i] !== "%") {')
+   call put('        c.text += format[at.i];')
+   call put('        at.i += 1;')
+   call put('      } else if (format[at.i + 1] === "%") {')
+   call put('        c.text += "%";')
+   call put('        at.i += 2;')
+   call put('      } else {')
+   call put('        m = re.exec(format.slice(at.i));')
+   call put('        if (!m) return null;')
+   call put('        c.flags = m[1];')
+   call put('        c.width = Number(m[2] || 0);')
+   call put('        c.prec = m[3] === undefined ? -1 : Number(m[3] || 0);')
+   call put('        c.type = m[4];')
+   call put('        at.i += m[0].length;')
+   call put('        return c;')
+   call put('      }')
+   call put('    }')
+   call put('    return c;')
+   call put('  }')
+   call put('')
+   call put('  // integer digits with the last drop ones removed, rounded half to even (mirror of round_digits)')
+   call put('  function roundDigits(digits, drop) {')
+   call put('    var work, tail, kept, up, k, a;')
+   call put('    if (drop <= 0) return (digits + "0".repeat(-drop)).replace(/^0+(?=\d)/, "");')
+   call put('    work = "0".repeat(Math.max(0, drop + 1 - digits.length)) + digits;')
+   call put('    tail = work.slice(work.length - drop);')
+   call put('    kept = work.slice(0, work.length - drop);')
+   call put('    if (tail[0] !== "5") up = tail[0] > "5";')
+   call put('    else if (/[1-9]/.test(tail.slice(1))) up = true;')
+   call put('    else up = "13579".indexOf(kept[kept.length - 1]) >= 0;')
+   call put('    if (up) {')
+   call put('      a = kept.split("");')
+   call put('      for (k = a.length - 1; k >= 0 && a[k] === "9"; k--) a[k] = "0";')
+   call put('      if (k < 0) a.unshift("1"); else a[k] = String(Number(a[k]) + 1);')
+   call put('      kept = a.join("");')
+   call put('    }')
+   call put('    return kept.replace(/^0+(?=\d)/, "");')
+   call put('  }')
+   call put('')
+   call put('  function fixedDigits(digits, e, prec) {')
+   call put('    var units = roundDigits(digits, -prec - e), text;')
+   call put('    if (units.length <= prec) units = "0".repeat(prec - units.length + 1) + units;')
+   call put('    text = units.slice(0, units.length - prec);')
+   call put('    return prec > 0 ? text + "." + units.slice(units.length - prec) : text;')
+   call put('  }')
+   call put('')
+   call put('  function expDigits(digits, e, prec) {')
+   call put('    var kept, x;')
+   call put('    if (/^0+$/.test(digits)) {')
+   call put('      kept = "0".repeat(prec + 1);')
+   call put('      x = 0;')
+   call put('    } else {')
+   call put('      x = digits.length - 1 + e;')
+   call put('      kept = roundDigits(digits, digits.length - prec - 1);')
+   call put('      if (kept.length > prec + 1) { kept = kept.slice(0, prec + 1); x += 1; }')
+   call put('    }')
+   call put('    return {mantissa: kept[0] + (prec > 0 ? "." + kept.slice(1) : ""), x: x};')
+   call put('  }')
+   call put('')
+   call put('  function expText(letter, x) {')
+   call put('    var d = String(Math.abs(x));')
+   call put('    return letter + (x < 0 ? "-" : "+") + (d.length < 2 ? "0" + d : d);')
+   call put('  }')
+   call put('')
+   call put('  function stripZeros(text) {')
+   call put('    return text.indexOf(".") < 0 ? text : text.replace(/0+$/, "").replace(/\.$/, "");')
+   call put('  }')
+   call put('')
+   call put('  // one C conversion f e E g G (or gnuplot''s h H) of the exact value n * 10**e (mirror of classic)')
+   call put('  function classic(c, n, e) {')
+   call put('    var digits = String(Math.abs(n)), body, sup = "", sign = "", r, p, pad, q;')
+   call put('    if (c.type === "f") {')
+   call put('      body = fixedDigits(digits, e, c.prec < 0 ? 6 : c.prec);')
+   call put('    } else if (c.type === "e" || c.type === "E") {')
+   call put('      r = expDigits(digits, e, c.prec < 0 ? 6 : c.prec);')
+   call put('      body = r.mantissa + expText(c.type, r.x);')
+   call put('    } else {')
+   call put('      p = c.prec < 0 ? 6 : Math.max(1, c.prec);')
+   call put('      r = expDigits(digits, e, p - 1);')
+   call put('      if (r.x < p && r.x >= -4) {')
+   call put('        body = stripZeros(fixedDigits(digits, e, p - 1 - r.x));')
+   call put('      } else {')
+   call put('        body = stripZeros(r.mantissa);')
+   call put('        q = {h: "x10", H: "*10"}[c.type];')
+   call put('        if (q) { body += q; sup = String(r.x); }')
+   call put('        else body += expText(c.type === "G" ? "E" : "e", r.x);')
+   call put('      }')
+   call put('    }')
+   call put('    if (n < 0) sign = "-";')
+   call put('    else if (c.flags.indexOf("+") >= 0) sign = "+";')
+   call put('    else if (c.flags.indexOf(" ") >= 0) sign = " ";')
+   call put('    pad = c.width - sign.length - body.length;')
+   call put('    if (pad > 0) {')
+   call put('      if (c.flags.indexOf("-") >= 0) body += " ".repeat(pad);')
+   call put('      else if (c.flags.indexOf("0") >= 0 && !sup) body = "0".repeat(pad) + body;')
+   call put('      else sign = " ".repeat(pad) + sign;')
+   call put('    }')
+   call put('    return {text: sign + body, sup: sup};')
+   call put('  }')
+   call put('')
+   call put('  // C''s %f, %d or %c of a value with the flags and width of the conversion c (JavaScript''s')
+   call put('  // toFixed rounds a binary tie up where C rounds it to even: rare in mantissas)')
+   call put('  function cField(c, text, negative, numeric) {')
+   call put('    var sign = negative ? "-" : (numeric && c.flags.indexOf("+") >= 0 ? "+" :')
+   call put('      (numeric && c.flags.indexOf(" ") >= 0 ? " " : "")), pad = c.width - sign.length - text.length;')
+   call put('    if (pad > 0) {')
+   call put('      if (c.flags.indexOf("-") >= 0) text += " ".repeat(pad);')
+   call put('      else if (numeric && c.flags.indexOf("0") >= 0) text = "0".repeat(pad) + text;')
+   call put('      else sign = " ".repeat(pad) + sign;')
+   call put('    }')
+   call put('    return sign + text;')
+   call put('  }')
+   call put('')
+   call put('  // gnuplot''s mant_exp: x = m * base**p (log10Base = log10(base)), in doubles; scientific: base')
+   call put('  // 10, p a multiple of 3; a mantissa within half a unit of the prec-th decimal of the base moves')
+   call put('  // to the next power (mirror of mant_exp)')
+   call put('  function mantExp(log10Base, x, scientific, prec) {')
+   call put('    var l10, p, m, base, r;')
+   call put('    if (x === 0) return {m: 0, p: 0};')
+   call put('    l10 = Math.log10(Math.abs(x)) / log10Base;')
+   call put('    p = Math.floor(l10);')
+   call put('    m = Math.pow(10, log10Base * (l10 - p));')
+   call put('    if (scientific) {')
+   call put('      r = ((p % 3) + 3) % 3;')
+   call put('      if (r === 1) m *= 10;')
+   call put('      if (r === 2) m *= 100;')
+   call put('      p -= r;')
+   call put('      base = 1000;')
+   call put('    } else {')
+   call put('      base = Math.pow(10, log10Base);')
+   call put('    }')
+   call put('    if (m + 0.5 * Math.pow(10, -Math.min(prec, 300)) >= base) {')
+   call put('      m /= base;')
+   call put('      p += scientific ? 3 : 1;')
+   call put('    }')
+   call put('    return {m: x < 0 ? -m : m, p: p};')
+   call put('  }')
+   call put('')
+   call put('  // the integer part of v as C''s %llx, %llX or %llo of a 64-bit unsigned integer (mirror of')
+   call put('  // unsigned_digits)')
+   call put('  function unsignedDigits(v, type) {')
+   call put('    var i = Math.abs(v) < 9223372036854775808 ? BigInt(Math.trunc(v)) : -(2n ** 63n);')
+   call put('    var text = BigInt.asUintN(64, i).toString(type === "o" ? 8 : 16);')
+   call put('    return type === "X" ? text.toUpperCase() : text;')
+   call put('  }')
+   call put('')
+   call put('  // gnuplot''s gprintf of a tick format to the value n * 10**e: the C conversions exact, the')
+   call put('  // mantissas and powers in doubles as its mant_exp, base 10 (mirror of format_decimal)')
+   call put('  function formatDecimal(format, n, e) {')
+   call put('    var at = {i: 0}, c, label = "", sup = "", r, v = scale10(n, e), stored = 0, power = 0;')
+   call put('    var p, b, piece, t;')
+   call put('    var log1024 = Math.log10(1024), count = 0;')
+   call put('    for (;;) {')
+   call put('      c = nextConversion(format, at);')
+   call put('      if (!c) return {label: format, sup: ""};')
+   call put('      label += c.text;')
+   call put('      if (!c.type) break;')
+   call put('      count += 1;')
+   call put('      piece = "";')
+   call put('      if ("feEgGhH".indexOf(c.type) >= 0) {')
+   call put('        r = classic(c, n, e);')
+   call put('        piece = r.text;')
+   call put('        if (r.sup) sup = r.sup;')
+   call put('      } else if ("tlsb".indexOf(c.type) >= 0) {')
+   call put('        stored = c.type === "b" ? log1024 : 1;')
+   call put('        r = mantExp(stored, v, c.type === "s", Math.max(c.prec, 0));')
+   call put('        power = r.p;')
+   call put('        piece = cField(c, Math.abs(r.m).toFixed(c.prec < 0 ? 6 : c.prec), r.m < 0, true);')
+   call put('      } else if ("TLSc".indexOf(c.type) >= 0) {')
+   call put('        b = 1;')
+   call put('        p = stored === b ? power : mantExp(b, v, c.type === "S" || c.type === "c", 0).p;')
+   call put('        if (c.type !== "c") piece = cField(c, String(Math.abs(p)), p < 0, true);')
+   call put('        else if (Math.abs(p) > 24) piece = "e" + (p < 0 ? "-" : "+") + String(Math.abs(p));')
+   call put('        else if (p !== 0) piece = cField(c, "yzafpnum kMGTPEZY"[(p + 24) / 3], false, false);')
+   call put('      } else if (c.type === "B") {')
+   call put('        p = stored === log1024 ? power : mantExp(log1024, v, false, 0).p;')
+   call put('        if (p > 0 && p <= 8) piece = cField(c, "kMGTPEZY"[p - 1], false, false) + "i";')
+   call put('        else if (p > 8) piece = "x2^{" + (p - 8) + "}Yi";')
+   call put('        else if (p < 0) piece = "x2^{" + 10 * p + "}";')
+   call put('        else piece = "  ";')
+   call put('      } else if (c.type === "P") {')
+   call put('        t = v / Math.PI;')
+   call put('        piece = cField(c, Math.abs(t).toFixed(c.prec < 0 ? 6 : c.prec), t < 0, true);')
+   call put('      } else {')
+   call put('        piece = unsignedDigits(v, c.type);')
+   call put('        if (piece.length < c.width) {')
+   call put('          if (c.flags.indexOf("-") >= 0) piece += " ".repeat(c.width - piece.length);')
+   call put('          else if (c.flags.indexOf("0") >= 0) piece = "0".repeat(c.width - piece.length) + piece;')
+   call put('          else piece = " ".repeat(c.width - piece.length) + piece;')
+   call put('        }')
+   call put('      }')
+   call put('      label += piece;')
+   call put('    }')
+   call put('    return count ? {label: label, sup: sup} : {label: format, sup: ""};')
+   call put('  }')
+   call put('')
+   call put('  function formatLabel(n, e, sci) {')
+   call put('    if (!sci || n === 0) return {label: decimalStr(n, -e), sup: ""};')
+   call put('    var nn = Math.abs(n), ee = e, digits, label;')
+   call put('    while (nn % 10 === 0) { nn /= 10; ee += 1; }')
+   call put('    digits = String(nn);')
+   call put('    label = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "");')
+   call put('    return {label: (n < 0 ? "-" : "") + label + "x10", sup: String(ee + digits.length - 1)};')
+   call put('  }')
+   call put('')
+   call put('  // user tick settings from the panel attributes: {mode, start, step, end, format}; labels')
+   call put('  // ("labels v:text ...", texts percent-encoded, "^sup" a superscript, "v!" a minor tick), from')
+   call put('  // the data or an explicit list, give mode "labels" and {labels}; after "auto" or a step they are')
+   call put('  // added to those ticks ({add}), as gnuplot `set xtics add`; "minor auto|N" sets {minor}: "auto",')
+   call put('  // N intervals, or "" by default; "out" outward ticks ({out}); "rotate A ANCHOR" rotated labels')
+   call put('  // ({rotate: degrees counterclockwise, anchor}); "scale MAJOR MINOR" tick lengths ({scale});')
+   call put('  // "noenhanced" anywhere, labels not read as enhanced text ({plain})')
+   call put('  function readTics(positions, format) {')
+   call put('    var tics = {mode: "auto", start: "", step: "", end: "", format: format || "", minor: "",')
+   call put('      out: false, rotate: 0, anchor: "middle", scale: [1, 0.5]};')
+   call put('    var words = positions ? positions.split(" ") : [], k;')
+   call put('    tics.plain = words.indexOf("noenhanced") >= 0;')
+   call put('    words = words.filter(function (w) { return w !== "noenhanced"; });')
+   call put('    // the label style, anywhere: "offset X Y" (characters, y up), "color C"')
+   call put('    k = words.indexOf("offset");')
+   call put('    if (k >= 0) {')
+   call put('      tics.offset = [Number(words[k + 1]), Number(words[k + 2])];')
+   call put('      words.splice(k, 3);')
+   call put('    }')
+   call put('    k = words.indexOf("color");')
+   call put('    if (k >= 0) {')
+   call put('      tics.color = words[k + 1];')
+   call put('      words.splice(k, 2);')
+   call put('    }')
+   call put('    // the labels'' font: "font SIZE BOLD ITALIC FAMILY" (0 the page''s size, 1/0 flags, "-" none)')
+   call put('    k = words.indexOf("font");')
+   call put('    if (k >= 0) {')
+   call put('      tics.font = {size: Number(words[k + 1]), bold: words[k + 2] === "1",')
+   call put('        italic: words[k + 3] === "1",')
+   call put('        family: words[k + 4] === "-" ? "" : decodeURIComponent(words[k + 4])};')
+   call put('      words.splice(k, 5);')
+   call put('    }')
+   call put('    // the placement: "axis" (on the zero axis of the other coordinate), "rangelimited LO HI"')
+   call put('    k = words.indexOf("axis");')
+   call put('    if (k >= 0) {')
+   call put('      tics.axis = true;')
+   call put('      words.splice(k, 1);')
+   call put('    }')
+   call put('    k = words.indexOf("rangelimited");')
+   call put('    if (k >= 0) {')
+   call put('      tics.range = [Number(words[k + 1]), Number(words[k + 2])];')
+   call put('      words.splice(k, 3);')
+   call put('    }')
+   call put('    k = words.indexOf("labels");')
+   call put('    var series = k < 0 ? words : words.slice(0, k), j, w, cut = series.length;')
+   call put('    for (j = 0; j < series.length; j++) {')
+   call put('      w = series[j];')
+   call put('      if (w !== "minor" && w !== "out" && w !== "rotate" && w !== "scale") continue;')
+   call put('      cut = Math.min(cut, j);')
+   call put('      if (w === "minor") tics.minor = series[j + 1] === "auto" ? "auto" : Number(series[j + 1]);')
+   call put('      if (w === "out") tics.out = true;')
+   call put('      if (w === "rotate") {')
+   call put('        tics.rotate = Number(series[j + 1]);')
+   call put('        tics.anchor = series[j + 2];')
+   call put('      }')
+   call put('      if (w === "scale") tics.scale = [Number(series[j + 1]), Number(series[j + 2])];')
+   call put('    }')
+   call put('    series = series.slice(0, cut);')
+   call put('    if (k >= 0) {')
+   call put('      tics.labels = words.slice(k + 1).map(function (item) {')
+   call put('        var colon = item.indexOf(":"), caret, text;')
+   call put('        if (colon < 0) return {value: Number(item.slice(0, -1)), major: false, label: "", sup: ""};')
+   call put('        text = item.slice(colon + 1);')
+   call put('        caret = text.indexOf("^");')
+   call put('        return {value: Number(item.slice(0, colon)), major: true,')
+   call put('          label: decodeURIComponent(caret < 0 ? text : text.slice(0, caret)),')
+   call put('          sup: caret < 0 ? "" : decodeURIComponent(text.slice(caret + 1))};')
+   call put('      });')
+   call put('      tics.add = k > 0;')
+   call put('    }')
+   call put('    if (k === 0) tics.mode = "labels";')
+   call put('    else if (series.length === 1 && series[0] === "auto") tics.mode = "auto";')
+   call put('    else if (series[0] === "none") tics.mode = "none";')
+   call put('    else if (series.length === 3) {')
+   call put('      tics.mode = "fixed";')
+   call put('      tics.start = series[0] === "*" ? "" : series[0];')
+   call put('      tics.step = series[1];')
+   call put('      tics.end = series[2] === "*" ? "" : series[2];')
+   call put('    }')
+   call put('    return tics;')
+   call put('  }')
+   call put('')
+   call put('  function tickLabel(n, e, sci, tics) {')
+   call put('    return tics && tics.format ? formatDecimal(tics.format, n, e) : formatLabel(n, e, sci);')
+   call put('  }')
+   call put('')
+   call put('  // mantissas of step, start, end at their smallest common exponent, each below 1e15; or null')
+   call put('  function fixedValues(tics) {')
+   call put('    var d = [parseDecimal(tics.step), tics.start ? parseDecimal(tics.start) : null,')
+   call put('      tics.end ? parseDecimal(tics.end) : null], n = [], e, k, shift;')
+   call put('    if (!d[1]) d[1] = {n: 0, e: d[0].e};')
+   call put('    if (!d[2]) d[2] = {n: 0, e: d[0].e};')
+   call put('    e = Math.min(d[0].e, d[1].e, d[2].e);')
+   call put('    for (k = 0; k < 3; k++) {')
+   call put('      shift = d[k].e - e;')
+   call put('      if (shift > 15 || Math.abs(d[k].n) >= Math.pow(10, 15 - shift)) return null;')
+   call put('      n.push(d[k].n * POW10[shift]);')
+   call put('    }')
+   call put('    return {n: n, e: e, hasStart: tics.start !== "", hasEnd: tics.end !== ""};')
+   call put('  }')
+   call put('')
+   call put('  // ticks at start + k * step within [start, end] (mirror of fixed_linear_ticks, no extension)')
+   call put('  function fixedLinearTicks(lo, hi, tics) {')
+   call put('    var f = fixedValues(tics), ticks = [], step, offset, kmin, kmax, sci, k, t, v;')
+   call put('    if (!f) return ticks;')
+   call put('    step = scale10(f.n[0], f.e);')
+   call put('    offset = f.n[1] / f.n[0];')
+   call put('    if (Math.max(Math.abs(lo), Math.abs(hi)) / step + Math.abs(offset) > 1e15) return ticks;')
+   call put('    kmin = Math.ceil(Math.min(lo, hi) / step - offset - TOL);')
+   call put('    kmax = Math.floor(Math.max(lo, hi) / step - offset + TOL);')
+   call put('    if (f.hasStart) kmin = Math.max(kmin, 0);')
+   call put('    if (f.hasEnd) {')
+   call put('      if (f.n[2] < f.n[1]) return ticks;')
+   call put('      kmax = Math.min(kmax, Math.trunc((f.n[2] - f.n[1]) / f.n[0]));')
+   call put('    }')
+   call put('    if (kmax < kmin || kmax - kmin >= MAX_TICKS) return ticks;')
+   call put('    sci = isScientific(Math.max(Math.abs(lo), Math.abs(hi)));')
+   call put('    for (k = kmin; k <= kmax; k++) {')
+   call put('      t = tickLabel(f.n[1] + k * f.n[0], f.e, sci, tics);')
+   call put('      v = scale10(f.n[1] + k * f.n[0], f.e);')
+   call put('      ticks.push({value: v, major: true, label: t.label, sup: t.sup});')
+   call put('    }')
+   call put('    appendMinors(ticks, scale10(f.n[1], f.e), step, false, minorCount(tics, f.n[0], false), lo, hi,')
+   call put('      f.hasStart ? scale10(f.n[1], f.e) : -Infinity, f.hasEnd ? scale10(f.n[2], f.e) : Infinity);')
+   call put('    return ticks;')
+   call put('  }')
+   call put('')
+   call put('  // first * factor**k by |k| multiplications or divisions (mirror of power)')
+   call put('  function power(first, factor, k) {')
+   call put('    var v = first, j;')
+   call put('    for (j = 0; j < Math.abs(k); j++) v = k > 0 ? v * factor : v / factor;')
+   call put('    return v;')
+   call put('  }')
+   call put('')
+   call put('  // ticks at start * step**k on a log axis (mirror of fixed_log_ticks)')
+   call put('  function fixedLogTicks(lo, hi, tics) {')
+   call put('    var f = fixedValues(tics), ticks = [], factor, first, last, lf, kmin, kmax, sci, k, v, d, t;')
+   call put('    if (!f) return ticks;')
+   call put('    factor = scale10(f.n[0], f.e);')
+   call put('    first = f.hasStart ? scale10(f.n[1], f.e) : 1;')
+   call put('    last = scale10(f.n[2], f.e);')
+   call put('    if (factor <= 1 || first <= 0) return ticks;')
+   call put('    lf = Math.log10(factor);')
+   call put('    if (Math.max(Math.abs(Math.log10(lo)), Math.abs(Math.log10(hi)),')
+   call put('      Math.abs(Math.log10(first))) / lf > MAX_POWER) return ticks;')
+   call put('    kmin = Math.ceil((Math.log10(Math.min(lo, hi)) - Math.log10(first)) / lf - TOL);')
+   call put('    kmax = Math.floor((Math.log10(Math.max(lo, hi)) - Math.log10(first)) / lf + TOL);')
+   call put('    if (f.hasStart) kmin = Math.max(kmin, 0);')
+   call put('    if (f.hasEnd) {')
+   call put('      if (last <= 0) return ticks;')
+   call put('      kmax = Math.min(kmax, Math.floor((Math.log10(last) - Math.log10(first)) / lf + TOL));')
+   call put('    }')
+   call put('    if (kmax < kmin || kmax - kmin >= MAX_TICKS) return ticks;')
+   call put('    sci = isScientific(Math.max(lo, hi));')
+   call put('    v = power(first, factor, kmin);')
+   call put('    for (k = kmin; k <= kmax; k++) {')
+   call put('      d = decimalOf(v);')
+   call put('      t = tickLabel(d.n, d.e, sci, tics);')
+   call put('      ticks.push({value: v, major: true, label: t.label, sup: t.sup});')
+   call put('      v *= factor;')
+   call put('    }')
+   call put('    appendMinors(ticks, first, factor, true, minorCount(tics, f.n[0], true), lo, hi,')
+   call put('      f.hasStart ? first : -Infinity, f.hasEnd ? last : Infinity);')
+   call put('    return ticks;')
+   call put('  }')
+   call put('')
+   call put('  // minor ticks of the majors first + k * step (first * step**k on a log axis), n intervals')
+   call put('  // between consecutive majors, linear in value, inside [lo, hi] and [lower, upper]')
+   call put('  // (mirror of append_minors)')
+   call put('  function appendMinors(ticks, first, step, logaxis, n, lo, hi, lower, upper) {')
+   call put('    var a = Math.min(lo, hi), b = Math.max(lo, hi), slack = 1e-9 * (b - a), kmin, kmax, k, j;')
+   call put('    var ma, mb, v;')
+   call put('    if (n < 2 || !(step > 0)) return;')
+   call put('    if (logaxis && (step <= 1 || first <= 0)) return;')
+   call put('    if (logaxis) {')
+   call put('      if (a <= 0) return;')
+   call put('      var lf = Math.log10(step);')
+   call put('      if (Math.max(Math.abs(Math.log10(a)), Math.abs(Math.log10(b)),')
+   call put('        Math.abs(Math.log10(first))) / lf > MAX_POWER) return;')
+   call put('      kmin = Math.floor((Math.log10(a) - Math.log10(first)) / lf + TOL) - 1;')
+   call put('      kmax = Math.ceil((Math.log10(b) - Math.log10(first)) / lf - TOL);')
+   call put('    } else {')
+   call put('      if (Math.max(Math.abs(a), Math.abs(b), Math.abs(first)) / step > 1e15) return;')
+   call put('      kmin = Math.floor((a - first) / step + TOL) - 1;')
+   call put('      kmax = Math.ceil((b - first) / step - TOL);')
+   call put('    }')
+   call put('    if ((kmax - kmin) * n > 10 * MAX_TICKS) return;')
+   call put('    for (k = kmin; k <= kmax; k++) {')
+   call put('      if (logaxis) {')
+   call put('        ma = Math.pow(10, Math.log10(first) + k * Math.log10(step));')
+   call put('        mb = ma * step;')
+   call put('      } else {')
+   call put('        ma = first + k * step;')
+   call put('        mb = ma + step;')
+   call put('      }')
+   call put('      for (j = 1; j <= n - 1; j++) {')
+   call put('        v = ma + j * (mb - ma) / n;')
+   call put('        if (logaxis) {')
+   call put('          if (Math.log10(v) < Math.log10(a) - TOL || Math.log10(v) > Math.log10(b) + TOL) continue;')
+   call put('          if (v < lower * (1 - TOL) || v > upper * (1 + TOL)) continue;')
+   call put('        } else {')
+   call put('          if (v < a - slack || v > b + slack) continue;')
+   call put('          if (v < lower - slack || v > upper + slack) continue;')
+   call put('        }')
+   call put('        ticks.push({value: v, major: false, label: "", sup: ""});')
+   call put('      }')
+   call put('    }')
+   call put('  }')
+   call put('')
+   call put('  // intervals between majors for the minor ticks (mirror of minor_count): 0 with none, N if set,')
+   call put('  // by default 9 on a log axis and 0 on a linear one, else 9 on a log axis, 2 when the step')
+   call put('  // mantissa leads with 2, else 5')
+   call put('  function minorCount(tics, mantissa, logaxis) {')
+   call put('    if (!tics || tics.minor === "") return logaxis ? 9 : 0;')
+   call put('    if (tics.minor === 0) return 0;')
+   call put('    if (tics.minor !== "auto") return tics.minor;')
+   call put('    if (logaxis) return 9;')
+   call put('    var d = Math.abs(mantissa);')
+   call put('    while (d >= 10) d = Math.floor(d / 10);')
+   call put('    return d === 2 ? 2 : 5;')
+   call put('  }')
+   call put('')
+   call put('  // major ticks of a linear axis over [lo, hi] (either order), gnuplot''s step (npx unused)')
+   call put('  // the labels inside [lo, hi], in either order: the range is never extended to them')
+   call put('  function labelTicks(lo, hi, tics) {')
+   call put('    var a = Math.min(lo, hi), b = Math.max(lo, hi);')
+   call put('    return tics.labels.filter(function (t) {')
+   call put('      return t.value >= a - 1e-9 * Math.abs(a) && t.value <= b + 1e-9 * Math.abs(b);')
+   call put('    })')
+   call put('      .map(function (t) {')
+   call put('        return {value: t.value, major: t.major !== false, label: t.label, sup: t.sup || ""};')
+   call put('      });')
+   call put('  }')
+   call put('')
+   call put('  // the added labels inside [lo, hi] after the ticks, each replacing a tick at its position')
+   call put('  // (mirror of merge_list)')
+   call put('  function mergeLabels(ticks, lo, hi, tics) {')
+   call put('    if (!tics || !tics.add) return ticks;')
+   call put('    var items = labelTicks(lo, hi, tics);')
+   call put('    if (!items.length) return ticks;')
+   call put('    return ticks.filter(function (t) {')
+   call put('      return !items.some(function (i) {')
+   call put('        return Math.abs(t.value - i.value) <= 1e-9 * Math.max(Math.abs(t.value), Math.abs(i.value));')
+   call put('      });')
+   call put('    }).concat(items);')
+   call put('  }')
+   call put('')
+   call put('  function linearTicks(lo, hi, npx, tics) {')
+   call put('    return mergeLabels(linearSeries(lo, hi, npx, tics), lo, hi, tics);')
+   call put('  }')
+   call put('')
+   call put('  function linearSeries(lo, hi, npx, tics) {')
+   call put('    if (tics && tics.mode === "none") return [];')
+   call put('    if (tics && tics.mode === "labels") return labelTicks(lo, hi, tics);')
+   call put('    if (tics && tics.mode === "fixed") return fixedLinearTicks(lo, hi, tics);')
+   call put('    var ns = gnuplotStep(Math.abs(hi - lo));')
+   call put('    var step = scale10(ns.m, ns.e), ticks = [], k, t;')
+   call put('    var kmin = Math.ceil(Math.min(lo, hi) / step - TOL);')
+   call put('    var kmax = Math.floor(Math.max(lo, hi) / step + TOL);')
+   call put('    if (kmax - kmin >= MAX_TICKS) return ticks;')
+   call put('    var sci = isScientific(Math.max(Math.abs(lo), Math.abs(hi)));')
+   call put('    for (k = kmin; k <= kmax; k++) {')
+   call put('      t = tickLabel(k * ns.m, ns.e, sci, tics);')
+   call put('      ticks.push({value: scale10(k * ns.m, ns.e), major: true, label: t.label, sup: t.sup});')
+   call put('    }')
+   call put('    appendMinors(ticks, 0, step, false, minorCount(tics, ns.m, false), lo, hi, -Infinity, Infinity);')
+   call put('    return ticks;')
+   call put('  }')
+   call put('')
+   call put('  // ticks of a base-10 log axis over [lo, hi] (either order, > 0), gnuplot''s step (npx unused)')
+   call put('  function logTicks(lo, hi, npx, tics) {')
+   call put('    return mergeLabels(logSeries(lo, hi, npx, tics), lo, hi, tics);')
+   call put('  }')
+   call put('')
+   call put('  function logSeries(lo, hi, npx, tics) {')
+   call put('    if (tics && tics.mode === "none") return [];')
+   call put('    if (tics && tics.mode === "labels") return labelTicks(lo, hi, tics);')
+   call put('    if (tics && tics.mode === "fixed") return fixedLogTicks(lo, hi, tics);')
+   call put('    var ta = Math.log10(Math.min(lo, hi)), tb = Math.log10(Math.max(lo, hi));')
+   call put('    var ns = gnuplotStep(tb - ta);')
+   call put('    var s = ns.e >= 0 ? ns.m * scale10(1, ns.e) : 1, custom = !!(tics && tics.format);')
+   call put('    var kmin = Math.ceil(ta - TOL), kmax = Math.floor(tb + TOL), ticks = [], k, d, v, t;')
+   call put('    var nmajor = 0, plain;')
+   call put('    if (kmax - kmin >= MAX_TICKS) return ticks;')
+   call put('    for (k = kmin; k <= kmax; k++) if (modulo(k, s) === 0) nmajor++;')
+   call put('    plain = nmajor < 2;')
+   call put('    for (k = kmin; k <= kmax; k++) {')
+   call put('      if (modulo(k, s) !== 0) continue;')
+   call put('      if (custom) t = formatDecimal(tics.format, 1, k);')
+   call put('      else t = {label: plain ? decimalStr(1, -k) : "10", sup: plain ? "" : String(k)};')
+   call put('      ticks.push({value: scale10(1, k), major: true, label: t.label, sup: t.sup});')
+   call put('    }')
+   call put('    var byDefault = !tics || tics.minor === "";')
+   call put('    if (s === 1 && tb - ta <= 10 && (byDefault || plain)) {')
+   call put('      for (k = Math.floor(ta - TOL); k <= Math.floor(tb + TOL); k++) {')
+   call put('        for (d = 2; d <= 9; d++) {')
+   call put('          v = scale10(d, k);')
+   call put('          t = Math.log10(v);')
+   call put('          if (t < ta - TOL || t > tb + TOL) continue;')
+   call put('          t = plain && custom ? formatDecimal(tics.format, d, k)')
+   call put('            : {label: plain ? decimalStr(d, -k) : "", sup: ""};')
+   call put('          ticks.push({value: v, major: plain, label: t.label, sup: t.sup});')
+   call put('        }')
+   call put('      }')
+   call put('    }')
+   call put('    if (ticks.filter(function (x) { return x.major; }).length < 2) {')
+   call put('      ticks = linearSeries(lo, hi, npx, tics).filter(function (x) { return x.value > 0; });')
+   call put('    } else if (!plain && (!byDefault || s > 1)) {')
+   call put('      appendMinors(ticks, 1, scale10(1, s), true, minorCount(tics, 1, true), lo, hi, -Infinity,')
+   call put('        Infinity);')
+   call put('    }')
+   call put('    return ticks;')
+   call put('  }')
+   call put('')
+   call put('  // ---- time axes (set xdata time): mirrors foresight_time and the time ticks ----')
+   call put('')
+   call put('  var DAY_SEC = 86400, WEEK_SEC = 7 * DAY_SEC, YEAR_SEC = 365.25 * DAY_SEC, MON_SEC = YEAR_SEC / 12;')
+   call put('  var DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];')
+   call put('  var MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August",')
+   call put('    "September", "October", "November", "December"];')
+   call put('')
+   call put('  // days from 1970-01-01 to y-m-d (H. Hinnant''s algorithm), m and d may overflow')
+   call put('  function daysFromCivil(y, m, d) {')
+   call put('    var yy = y + Math.floor((m - 1) / 12), mm = modulo(m - 1, 12) + 1;')
+   call put('    if (mm <= 2) yy -= 1;')
+   call put('    var era = Math.floor(yy / 400), yoe = yy - era * 400;')
+   call put('    var doy = Math.trunc((153 * (mm + (mm > 2 ? -3 : 9)) + 2) / 5) + d - 1;')
+   call put('    var doe = yoe * 365 + Math.trunc(yoe / 4) - Math.trunc(yoe / 100) + doy;')
+   call put('    return era * 146097 + doe - 719468;')
+   call put('  }')
+   call put('')
+   call put('  function civilFromDays(days) {')
+   call put('    var z = days + 719468, era = Math.floor(z / 146097), doe = z - era * 146097;')
+   call put('    var yoe = Math.trunc((doe - Math.trunc(doe / 1460) + Math.trunc(doe / 36524) -')
+   call put('      Math.trunc(doe / 146096)) / 365);')
+   call put('    var y = yoe + era * 400, doy = doe - (365 * yoe + Math.trunc(yoe / 4) - Math.trunc(yoe / 100));')
+   call put('    var mp = Math.trunc((5 * doy + 2) / 153), d = doy - Math.trunc((153 * mp + 2) / 5) + 1;')
+   call put('    var m = mp + (mp < 10 ? 3 : -9);')
+   call put('    if (m <= 2) y += 1;')
+   call put('    return {y: y, m: m, d: d};')
+   call put('  }')
+   call put('')
+   call put('  function civilTime(y, mo, d, h, mi, s) {')
+   call put('    return daysFromCivil(y, mo, d) * DAY_SEC + (h * 3600 + mi * 60) + s;')
+   call put('  }')
+   call put('')
+   call put('  function timeParts(t) {')
+   call put('    var whole = Math.floor(t), days = Math.floor(whole / DAY_SEC), rest = whole - days * 86400;')
+   call put('    var c = civilFromDays(days);')
+   call put('    return {year: c.y, month: c.m, day: c.d, hour: Math.trunc(rest / 3600),')
+   call put('      minute: Math.trunc((rest % 3600) / 60), second: rest % 60, fraction: t - whole,')
+   call put('      yday: days - daysFromCivil(c.y, 1, 1) + 1, wday: modulo(days + 4, 7)};')
+   call put('  }')
+   call put('')
+   call put('  function padded(n, width, pad) {')
+   call put('    var text = String(Math.abs(n));')
+   call put('    while (text.length < width) text = pad + text;')
+   call put('    return n < 0 ? "-" + text : text;')
+   call put('  }')
+   call put('')
+   call put('  // gnuplot''s strftime (see foresight_time)')
+   call put('  function strftime(format, t) {')
+   call put('    var text = "", i = 0, c, prec, p, h12, a, n;')
+   call put('    if (!isFinite(t)) return "";')
+   call put('    p = timeParts(t);')
+   call put('    h12 = modulo(p.hour + 11, 12) + 1;')
+   call put('    var hasTH = format.indexOf("%tH") >= 0, hasTM = format.indexOf("%tM") >= 0;')
+   call put('    while (i < format.length) {')
+   call put('      if (format[i] !== "%" || i === format.length - 1) { text += format[i]; i++; continue; }')
+   call put('      i++;')
+   call put('      prec = -1;')
+   call put('      if (format[i] === "." && i < format.length - 1 && /[0-9]/.test(format[i + 1])) {')
+   call put('        prec = Number(format[i + 1]);')
+   call put('        i += 2;')
+   call put('        if (i >= format.length) break;')
+   call put('      }')
+   call put('      c = format[i];')
+   call put('      switch (c) {')
+   call put('        case "a": text += DAY_NAMES[p.wday].slice(0, 3); break;')
+   call put('        case "A": text += DAY_NAMES[p.wday]; break;')
+   call put('        case "b": case "h": text += MONTH_NAMES[p.month - 1].slice(0, 3); break;')
+   call put('        case "B": text += MONTH_NAMES[p.month - 1]; break;')
+   call put('        case "d": text += padded(p.day, 2, "0"); break;')
+   call put('        case "D": text += padded(p.month, 2, "0") + "/" + padded(p.day, 2, "0") + "/" +')
+   call put('          padded(modulo(p.year, 100), 2, "0"); break;')
+   call put('        case "F": text += padded(p.year, 4, "0") + "-" + padded(p.month, 2, "0") + "-" +')
+   call put('          padded(p.day, 2, "0"); break;')
+   call put('        case "H": text += padded(p.hour, 2, "0"); break;')
+   call put('        case "I": text += padded(h12, 2, "0"); break;')
+   call put('        case "k": text += padded(p.hour, 2, " "); break;')
+   call put('        case "l": text += padded(h12, 2, " "); break;')
+   call put('        case "p": text += p.hour < 12 ? "am" : "pm"; break;')
+   call put('        case "j": text += padded(p.yday, 3, "0"); break;')
+   call put('        case "m": text += padded(p.month, 2, "0"); break;')
+   call put('        case "M": text += padded(p.minute, 2, "0"); break;')
+   call put('        case "S":')
+   call put('          text += padded(p.second, 2, "0");')
+   call put('          if (prec > 0) {')
+   call put('            text += "." + padded(Math.trunc(p.fraction * Math.pow(10, prec)), prec, "0");')
+   call put('          }')
+   call put('          break;')
+   call put('        case "s": text += padded(Math.floor(t), 1, "0"); break;')
+   call put('        case "T": text += padded(p.hour, 2, "0") + ":" + padded(p.minute, 2, "0") + ":" +')
+   call put('          padded(p.second, 2, "0"); break;')
+   call put('        case "R": text += padded(p.hour, 2, "0") + ":" + padded(p.minute, 2, "0"); break;')
+   call put('        case "r": text += padded(h12, 2, "0") + ":" + padded(p.minute, 2, "0") + ":" +')
+   call put('          padded(p.second, 2, "0") + " " + (p.hour < 12 ? "am" : "pm"); break;')
+   call put('        case "w": text += padded(p.wday, 2, "0"); break;')
+   call put('        case "U": text += padded(Math.trunc((p.yday + 7 - p.wday) / 7), 2, "0"); break;')
+   call put('        case "W":')
+   call put('          text += padded(Math.trunc((p.yday + 7 - modulo(p.wday + 6, 7)) / 7), 2, "0");')
+   call put('          break;')
+   call put('        case "y": text += padded(modulo(p.year, 100), 2, "0"); break;')
+   call put('        case "Y": text += padded(p.year, 4, "0"); break;')
+   call put('        case "%": text += "%"; break;')
+   call put('        case "t":')
+   call put('          if (i < format.length - 1) {')
+   call put('            i++;')
+   call put('            a = Math.abs(t);')
+   call put('            if (format[i] === "H") {')
+   call put('              text += (t < 0 ? "-" : "") + padded(Math.trunc(a / 3600), 1, "0");')
+   call put('            } else if (format[i] === "M") {')
+   call put('              n = hasTH ? Math.trunc((a - 3600 * Math.trunc(a / 3600)) / 60) : Math.trunc(a / 60);')
+   call put('              text += (!hasTH && t < 0 ? "-" : "") + padded(n, 2, "0");')
+   call put('            } else if (format[i] === "S") {')
+   call put('              n = hasTH || hasTM ? Math.trunc(a - 60 * Math.trunc(a / 60)) : Math.trunc(a);')
+   call put('              text += (!(hasTH || hasTM) && t < 0 ? "-" : "") + padded(n, 2, "0");')
+   call put('            }')
+   call put('          }')
+   call put('          break;')
+   call put('      }')
+   call put('      i++;')
+   call put('    }')
+   call put('    return text;')
+   call put('  }')
+   call put('')
+   call put('  // t moved to a whole time unit of the level (gnuplot''s time_tic_just)')
+   call put('  function timeJustify(level, t) {')
+   call put('    if (level <= 0 || !isFinite(t)) return t;')
+   call put('    var p = timeParts(t), frac = p.fraction;')
+   call put('    if (level >= 3) { p.hour = 0; p.minute = 0; p.second = 0; frac = 0; }')
+   call put('    if (level >= 1) { if (p.second > 55) p.minute++; p.second = 0; frac = 0; }')
+   call put('    if (level >= 2) { if (p.minute > 55) p.hour++; p.minute = 0; }')
+   call put('    if (level >= 5) { if (p.day > 25) p.month++; p.day = 1; }')
+   call put('    return civilTime(p.year, p.month, p.day, p.hour, p.minute, p.second + frac);')
+   call put('  }')
+   call put('')
+   call put('  function duodecimal(arg, guide) {')
+   call put('    var power = Math.pow(12, Math.floor(Math.log(arg) / Math.log(12)));')
+   call put('    var xnorm = arg / power, posns = guide / xnorm;')
+   call put('    if (posns > 24) return power / 24;')
+   call put('    if (posns > 12) return power / 12;')
+   call put('    if (posns > 6) return power / 6;')
+   call put('    if (posns > 4) return power / 4;')
+   call put('    if (posns > 2) return power / 2;')
+   call put('    if (posns > 1) return power;')
+   call put('    if (posns > 0.5) return power * 2;')
+   call put('    if (posns > 1 / 3) return power * 3;')
+   call put('    return power * Math.ceil(xnorm);')
+   call put('  }')
+   call put('')
+   call put('  // gnuplot''s quantize_time_tics: the step in whole time units and its level')
+   call put('  function quantizeTimeTics(tic, xr) {')
+   call put('    var level = 0, ns;')
+   call put('    if (tic > 5) { tic = duodecimal(xr / 60, 12) * 60; if (tic >= 60) level = 1; }')
+   call put('    if (tic > 300) { tic = duodecimal(xr / 3600, 12) * 3600; if (tic >= 3600) level = 2; }')
+   call put('    if (tic > 3600) { tic = duodecimal(xr / DAY_SEC, 12) * DAY_SEC; if (tic >= DAY_SEC) level = 3; }')
+   call put('    if (tic > 2 * DAY_SEC) {')
+   call put('      ns = gnuplotStep(xr / WEEK_SEC);')
+   call put('      tic = Math.max(scale10(ns.m, ns.e) * WEEK_SEC, WEEK_SEC);')
+   call put('      level = 4;')
+   call put('    }')
+   call put('    if (tic > 3 * WEEK_SEC) {')
+   call put('      ns = gnuplotStep(xr / MON_SEC);')
+   call put('      tic = Math.max(scale10(ns.m, ns.e) * MON_SEC, MON_SEC);')
+   call put('      level = 5;')
+   call put('    }')
+   call put('    if (tic > MON_SEC) {')
+   call put('      tic = duodecimal(xr / YEAR_SEC, 12) * YEAR_SEC;')
+   call put('      if (tic >= YEAR_SEC) level = 6;')
+   call put('    }')
+   call put('    return {tic: tic, level: level};')
+   call put('  }')
+   call put('')
+   call put('  function timeLevel(step) {')
+   call put('    if (step >= 365 * DAY_SEC) return 6;')
+   call put('    if (step >= 28 * DAY_SEC) return 5;')
+   call put('    if (step >= WEEK_SEC) return 4;')
+   call put('    if (step >= DAY_SEC) return 3;')
+   call put('    if (step >= 3600) return 2;')
+   call put('    if (step >= 60) return 1;')
+   call put('    return 0;')
+   call put('  }')
+   call put('')
+   call put('  function autoTimeMinitics(level, incr) {')
+   call put('    var t = 0, rules;')
+   call put('    if (level <= 1) rules = [[5, 1], [10, 5], [20, 10], [60, 20], [120, 60], [360, 120], [720, 180],')
+   call put('      [1440, 360]];')
+   call put('    else if (level === 2) rules = [[1200, 600], [3600, 1800], [7200, 3600], [21600, 7200],')
+   call put('      [43200, 10800], [86400, 21600]];')
+   call put('    if (rules) {')
+   call put('      rules.forEach(function (r) { if (incr >= r[0]) t = r[1]; });')
+   call put('      return t;')
+   call put('    }')
+   call put('    if (level === 3) rules = [[7200, 3600], [14400, 7200], [25200, 10800], [46800, 21600],')
+   call put('      [DAY_SEC, 43200], [2 * DAY_SEC, DAY_SEC]];')
+   call put('    else if (level === 4) rules = [[2 * DAY_SEC, DAY_SEC], [7 * DAY_SEC, 7 * DAY_SEC]];')
+   call put('    else if (level === 5) rules = [[2 * DAY_SEC, DAY_SEC], [15 * DAY_SEC, 10 * DAY_SEC],')
+   call put('      [2 * MON_SEC, MON_SEC], [6 * MON_SEC, 3 * MON_SEC], [2 * YEAR_SEC, YEAR_SEC]];')
+   call put('    else rules = [[2 * MON_SEC, MON_SEC], [6 * MON_SEC, 3 * MON_SEC], [2 * YEAR_SEC, YEAR_SEC],')
+   call put('      [10 * YEAR_SEC, 5 * YEAR_SEC], [50 * YEAR_SEC, 10 * YEAR_SEC],')
+   call put('      [100 * YEAR_SEC, 20 * YEAR_SEC],')
+   call put('      [200 * YEAR_SEC, 50 * YEAR_SEC], [300 * YEAR_SEC, 100 * YEAR_SEC]];')
+   call put('    rules.forEach(function (r) { if (incr > r[0]) t = r[1]; });')
+   call put('    return t;')
+   call put('  }')
+   call put('')
+   call put('  // gnuplot''s looks_like_numeric: the first conversion is a numeric printf one')
+   call put('  function looksNumeric(format) {')
+   call put('    var i = format.indexOf("%");')
+   call put('    if (i < 0) return false;')
+   call put('    i++;')
+   call put('    while (i < format.length && /[0-9.\-+ #]/.test(format[i])) i++;')
+   call put('    return i < format.length && /[efgEFG]/.test(format[i]);')
+   call put('  }')
+   call put('')
+   call put('  var TIME_CONVERSIONS = "aAbBhdDFHIklpjmMSsTRrwUWyY%";')
+   call put('  function isTimeFormat(format) {')
+   call put('    for (var i = 0; i < format.length; i++) {')
+   call put('      if (format[i] !== "%") continue;')
+   call put('      i++;')
+   call put('      if (i >= format.length) return false;')
+   call put('      if (format[i] === "." && /[0-9]/.test(format[i + 1] || "") && format[i + 2] === "S") {')
+   call put('        i += 2;')
+   call put('        continue;')
+   call put('      }')
+   call put('      if (format[i] === "t" && /[HMS]/.test(format[i + 1] || "")) { i++; continue; }')
+   call put('      if (TIME_CONVERSIONS.indexOf(format[i]) < 0) return false;')
+   call put('    }')
+   call put('    return true;')
+   call put('  }')
+   call put('')
+   call put('  // the label format of a time axis (mirror of time_tick_format)')
+   call put('  function timeTickFormat(format, level, lo, hi, timefmt) {')
+   call put('    if (format && isTimeFormat(format) && !looksNumeric(format)) return format;')
+   call put('    var a = timeParts(timeJustify(level, lo)), b = timeParts(timeJustify(level, hi));')
+   call put('    var monthFirst = timefmt.indexOf("m") + 1 < timefmt.indexOf("d") + 1, chosen = "";')
+   call put('    if (a.year === b.year && a.yday === b.yday) {')
+   call put('      if (a.hour !== b.hour) chosen = "%H";')
+   call put('      if (level < 3) chosen += (chosen ? ":" : "") + "%M";')
+   call put('      if (level < 2) chosen += ":%S";')
+   call put('    } else {')
+   call put('      if (a.year !== b.year) {')
+   call put('        chosen = (monthFirst ? "%m/%d/%" : "%d/%m/%") +')
+   call put('          (Math.trunc(a.year / 100) !== Math.trunc(b.year / 100) ? "Y" : "y");')
+   call put('      } else {')
+   call put('        chosen = monthFirst ? "%m/%d" : "%d/%m";')
+   call put('      }')
+   call put('      if (level < 4) chosen += "\n%H:%M";')
+   call put('    }')
+   call put('    return chosen;')
+   call put('  }')
+   call put('')
+   call put('  // ticks of a time axis over [lo, hi] (either order; mirror of time_ticks, without extension)')
+   call put('  function timeTicks(lo, hi, tics, timefmt) {')
+   call put('    var SIGNIF = 0.01, ticks = [], step, level, q, ns, start, last, tmin, tmax, k, nsteps;')
+   call put('    var tic, internal, value, ministep = 0, miniend, mplace, format;')
+   call put('    tics = tics || {mode: "auto", minor: "", format: ""};')
+   call put('    if (tics.mode === "none" || lo === hi || !isFinite(hi - lo)) return ticks;')
+   call put('    var hasStart = false, hasEnd = false;')
+   call put('    if (tics.mode === "fixed") {')
+   call put('      step = Math.abs(Number(tics.step));')
+   call put('      if (!(step > 0)) return ticks;')
+   call put('      level = timeLevel(step);')
+   call put('      hasStart = tics.start !== "";')
+   call put('      hasEnd = tics.end !== "";')
+   call put('    } else {')
+   call put('      ns = gnuplotStep(Math.abs(hi - lo));')
+   call put('      q = quantizeTimeTics(scale10(ns.m, ns.e), Math.abs(hi - lo));')
+   call put('      step = q.tic;')
+   call put('      level = q.level;')
+   call put('    }')
+   call put('    format = timeTickFormat(tics.format || "", level, lo, hi, timefmt);')
+   call put('    var lmin = Math.min(lo, hi), lmax = Math.max(lo, hi);')
+   call put('    start = hasStart ? Number(tics.start) : step * Math.floor(lmin / step);')
+   call put('    last = (hasEnd ? Number(tics.end) : step * Math.ceil(lmax / step)) + SIGNIF * step;')
+   call put('    if (step < Math.abs(lmax) + Math.abs(lmin)) {')
+   call put('      tmin = lmin - SIGNIF * step;')
+   call put('      tmax = lmax + SIGNIF * step;')
+   call put('    } else {')
+   call put('      tmin = lmin;')
+   call put('      tmax = lmax;')
+   call put('    }')
+   call put('    if ((tmax - tmin) / step > MAX_TICKS || last < start) return ticks;')
+   call put('    nsteps = Math.trunc((last - start) / step) + 1;')
+   call put('    miniend = step;')
+   call put('    if (typeof tics.minor === "number" && tics.minor > 1) ministep = step / tics.minor;')
+   call put('    else if (tics.minor === "auto") {')
+   call put('      ministep = autoTimeMinitics(level, step);')
+   call put('      miniend = 0.9 * step;')
+   call put('    }')
+   call put('    for (k = 0; k < nsteps; k++) {')
+   call put('      tic = start + k * step;')
+   call put('      internal = timeJustify(level, tic);')
+   call put('      if (internal > tmax) break;')
+   call put('      if (internal >= tmin) {')
+   call put('        value = Math.abs(internal) < step * SIGNIF ? 0 : internal;')
+   call put('        ticks.push({value: value, major: true, label: strftime(format, value), sup: ""});')
+   call put('      }')
+   call put('      if (ministep > 0) {')
+   call put('        for (mplace = ministep; mplace < miniend; mplace += ministep) {')
+   call put('          if (internal + mplace >= tmin && internal + mplace <= tmax &&')
+   call put('            internal + mplace >= start - step * SIGNIF && internal + mplace <= last) {')
+   call put('            ticks.push({value: internal + mplace, major: false, label: "", sup: ""});')
+   call put('          }')
+   call put('        }')
+   call put('      }')
+   call put('    }')
+   call put('    return ticks.sort(function (x, y) { return x.value - y.value; });')
+   call put('  }')
+   call put('')
+   call put('  // ---- enhanced text (mirror of foresight_enhanced): gnuplot''s markup as styled runs ----')
+   call put('')
+   call put('  // ---- font metrics (generated by scripts/gen_fonts.py: do not edit) ----')
+   call put('  // faces 1-8: Liberation Sans, Latin Modern Roman (regular, bold, italic, bold italic),')
+   call put('  // font units in fixed-width base 64 (A-Z a-z 0-9 + /): advances of the characters 32-126')
+   call put('  // then 160-255, 2 digits each (__: none); kerning of the ASCII pairs, 5 digits each')
+   call put('  // ((left - 32) * 95 + right - 32 in 3, the value + 2048 in 2)')
+   call put('  var FONT_UPM = [2048, 2048, 2048, 2048, 1000, 1000, 1000, 1000];')
+   call put('  var FONT_ADVANCE = [')
+   call put('    "I5I5LXRzRzcdVWGHKqKqMdSsI5KqI5I5RzRzRzRzRzRzRzRzRzRzI5I5SsSsSsRzgfVWVWXHXHVWTjY5XHI5QAVW" +')
+   call put('    "RzaqXHY5VWY5XHVWTjXHVWeNVWVWTjI5I5I5PBRzKqRzRzQARzRzI5RzRzHHHHQAHHaqRzRzRzRzKqQAI5RzQAXH" +')
+   call put('    "QAQAQAKsIUKsSsI5KqRzRzRzRzIURzKqXlL2RzSsKqXlRrMzRkKqKqKqScRMKqKqKqLsRzasasasTjVWVWVWVWVW" +')
+   call put('    "VWgAXHVWVWVWVWI5I5I5I5XHXHY5Y5Y5Y5Y5SsY5XHXHXHXHVWVWTjRzRzRzRzRzRzcdQARzRzRzRzI5I5I5I5Rz" +')
+   call put('    "RzRzRzRzRzRzRkTjRzRzRzRzQARzQA",')
+   call put('    "I5KqPLRzRzcdXHHnKqKqMdSsI5KqI5I5RzRzRzRzRzRzRzRzRzRzKqKqSsSsSsTjfNXHXHXHXHVWTjY5XHI5RzXH" +')
+   call put('    "TjaqXHY5VWY5XHVWTjXHVWeNVWVWTjKqI5KqSsRzKqRzTjRzTjRzKqTjTjI5I5RzI5cdTjTjTjTjMdRzKqTjRzY5" +')
+   call put('    "RzRzQAMdI9MdSsI5KqRzRzRzRzI9RzKqXlL2RzSsKqXlRrMzRkKqKqKqScRzKqKqKqLsRzasasasTjXHXHXHXHXH" +')
+   call put('    "XHgAXHVWVWVWVWI5I5I5I5XHXHY5Y5Y5Y5Y5SsY5XHXHXHXHVWVWTjRzRzRzRzRzRzcdRzRzRzRzRzI5I5I5I5Tj" +')
+   call put('    "TjTjTjTjTjTjRkTjTjTjTjTjRzTjRz",')
+   call put('    "I5I5LXRzRzcdVWGHKqKqMdSsI5KqI5I5RzRzRzRzRzRzRzRzRzRzI5I5SsSsSsRzgfVWVWXHXHVWTjY5XHI5QAVW" +')
+   call put('    "RzaqXHY5VWY5XHVWTjXHVWeNVWVWTjI5I5I5PBRzKqRzRzQARzRzI5RzRzHHHHQAHHaqRzRzRzRzKqQAI5RzQAXH" +')
+   call put('    "QAQAQAKsIUKsSsI5KqRzRzRzRzIURzKqXlL2RzSsKqXlRrMzRkKqKqKqScRMKqKqKqLsRzasasasTjVWVWVWVWVW" +')
+   call put('    "VWgAXHVWVWVWVWI5I5I5I5XHXHY5Y5Y5Y5Y5SsY5XHXHXHXHVWVWTjRzRzRzRzRzRzcdQARzRzRzRzI5I5I5I5Rz" +')
+   call put('    "RzRzRzRzRzRzRkTjRzRzRzRzQARzQA",')
+   call put('    "I5KqPLRzRzcdXHHnKqKqMdSsI5KqI5I5RzRzRzRzRzRzRzRzRzRzKqKqSsSsSsTjfNXHXHXHXHVWTjY5XHI5RzXH" +')
+   call put('    "TjaqXHY5VWY5XHVWTjXHVWeNVWVWTjKqI5KqSsRzKqRzTjRzTjRzKqTjTjI5I5RzI5cdTjTjTjTjMdRzKqTjRzY5" +')
+   call put('    "RzRzQAMdI9MdSsI5KqRzRzRzRzI9RzKqXlL2RzSsKqXlRrMzRkKqKqKqScRzKqKqKqLsRzasasasTjXHXHXHXHXH" +')
+   call put('    "XHgAXHVWVWVWVWI5I5I5I5XHXHY5Y5Y5Y5Y5SsY5XHXHXHXHVWVWTjRzRzRzRzRzRzcdRzRzRzRzRzI5I5I5I5Tj" +')
+   call put('    "TjTjTjTjTjTjRkTjTjTjTjTjRzTjRz",')
+   call put('    "FNEWF2NBH0NBMKEWGFGFH0MKEWFNEWH0H0H0H0H0H0H0H0H0H0H0EWEWMKMKMKHYMKLuLELSL8KpKNMRLuFpICMK" +')
+   call put('    "JxOVLuMKKpMKLgIsLSLuLuQELuLuJjEWH0EWIsLuH0H0IsG8IsG8EyH0IsEWEyIQEWNBIsH0IsIQGIGKGFIsIQLS" +')
+   call put('    "IQIQG8H0EWH0IsH0EWG8LuMKLuEWHkH0KrHBIsMKFNKrH0F3MKFnFnH0IsJjMKG8FuGjIsM5M5M5HYLuLuLuLuLu" +')
+   call put('    "LuOHLSKpKpKpKpFpFpFpFpL8LuMKMKMKMKMKMKMKLuLuLuLuLuJxH0H0H0H0H0H0H0LSG8G8G8G8G8EWEWEWEWH0" +')
+   call put('    "IsH0H0H0H0H0MKH0IsIsIsIsIQIsIQ",')
+   call put('    "F/FeHhO+I/O+N+E/G/G/I/N+E/F/E/I/I/I/I/I/I/I/I/I/I/I/E/E/N+N+N+IfN+NlMyM/NyL0LUOIOEG0JSOF" +')
+   call put('    "K0REOENgMSNgNfJ/MgN1NlSlNlNlK/E/I/E/IsNlI/IvJ/H/J/IPFfI/J/E/FfJfE/O+J/I/J/JfHaHGG/J/JfM/" +')
+   call put('    "JfJfH/I/E/I/IsI/FeH/NlN+NlE/K3I/KuHwJ/N+F/KuI/GvN+GdGdI/J/K/N+H/GhHiJ/PXPXPXIfNlNlNlNlNl" +')
+   call put('    "NlQSM/L0L0L0L0G0G0G0G0NyOENgNgNgNgNgN+N+N1N1N1N1NlLUJVIvIvIvIvIvIvM/H/IPIPIPIPE/E/E/E/I/" +')
+   call put('    "J/I/I/I/I/I/N+I/J/J/J/J/JfJ/Jf",')
+   call put('    "FmEzGRMyH0MyL/EzGZGZH/L/EzFmEzH/H/H/H/H/H/H/H/H/H/H/EzEzMKL/MKH/L/LnLALMLzKmKNMGLnGCINMB" +')
+   call put('    "JzOBLnL/KmL/LZIyLMLnLnPnLnLnJlEzH0EzIsLnH/H/HMHMH/HMEzHMH/EzEzHMEAMyIyH/H/HMGmGZFMIZHMKY" +')
+   call put('    "HQHmGZH0EWH0IsH/EzHMMBL/LnEWHqH/KrHZIyL/FmKrH/F/L/GCFnH/H/JjL/HMF3GtIyMnMnMnH/LnLnLnLnLn" +')
+   call put('    "LnNzLMKmKmKmKmGCGCGCGCLzLnL/L/L/L/L/L/L/LnLnLnLnLnJzIZH/H/H/H/H/H/LMHMHMHMHMHMEzEzEzEzH/" +')
+   call put('    "IyH/H/H/H/H/L/H/IZIZIZIZHmH/Hm",')
+   call put('    "GeGCIGOwI/OwN2FkHZHZJPN2FkGeFkJPJPJPJPJPJPJPJPJPJPJPFkFkN+N2N+JPN2NiMxM7NsL1LXN/OAHYJjN/" +')
+   call put('    "K6QxOANXMTNXNbKKMcNxNiSINiNiLFFkI/FkIsNiJPJPIUIUJPIUGQIUJPFkFkIUEpOwKKJPJPIUH2HnGBJtIUMA" +')
+   call put('    "IxIyHrI/E/I/IsJPGCIUNlN2NiE/KtJPKuIgKKN2GeKuJPG7N2G/GfJPJPK/N2IUGsHwKKPGPGPGJPNiNiNiNiNi" +')
+   call put('    "NiP/M7L1L1L1L1HYHYHYHYNsOANXNXNXNXNXN2N2NxNxNxNxNiLYKZJPJPJPJPJPJPM7IUIUIUIUIUFkFkFkFkJP" +')
+   call put('    "KKJPJPJPJPJPN2JPJtJtJtJtIyJPIy"')
+   call put('  ];')
+   call put('  var FONT_KERN = [')
+   call put('    "AAhePAA0fbAA5fbAZgdoAw/ePAxzdoAx1doAx2e0Ax4doAyVfbAyWfbAyYfbA4mcdA4ocdA47ePBBUe0BCIdo" +')
+   call put('    "BCKdoBCLdoBCNdoBCte0BHQfbBHcb4BHeb4BHxdoBLCfbBLEfbBLFfbBLHfbBNMfbBNYcdBNZePBNacdBNmcd" +')
+   call put('    "BNncdBNtdoBN7fbBONcdBOPcdBORcdBOVe0BObcdBOee0BOfcdBOhe0BOjePBOlePBQWdEBQXePBQYdEBQke0" +')
+   call put('    "BQle0BQrdoBRLdoBRPePBRTfbBRZePBRce0BRfe0BRje0BR1ePBR2fbBR3ePBSDfbBSEfbBSKe0BSqe0BSufb" +')
+   call put('    "BS4fbBS7fbBS+fbBTCfuBUnfbBUzb4BU0dEBU1b4BVBePBVCd7BVIdoBVodoBVsdEBVwe0BV2dEBV3doBV4dE" +')
+   call put('    "BV8ePBV9ePBpAfbB56ePB58ePB/2doB/4doCBVePCBXePCETdoCEVdo",')
+   call put('    "AAhe0AA5fbAZgePAw/e0AxzdoAx1doAx2ePAx4dEAyVe0AyWfbAyYe0A4mcdA4ocdA47ePBBUfbBCIdoBCKdo" +')
+   call put('    "BCLePBCNdEBCte0BHQfbBHcb4BHeb4BHxdoBLEfbBLFfbBLHe0BNYcdBNZePBNacdBNmcdBNncdBNtdoBN7fb" +')
+   call put('    "BONdoBOPdoBORdoBOVfbBObdoBOeePBOfdoBOhdoBOjdoBOldoBQWdEBQXePBQYdEBQkePBQlePBQrdoBRLeP" +')
+   call put('    "BRPePBRTfbBRZdoBRcePBRfe0BRje0BR1ePBR2fXBR3ePBSDfbBSEfbBSKePBSqe0BSufbBSyfuBS4fbBS7fb" +')
+   call put('    "BS+fbBTCfbBUnfbBUzcdBU0ePBU1cdBVBdoBVCdoBVIdEBVoePBVsePBVwe0BV2doBV3ePBV4doBV8ePBV9eP" +')
+   call put('    "B56ePB58ePB/2doB/4doCBVe0CBXe0CETdoCEVdo",')
+   call put('    "AAhe0AA5fbAZgdoAw/e0AxzdoAx1ePAx2fbAx4doAyVfbAyWfbAyYfuA4afbA4mb4A4ob4A47doBBUfbBCIdo" +')
+   call put('    "BCKePBCLe0BCNdEBCtfbBHQe0BHcb4BHeb4BHxdoBLCfbBLEfbBLFfbBLHe0BNYdEBNZdEBNadEBNmdoBNndo" +')
+   call put('    "BNtdoBN7fbBONdEBOPdEBORdEBOVfuBObdEBOedoBOfdEBOhdoBOjdoBOldoBQWdoBQXe0BQYdoBQkfbBQlfb" +')
+   call put('    "BQrePBRLe0BRPe0BRTfbBRZe0BRcfbBRffbBRjfbBR1e0BR2fbBR3e0BSKfbBSqfbBSufbBSyfuBUnfbBUzdE" +')
+   call put('    "BU0doBU1dEBVBe0BVCe0BVIePBVodoBVsePBVwfbBV2ePBV3ePBV4ePBV8e0BV9e0B56ePB57fbB58e0B/2do" +')
+   call put('    "B/4doCBVePCBXePCETdoCEVdo",')
+   call put('    "AAhe0AA5fbAZgdoAw/e0AxzdoAx1doAx2ePAx4doA4mcdA4ocdA47ePBBUfbBCIdoBCKePBCLePBCNdoBHQe0" +')
+   call put('    "BHcb4BHeb4BHxdoBLCfbBLFfbBLHfbBNYdoBNZePBNadoBNmdoBNndoBNtdoBN7fbBONe0BOPe0BORe0BOVfb" +')
+   call put('    "BObe0BOefbBOfe0BOhfbBOje0BOle0BQWdEBQXe0BQYdEBQke0BQle0BQrdoBRLe0BRPe0BRTe0BRZe0BRcfb" +')
+   call put('    "BRffbBRjfbBR1doBR2e0BR3doBSDe0BSEe0BSKePBSqfbBSufbBSyfuBS4fbBS7fbBS+fbBTCfbBUnfbBUzdE" +')
+   call put('    "BU0doBU1dEBVBePBVCePBVIdoBVoe0BVse0BVwe0BV2e0BV3e0BV4e0BV8e0BV9e0BpAfbB56ePB58ePB/2eP" +')
+   call put('    "B/4ePCBVe0CBXe0CETe0CEVe0",')
+   call put('    "AxifkAxmfkAxufkAxwfkAxzetAx0fkAx1eRAx2eRAx4etAyCfkAyDfkAyEfkAyOfkAyQfkAyTfkAyUfkAyVeR" +')
+   call put('    "AyWetAyYetA19fkA2SfkA2TfkA2UfkA2VfkA47eRA49fkA5BfkA5JfkA5LfkA5betA5detA5eetA5fetA5het" +')
+   call put('    "A5netA5oetA5petA5qetA5setA5tetA5vetA5wetA5xetA5zetA50etA9ggcBAYfkBAcfkBAmfkBBEfkBBLet" +')
+   call put('    "BBMfkBCIetBCKeRBCLeRBCNetBGSfkBGnfkBGofkBGpfkBGqfkBHcetBHeetBHxetBIRfkBIVfkBIffkBKxfk" +')
+   call put('    "BK1fkBK9fkBK/fkBLCetBLDfkBLEeRBLFeRBLHetBLifkBLjfkBLkfkBLlfkBLnfkBNtetBONetBOPetBOQet" +')
+   call put('    "BORetBOTetBOaetBObetBOcetBOeetBOfetBOhetBOietBOjetBOketBOlfkBOmetBQreRBQtfkBQxfkBQ5fk" +')
+   call put('    "BQ7fkBRLetBRNetBROetBRPetBRRetBRXetBRYetBRZetBRaetBRcetBRdetBRfetBRgetBRhetBRjetBRket" +')
+   call put('    "BSKeRBSMfkBSQfkBSYfkBSafkBSqetBSsetBStetBSuetBSwetBS2etBS3etBS4etBS5etBS7etBS8etBS+et" +')
+   call put('    "BS/etBTAetBTCetBTDetBTrfkBTvfkBT3fkBT5fkBVIetBVoetBVqetBVretBVsetBVuetBV1etBV2etBV3et" +')
+   call put('    "BV5etBV6etBV8etBV9etBV+etBV/etBWBetBhpgcBh1fkBh2fkBh4fkBjBgcBjCgcBjDgcBjIgcBjNgcBjPgc" +')
+   call put('    "BjUfkBjVfkBjWfkBjXfkBklfkBkofkBnRetBn7gcBoDgcBoZgcBo3gcBqjgcBruetBrvetBr6fkBsMfkBsNfk" +')
+   call put('    "BsOfkBsPfkBsRfkBwLetBwMetBwYfkBwafkBwkfkBzJetBzKetBzVfkBznfkBzofkBzpfkBzqfkBzsfkB0oet" +')
+   call put('    "B0petB00fkB1GfkB1HfkB1IfkB1JfkB1LfkB2UgcB2VgcB2WgcB2bgcB2ggcB2igcB2nfkB2ofkB2pfkB2qfk" +')
+   call put('    "B3zgcB30gcB31gcB36gcB3/gcB4BgcB4GfkB4HfkB4IfkB4JfkB+DfkB+FfkB/ifkCArfICAtfkCAvfkCA5fk" +')
+   call put('    "CCKfkCCMfkCCOfkCCYfkCETetCEVetCFIfkCFMfkCFWfk",')
+   call put('    "AxifgAxmfgAxufgAxwfgAxzegAx0fgAx1eAAx2eAAx4egAyCfgAyDfgAyEfgAyOfgAyQfgAyTfgAyUfgAyVeA" +')
+   call put('    "AyWegAyYegA19fgA2SfgA2TfgA2UfgA2VfgA47eAA49fgA5BfgA5JfgA5LfgA5begA5degA5eegA5fegA5heg" +')
+   call put('    "A5negA5oegA5pegA5qegA5segA5tegA5vegA5wegA5xegA5zegA50egA9gggBAYfgBAcfgBAmfgBBEfgBBLeg" +')
+   call put('    "BBMfgBCIegBCKeABCLeABCNegBGSfgBGnfgBGofgBGpfgBGqfgBHcegBHeegBHxegBIRfgBIVfgBIffgBKxfg" +')
+   call put('    "BK1fgBK9fgBK/fgBLCegBLDfgBLEeABLFeABLHegBLifgBLjfgBLkfgBLlfgBLnfgBNtegBONegBOPegBOQeg" +')
+   call put('    "BORegBOTegBOaegBObegBOcegBOeegBOfegBOhegBOiegBOjegBOkegBOlfgBOmegBQreABQtfgBQxfgBQ5fg" +')
+   call put('    "BQ7fgBRLegBRNegBROegBRPegBRRegBRXegBRYegBRZegBRaegBRcegBRdegBRfegBRgegBRhegBRjegBRkeg" +')
+   call put('    "BSKeABSMfgBSQfgBSYfgBSafgBSqegBSsegBStegBSuegBSwegBS2egBS3egBS4egBS5egBS7egBS8egBS+eg" +')
+   call put('    "BS/egBTAegBTCegBTDegBTrfgBTvfgBT3fgBT5fgBVIegBVoegBVqegBVregBVsegBVuegBV1egBV2egBV3eg" +')
+   call put('    "BV5egBV6egBV8egBV9egBV+egBV/egBWBegBhpggBh1fgBh2fgBh4fgBjBggBjCggBjDggBjIggBjNggBjPgg" +')
+   call put('    "BjUfgBjVfgBjWfgBjXfgBklfgBkofgBnRegBn7ggBoDggBoZggBo3ggBqjggBruegBrvegBr6fgBsMfgBsNfg" +')
+   call put('    "BsOfgBsPfgBsRfgBwLegBwMegBwYfgBwafgBwkfgBzJegBzKegBzVfgBznfgBzofgBzpfgBzqfgBzsfgB0oeg" +')
+   call put('    "B0pegB00fgB1GfgB1HfgB1IfgB1JfgB1LfgB2UggB2VggB2WggB2bggB2gggB2iggB2nfgB2ofgB2pfgB2qfg" +')
+   call put('    "B3zggB30ggB31ggB36ggB3/ggB4BggB4GfgB4HfgB4IfgB4JfgB+DfgB+FfgB/ifgCArfACAtfgCAvfgCA5fg" +')
+   call put('    "CCKfgCCMfgCCOfgCCYfgCETegCEVegCFIfgCFMfgCFWfg",')
+   call put('    "AxifNAxmfNAxufNAxwfNAxzezAx0fNAx1eaAx2eaAx4ezAyAfNAyBfNAyCfNAyDfNAyEfNAyGfNAyHfmAyIfa" +')
+   call put('    "AyJfaAyKfmAyLfaAyMfNAyNfNAyOfNAyPfaAyQfNAyRfNAySfNAyTfNAyUfNAyVfNAyWfNAyYfNAyZfNA19fm" +')
+   call put('    "A2SfmA2TfmA2UfmA2VfmA47eaA49fmA5BfmA5JfmA5LfmA5bezA5fezA5oezA5pezA5sezA5vezA5wezBAYfN" +')
+   call put('    "BAcfNBAkfNBAmfNBA2fNBA4fNBA5fNBA6fNBA8fNBA+fNBA/fNBBCfNBBDfNBBEfNBBFfNBBHfNBBIfNBBKfN" +')
+   call put('    "BBLfNBBMfNBBNfNBBOfNBBPfNBCIezBCKeaBCLeaBCNezBCVfNBCXfNBCYfNBCZfNBCbfNBCjfNBClfNBGSfm" +')
+   call put('    "BGnfmBGofmBGpfmBGqfmBHxezBKxfmBK1fmBK9fmBK/fmBLCezBLDfmBLEeaBLFeaBLHezBLPfNBLQfmBLRfN" +')
+   call put('    "BLSfNBLTfNBLVfNBLWfmBLXfmBLZfmBLafmBLbfmBLcfmBLdfNBLffNBLgfmBLifmBLjfmBLkfmBLlfmBNtez" +')
+   call put('    "BONezBOPezBOQezBORezBOTezBOZezBOaezBObezBOcezBOeezBOfezBOhezBOiezBOlezBOmezBPOfmBPSfm" +')
+   call put('    "BPafmBPcfmBPsfNBPufNBPvfNBPwfNBPyfNBP1fmBP6fNBP+fNBQFfNBQreaBQtfaBQxfaBQ5faBQ7faBRLez" +')
+   call put('    "BRNezBROezBRPezBRRezBRTfaBRUfaBRXezBRYezBRZezBRaezBRcezBRdezBRefaBRfezBRgezBRjezBRkez" +')
+   call put('    "BSKeaBSMfmBSQfmBSYfmBSafmBSqezBSuezBS3ezBS4ezBS7ezBS+ezBS/ezBTrfmBTvfmBT3fmBT5fmBVIez" +')
+   call put('    "BVoezBVsezBV2ezBV5ezBV8ezBi/fNBjBfNBjCfNBjDfNBjFfNBjNfNBjPfNBkefNBkgfNBkhfNBkifNBkkfN" +')
+   call put('    "BksfNBkufNBmIgzBnRezBncfNBnefNBnffNBngfNBnifNBnqfNBnsfNBn7gzBoDgzBoZgzBo3gzByAhNB2SfN" +')
+   call put('    "B2UfNB2VfNB2WfNB2YfNB2gfNB2ifNB3xfNB3zfNB30fNB31fNB33fNB3/fNB4BfNB6vfNB6xfNB6yfNB6zfN" +')
+   call put('    "B61fNB69fNB6/fNCCVgz",')
+   call put('    "AxifFAxmfFAxufFAxwfFAxzeoAx0fFAx1eKAx2eKAx4eoAyAfFAyBfFAyCfFAyDfFAyEfFAyGfFAyHfjAyIfU" +')
+   call put('    "AyJfUAyKfjAyLfUAyMfFAyNfFAyOfFAyPfUAyQfFAyRfFAySfFAyTfFAyUfFAyVfFAyWfFAyYfFAyZfFA19fj" +')
+   call put('    "A2SfjA2TfjA2UfjA2VfjA47eKA49fjA5BfjA5JfjA5LfjA5beoA5feoA5oeoA5peoA5seoA5veoA5weoBAYfF" +')
+   call put('    "BAcfFBAkfFBAmfFBA2fFBA4fFBA5fFBA6fFBA8fFBA+fFBA/fFBBCfFBBDfFBBEfFBBFfFBBHfFBBIfFBBKfF" +')
+   call put('    "BBLfFBBMfFBBNfFBBOfFBBPfFBCIeoBCKeKBCLeKBCNeoBCVfFBCXfFBCYfFBCZfFBCbfFBCjfFBClfFBGSfj" +')
+   call put('    "BGnfjBGofjBGpfjBGqfjBHxeoBKxfjBK1fjBK9fjBK/fjBLCeoBLDfjBLEeKBLFeKBLHeoBLPfFBLQfjBLRfF" +')
+   call put('    "BLSfFBLTfFBLVfFBLWfjBLXfjBLZfjBLafjBLbfjBLcfjBLdfFBLffFBLgfjBLifjBLjfjBLkfjBLlfjBNteo" +')
+   call put('    "BONeoBOPeoBOQeoBOReoBOTeoBOZeoBOaeoBObeoBOceoBOeeoBOfeoBOheoBOieoBOleoBOmeoBPOfjBPSfj" +')
+   call put('    "BPafjBPcfjBPsfFBPufFBPvfFBPwfFBPyfFBP1fjBP6fFBP+fFBQFfFBQreKBQtfUBQxfUBQ5fUBQ7fUBRLeo" +')
+   call put('    "BRNeoBROeoBRPeoBRReoBRTfUBRUfUBRXeoBRYeoBRZeoBRaeoBRceoBRdeoBRefUBRfeoBRgeoBRjeoBRkeo" +')
+   call put('    "BSKeKBSMfjBSQfjBSYfjBSafjBSqeoBSueoBS3eoBS4eoBS7eoBS+eoBS/eoBTrfjBTvfjBT3fjBT5fjBVIeo" +')
+   call put('    "BVoeoBVseoBV2eoBV5eoBV8eoBi/fFBjBfFBjCfFBjDfFBjFfFBjNfFBjPfFBkefFBkgfFBkhfFBkifFBkkfF" +')
+   call put('    "BksfFBkufFBmIg7BnReoBncfFBnefFBnffFBngfFBnifFBnqfFBnsfFBn7g7BoDg7BoZg7Bo3g7ByAhYB2SfF" +')
+   call put('    "B2UfFB2VfFB2WfFB2YfFB2gfFB2ifFB3xfFB3zfFB30fFB31fFB33fFB3/fFB4BfFB6vfFB6xfFB6yfFB6zfF" +')
+   call put('    "B61fFB69fFB6/fFCCVg7"')
+   call put('  ];')
+   call put('  // ---- end of font metrics ----')
+   call put('')
+   call put('  // the faces'' tables (mirror of foresight_fontdata), read once: advances by code point and')
+   call put('  // kerning by pair (left * 65536 + right), font units')
+   call put('  var fontFaces = null;')
+   call put('  function faceTables() {')
+   call put('    var DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";')
+   call put('    function number(text, at, width) {')
+   call put('      for (var n = 0, k = 0; k < width; k++) n = 64 * n + DIGITS.indexOf(text[at + k]);')
+   call put('      return n;')
+   call put('    }')
+   call put('    if (fontFaces) return fontFaces;')
+   call put('    fontFaces = FONT_UPM.map(function (upm, f) {')
+   call put('      var advance = {}, kern = {}, a = FONT_ADVANCE[f], p = FONT_KERN[f], k, key;')
+   call put('      for (k = 0; k < a.length; k += 2) {')
+   call put('        if (a[k] !== "_") advance[k < 190 ? k / 2 + 32 : k / 2 + 65] = number(a, k, 2);')
+   call put('      }')
+   call put('      for (k = 0; k < p.length; k += 5) {')
+   call put('        key = number(p, k, 3);')
+   call put('        kern[(Math.floor(key / 95) + 32) * 65536 + key % 95 + 32] = number(p, k + 3, 2) - 2048;')
+   call put('      }')
+   call put('      return {upm: upm, advance: advance, kern: kern};')
+   call put('    });')
+   call put('    return fontFaces;')
+   call put('  }')
+   call put('')
+   call put('  // the compiled-in face (1-8) of a CSS family, weight and style (mirror of family_face and')
+   call put('  // face_of): Latin Modern Roman for the serif names, Liberation Sans for every other family')
+   call put('  var SERIF_FAMILIES = ["serif", "latinmodernroman", "latinmodern", "lmroman", "lmroman10",')
+   call put('    "cmuserif", "computermodern"];')
+   call put('  function faceOf(family, bold, italic) {')
+   call put('    var key = String(family || "").toLowerCase().replace(/[ ''"]/g, "");')
+   call put('    return (SERIF_FAMILIES.indexOf(key) >= 0 ? 5 : 1) + (bold ? 1 : 0) + (italic ? 2 : 0);')
+   call put('  }')
+   call put('')
+   call put('  // the width of `text` in `face` at `size` (mirror of text_advance): advances and kerning; a')
+   call put('  // character a sans face lacks from the serif face of the same style, one no face has 0.556 em')
+   call put('  // (the viewer knows the characters 32-126 and 160-255, kerning ASCII pairs only)')
+   call put('  function textWidth(text, face, size) {')
+   call put('    var t = faceTables(), f = t[face - 1], other = face <= 4 ? t[face + 3] : null;')
+   call put('    var units = 0, em = 0, prev = 0;')
+   call put('    Array.from(text).forEach(function (ch) {')
+   call put('      var code = ch.codePointAt(0), a = f.advance[code];')
+   call put('      if (a === undefined) {')
+   call put('        prev = 0;')
+   call put('        em += other && other.advance[code] !== undefined ? other.advance[code] / other.upm : 0.556;')
+   call put('        return;')
+   call put('      }')
+   call put('      units += a + (prev ? f.kern[prev * 65536 + code] || 0 : 0);')
+   call put('      prev = code;')
+   call put('    });')
+   call put('    return size * (units / f.upm + em);')
+   call put('  }')
+   call put('')
+   call put('  // the face of a run (mirror of run_face): its family if set, else the base face''s; bold or')
+   call put('  // italic if the run or the base face is')
+   call put('  function runFace(r, base) {')
+   call put('    var family = r.family ? (faceOf(r.family) > 4 ? 2 : 1) : Math.floor((base - 1) / 4) + 1;')
+   call put('    var style = ((base - 1) % 4) | (r.bold ? 1 : 0) | (r.italic ? 2 : 0);')
+   call put('    return 4 * (family - 1) + style + 1;')
+   call put('  }')
+   call put('  var LATIN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";')
+   call put('  var GREEK = [945, 946, 967, 948, 949, 966, 947, 951, 953, 981, 954, 955, 956, 957, 959, 960,')
+   call put('    952, 961, 963, 964, 965, 982, 969, 958, 968, 950, 913, 914, 935, 916, 917, 934, 915, 919, 921,')
+   call put('    977, 922, 923, 924, 925, 927, 928, 920, 929, 931, 932, 933, 962, 937, 926, 936, 918];')
+   call put('')
+   call put('  // the characters 160-255 in the Symbol font (Adobe''s encoding): its symbols')
+   call put('  var HIGH = [8364, 978, 8242, 8804, 8260, 8734, 402, 9827, 9830, 9829, 9824, 8596, 8592, 8593,')
+   call put('    8594, 8595, 176, 177, 8243, 8805, 215, 8733, 8706, 8226, 247, 8800, 8801, 8776, 8230, 9168,')
+   call put('    9135, 8629, 8501, 8465, 8476, 8472, 8855, 8853, 8709, 8745, 8746, 8835, 8839, 8836, 8834,')
+   call put('    8838, 8712, 8713, 8736, 8711, 174, 169, 8482, 8719, 8730, 8901, 172, 8743, 8744, 8660, 8656,')
+   call put('    8657, 8658, 8659, 9674, 9001, 174, 169, 8482, 8721, 9115, 9116, 9117, 9121, 9122, 9123, 9127,')
+   call put('    9128, 9129, 9130, 0, 9002, 8747, 8992, 9134, 8993, 9118, 9119, 9120, 9124, 9125, 9126, 9131,')
+   call put('    9132, 9133, 0];')
+   call put('')
+   call put('  // whether `text` holds a character of the markup')
+   call put('  function hasMarkup(text) { return /[\^_{}@&~\\]/.test(text); }')
+   call put('')
+   call put('  // the letters of the Symbol font (Adobe''s encoding) as the Greek letters, the characters 160-255')
+   call put('  // as its symbols')
+   call put('  function greek(text) {')
+   call put('    return Array.from(text).map(function (c) {')
+   call put('      var k = LATIN.indexOf(c), code = c.codePointAt(0);')
+   call put('      if (k < 0 && code >= 160 && code <= 255 && HIGH[code - 160] > 0) {')
+   call put('        return String.fromCodePoint(HIGH[code - 160]);')
+   call put('      }')
+   call put('      return k < 0 ? c : String.fromCodePoint(GREEK[k]);')
+   call put('    }).join("");')
+   call put('  }')
+   call put('')
+   call put('  // the leading decimal number of `text`, 0 if none (mirror of number_of)')
+   call put('  function numberOf(text) {')
+   call put('    var m = /^[0-9.+\-eE]*/.exec(text)[0], v = Number(m);')
+   call put('    return m && isFinite(v) ? v : 0;')
+   call put('  }')
+   call put('')
+   call put('  // width of `runs` [base size], each run in its face (base: the face of the text, 1 if none):')
+   call put('  // phantom runs take none unless `all` (mirror of runs_width)')
+   call put('  function runsWidth(runs, all, base) {')
+   call put('    var face = base || 1;')
+   call put('    return runs.reduce(function (w, r) {')
+   call put('      return w - r.back + (all || !r.phantom ?')
+   call put('        textWidth(r.symbol ? greek(r.text) : r.text, runFace(r, face), r.size) : 0);')
+   call put('    }, 0);')
+   call put('  }')
+   call put('')
+   call put('  // the width [px] of a tick label (mirror of the svg device''s text_width): in the axis'' font,')
+   call put('  // the page''s family if it names none, at its size or the page''s `fs`; enhanced text by its')
+   call put('  // runs; the superscript at 0.75 size')
+   call put('  function labelWidth(tick, tics, fs, markup, pageFamily) {')
+   call put('    var font = (tics && tics.font) || {};')
+   call put('    var face = faceOf(font.family || pageFamily, font.bold, font.italic);')
+   call put('    var size = font.size > 0 ? font.size : fs, text = String(tick.label);')
+   call put('    var w = markup && hasMarkup(text) ?')
+   call put('      Math.max(0, runsWidth(enhancedRuns(text), true, face)) * size : textWidth(text, face, size);')
+   call put('    return w + (tick.sup ? textWidth(tick.sup, face, 0.75 * size) : 0);')
+   call put('  }')
+   call put('')
+   call put('  // the runs of the enhanced `text`:')
+   call put('  // {text, size, shift, back, bold, italic, hidden, phantom, family, symbol (Latin `text`)}')
+   call put('  function enhancedRuns(text) {')
+   call put('    var c = Array.from(text), at = {pos: 0}, runs = [];')
+   call put('    var base = {size: 1, shift: 0, bold: false, italic: false, hidden: false, phantom: false,')
+   call put('      symbol: false, family: ""};')
+   call put('')
+   call put('    function copy(state) { return Object.assign({}, state); }')
+   call put('')
+   call put('    function put(piece, state) {')
+   call put('      var last = runs[runs.length - 1];')
+   call put('      if (last && last.size === state.size && last.shift === state.shift &&')
+   call put('        last.bold === state.bold && last.italic === state.italic && last.hidden === state.hidden &&')
+   call put('        last.phantom === state.phantom && !state.phantom && last.family === state.family &&')
+   call put('        last.symbol === state.symbol) {')
+   call put('        last.text += piece;')
+   call put('        return;')
+   call put('      }')
+   call put('      runs.push({text: piece, size: state.size, shift: state.shift, back: 0, bold: state.bold,')
+   call put('        italic: state.italic, hidden: state.hidden, phantom: state.phantom, family: state.family,')
+   call put('        symbol: state.symbol});')
+   call put('    }')
+   call put('')
+   call put('    function sequence(state, group) {')
+   call put('      while (at.pos < c.length) {')
+   call put('        if (group && c[at.pos] === "}") { at.pos++; return; }')
+   call put('        element(state);')
+   call put('      }')
+   call put('    }')
+   call put('')
+   call put('    // `/Font:Bold:Italic=N` or `/*F` after `{`: the style')
+   call put('    function fontSpec(state) {')
+   call put('      var j = at.pos, spec, k, v, name;')
+   call put('      while (j < c.length && c[j] !== " " && c[j] !== "}") j++;')
+   call put('      spec = c.slice(at.pos + 1, j).join("");')
+   call put('      at.pos = j;')
+   call put('      if (c[at.pos] === " ") at.pos++;')
+   call put('      k = spec.search(/[=*]/);')
+   call put('      if (k >= 0) {')
+   call put('        v = numberOf(spec.slice(k + 1));')
+   call put('        if (v > 0) state.size = spec[k] === "*" ? state.size * v : v / 12;')
+   call put('        spec = spec.slice(0, k);')
+   call put('      }')
+   call put('      if (spec.indexOf(":Bold") >= 0) state.bold = true;')
+   call put('      if (spec.indexOf(":Italic") >= 0) state.italic = true;')
+   call put('      name = spec.split(":")[0];')
+   call put('      if (name === "Symbol") state.symbol = true;')
+   call put('      else if (name) state.family = name;')
+   call put('    }')
+   call put('')
+   call put('    function element(state) {')
+   call put('      var inner, first, w, raise, m;')
+   call put('      switch (c[at.pos]) {')
+   call put('        case "\\":')
+   call put('          // gnuplot''s \U+hhhh: the character of that code point (its hex digits read greedily)')
+   call put('          if (c[at.pos + 1] === "U" && c[at.pos + 2] === "+" &&')
+   call put('            /[0-9a-fA-F]/.test(c[at.pos + 3] || "")) {')
+   call put('            m = at.pos + 3;')
+   call put('            w = 0;')
+   call put('            while (m < c.length && /[0-9a-fA-F]/.test(c[m])) {')
+   call put('              if (w < 16777216) w = 16 * w + parseInt(c[m], 16);')
+   call put('              m++;')
+   call put('            }')
+   call put('            put(String.fromCodePoint(w <= 0x10FFFF ? w : 0xFFFD), state);')
+   call put('            at.pos = m;')
+   call put('            break;')
+   call put('          }')
+   call put('          if (at.pos < c.length - 1) at.pos++;')
+   call put('          put(c[at.pos], state);')
+   call put('          at.pos++;')
+   call put('          break;')
+   call put('        case "^":')
+   call put('        case "_":')
+   call put('          inner = copy(state);')
+   call put('          inner.size = 0.8 * state.size;')
+   call put('          inner.shift = state.shift + (c[at.pos] === "^" ? 0.5 : -0.3) * state.size;')
+   call put('          at.pos++;')
+   call put('          if (at.pos < c.length) element(inner);')
+   call put('          break;')
+   call put('        case "{":')
+   call put('          at.pos++;')
+   call put('          inner = copy(state);')
+   call put('          if (c[at.pos] === "/") fontSpec(inner);')
+   call put('          sequence(inner, true);')
+   call put('          break;')
+   call put('        case "@":')
+   call put('          // the next element takes no room: the one after it steps back over it')
+   call put('          inner = copy(state);')
+   call put('          inner.phantom = true;')
+   call put('          at.pos++;')
+   call put('          first = runs.length;')
+   call put('          if (at.pos < c.length) element(inner);')
+   call put('          w = runsWidth(runs.slice(first), true);')
+   call put('          if (at.pos < c.length) {')
+   call put('            first = runs.length;')
+   call put('            element(state);')
+   call put('            if (first < runs.length) runs[first].back += w;')
+   call put('          }')
+   call put('          break;')
+   call put('        case "&":')
+   call put('          // the next element invisible, its room kept')
+   call put('          inner = copy(state);')
+   call put('          inner.hidden = true;')
+   call put('          at.pos++;')
+   call put('          if (at.pos < c.length) element(inner);')
+   call put('          break;')
+   call put('        case "~":')
+   call put('          // ~a{.8-}: the second element over the first, raised by the fraction of the size')
+   call put('          at.pos++;')
+   call put('          first = runs.length;')
+   call put('          if (at.pos < c.length) element(state);')
+   call put('          w = runsWidth(runs.slice(first));')
+   call put('          if (at.pos < c.length) {')
+   call put('            raise = 0;')
+   call put('            inner = copy(state);')
+   call put('            if (c[at.pos] === "{") {')
+   call put('              at.pos++;')
+   call put('              m = /^[+\-]?[0-9.]*/.exec(c.slice(at.pos).join(""))[0];')
+   call put('              if (/[0-9]/.test(m)) {')
+   call put('                raise = numberOf(m);')
+   call put('                at.pos += m.length;')
+   call put('              }')
+   call put('              inner.shift = state.shift + raise * state.size;')
+   call put('              first = runs.length;')
+   call put('              sequence(inner, true);')
+   call put('            } else {')
+   call put('              first = runs.length;')
+   call put('              element(inner);')
+   call put('            }')
+   call put('            if (first < runs.length) {')
+   call put('              runs[first].back += w;')
+   call put('              runs[runs.length - 1].phantom = true;')
+   call put('            }')
+   call put('          }')
+   call put('          break;')
+   call put('        default:')
+   call put('          put(c[at.pos], state);')
+   call put('          at.pos++;')
+   call put('      }')
+   call put('    }')
+   call put('')
+   call put('    sequence(base, false);')
+   call put('    return runs;')
+   call put('  }')
+   call put('')
+   call put('  // `v` with two decimals, no trailing zeros (mirror of fixed)')
+   call put('  function fixed(v) { return String(Number(v.toFixed(2))); }')
+   call put('')
+   call put('  // the <tspan> attributes and texts of the runs at `fontSize` [px] (mirror of markup_svg; one')
+   call put('  // span with no attribute is the text alone), the Symbol font as the Greek letters')
+   call put('  function runsSpans(runs, fontSize) {')
+   call put('    var shift = 0;')
+   call put('    return runs.map(function (r) {')
+   call put('      var a = {};')
+   call put('      if (r.size !== 1) a["font-size"] = fixed(r.size * fontSize);')
+   call put('      if (r.back !== 0) a.dx = fixed(-r.back * fontSize);')
+   call put('      if (r.shift !== shift) a.dy = fixed(-(r.shift - shift) * fontSize);')
+   call put('      if (r.bold) a["font-weight"] = "bold";')
+   call put('      if (r.italic) a["font-style"] = "italic";')
+   call put('      if (r.family) a["font-family"] = r.family;')
+   call put('      if (r.hidden) a.fill = "none";')
+   call put('      shift = r.shift;')
+   call put('      return {attributes: a, text: r.symbol ? greek(r.text) : r.text};')
+   call put('    });')
+   call put('  }')
+   call put('')
+   call put('  // ---- 3D views: a 3D panel''s scene re-projected by the mouse (mirror of foresight_view3d) ----')
+   call put('')
+   call put('  // gnuplot''s trans_mat of a view (view3d_setup): rot_z, then rot_x, then half the scale, then')
+   call put('  // the azimuth; row vectors, 4 x 4')
+   call put('  function view3dMatrix(rotX, rotZ, scale, azimuth) {')
+   call put('    function unit() { return [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]; }')
+   call put('    function mul(a, b) {')
+   call put('      var r = unit(), i, j, k;')
+   call put('      for (i = 0; i < 4; i++) {')
+   call put('        for (j = 0; j < 4; j++) {')
+   call put('          r[i][j] = 0;')
+   call put('          for (k = 0; k < 4; k++) r[i][j] += a[i][k] * b[k][j];')
+   call put('        }')
+   call put('      }')
+   call put('      return r;')
+   call put('    }')
+   call put('    function rz(a) {')
+   call put('      var c = Math.cos(a * Math.PI / 180), s = Math.sin(a * Math.PI / 180), r = unit();')
+   call put('      r[0][0] = c; r[0][1] = -s; r[1][0] = s; r[1][1] = c;')
+   call put('      return r;')
+   call put('    }')
+   call put('    function rx(a) {')
+   call put('      var c = Math.cos(a * Math.PI / 180), s = Math.sin(a * Math.PI / 180), r = unit();')
+   call put('      r[1][1] = c; r[1][2] = -s; r[2][1] = s; r[2][2] = c;')
+   call put('      return r;')
+   call put('    }')
+   call put('    var m = mul(rz(rotZ), rx(rotX)), half = unit();')
+   call put('    half[0][0] = half[1][1] = half[2][2] = scale / 2;')
+   call put('    m = mul(m, half);')
+   call put('    if (azimuth) m = mul(m, rz(azimuth));')
+   call put('    return m;')
+   call put('  }')
+   call put('')
+   call put('  // the view coordinates of the box point p (normalized, -1..1 over the box; view3d_xyz)')
+   call put('  function view3dPoint(m, p) {')
+   call put('    var r = [0, 0, 0, 0], i;')
+   call put('    for (i = 0; i < 4; i++) r[i] = m[3][i] + p[0] * m[0][i] + p[1] * m[1][i] + p[2] * m[2][i];')
+   call put('    if (r[3] === 0) r[3] = 1e-5;')
+   call put('    return [r[0] / r[3], r[1] / r[3], r[2] / r[3]];')
+   call put('  }')
+   call put('')
+   call put('  // the page position [px, y down] of the view point v in the frame f = [xmiddle, ymiddle,')
+   call put('  // xscaler, yscaler, height] (terminal units, page height px; view3d_page)')
+   call put('  function view3dPage(f, v) {')
+   call put('    return [(v[0] * f[2] + f[0]) * 0.01, f[4] - (v[1] * f[3] + f[1]) * 0.01];')
+   call put('  }')
+   call put('')
+   call put('  // the draw list of a scene at the view (rotX, rotZ): every segment, polygon, point and text')
+   call put('  // projected, farthest first (the view z, nearest largest), as a painter draws them. A scene:')
+   call put('  // {v: [rot_x, rot_z, scale, azimuth], f: frame, l: [[color, width, dash, [x, y, z, ...]]],')
+   call put('  // q: [[fill, stroke, [x, y, z, ...]]], p: [[color, size, [x, y, z, ...]]],')
+   call put('  // t: [[text, x, y, z, anchor, color]]}')
+   call put('  function sceneDrawList(scene, rotX, rotZ) {')
+   call put('    var m = view3dMatrix(rotX, rotZ, scene.v[2], scene.v[3]), ops = [];')
+   call put('    function project(xyz, k) {')
+   call put('      var v = view3dPoint(m, [xyz[k], xyz[k + 1], xyz[k + 2]]);')
+   call put('      return {page: view3dPage(scene.f, v), z: v[2]};')
+   call put('    }')
+   call put('    (scene.l || []).forEach(function (line) {')
+   call put('      var xyz = line[3], k, a, b;')
+   call put('      for (k = 0; k + 5 < xyz.length; k += 3) {')
+   call put('        a = project(xyz, k);')
+   call put('        b = project(xyz, k + 3);')
+   call put('        ops.push({kind: "l", depth: (a.z + b.z) / 2, color: line[0], width: line[1],')
+   call put('          dash: line[2], points: [a.page, b.page]});')
+   call put('      }')
+   call put('    });')
+   call put('    (scene.q || []).forEach(function (poly) {')
+   call put('      var xyz = poly[2], pts = [], depth = 0, k, a;')
+   call put('      for (k = 0; k + 2 < xyz.length; k += 3) {')
+   call put('        a = project(xyz, k);')
+   call put('        pts.push(a.page);')
+   call put('        depth += a.z;')
+   call put('      }')
+   call put('      ops.push({kind: "q", depth: depth / pts.length, fill: poly[0], stroke: poly[1],')
+   call put('        points: pts});')
+   call put('    });')
+   call put('    (scene.p || []).forEach(function (mark) {')
+   call put('      var xyz = mark[2], k, a;')
+   call put('      for (k = 0; k + 2 < xyz.length; k += 3) {')
+   call put('        a = project(xyz, k);')
+   call put('        ops.push({kind: "p", depth: a.z, color: mark[0], size: mark[1], points: [a.page]});')
+   call put('      }')
+   call put('    });')
+   call put('    (scene.t || []).forEach(function (text) {')
+   call put('      var a = project(text, 1);')
+   call put('      // texts last: over the data, as the labels of the box')
+   call put('      ops.push({kind: "t", depth: Infinity, text: text[0], anchor: text[4], color: text[5],')
+   call put('        points: [a.page]});')
+   call put('    });')
+   call put('    ops.sort(function (a, b) { return a.depth - b.depth; });')
+   call put('    return ops;')
+   call put('  }')
+   call put('')
+   call put('  // gnuplot''s drag rotation (mouse.c): rot_x follows the vertical motion, 360 degrees a page')
+   call put('  // height (up: larger), rot_z the horizontal one against it, both rounded and wrapped to')
+   call put('  // [0, 360)')
+   call put('  function dragView(start, dx, dy, width, height) {')
+   call put('    var rx = Math.floor(0.5 + ((start[0] - 360 * dy / height) % 360));')
+   call put('    var rz = Math.floor(0.5 + ((start[1] - 360 * dx / width) % 360));')
+   call put('    if (rx < 0) rx += 360;')
+   call put('    if (rz < 0) rz += 360;')
+   call put('    return [rx, rz];')
+   call put('  }')
+   call put('')
+   call put('  var core = {niceStep: niceStep, gnuplotStep: gnuplotStep,')
+   call put('    decimalStr: decimalStr, linearTicks: linearTicks,')
+   call put('    logTicks: logTicks, formatDecimal: formatDecimal, parseDecimal: parseDecimal,')
+   call put('    decimalOf: decimalOf, readTics: readTics, strftime: strftime, timeTicks: timeTicks,')
+   call put('    hasMarkup: hasMarkup, enhancedRuns: enhancedRuns, runsSpans: runsSpans,')
+   call put('    faceOf: faceOf, textWidth: textWidth, labelWidth: labelWidth,')
+   call put('    view3dMatrix: view3dMatrix, view3dPoint: view3dPoint, view3dPage: view3dPage,')
+   call put('    sceneDrawList: sceneDrawList, dragView: dragView};')
+   call put('  if (typeof module === "object" && module.exports) {')
+   call put('    module.exports = core;')
+   call put('    return;')
+   call put('  }')
+   call put('')
+   call put('  // ---- axis mapping: unit coordinate [0, 1] <-> data value ----')
+   call put('')
+   call put('  function Axis(range, log, tics, timefmt) {')
+   call put('    this.log = log;')
+   call put('    this.tics = tics;')
+   call put('    this.timefmt = timefmt || "";')
+   call put('    this.a = log ? Math.log10(range[0]) : range[0];')
+   call put('    this.b = log ? Math.log10(range[1]) : range[1];')
+   call put('  }')
+   call put('  Axis.prototype.toUnit = function (v) {')
+   call put('    return ((this.log ? Math.log10(v) : v) - this.a) / (this.b - this.a);')
+   call put('  };')
+   call put('  Axis.prototype.toData = function (u) {')
+   call put('    var t = this.a + u * (this.b - this.a);')
+   call put('    return this.log ? Math.pow(10, t) : t;')
+   call put('  };')
+   call put('  // a value as the coordinate readout shows it: a time as a date and time on a time axis')
+   call put('  Axis.prototype.show = function (v) {')
+   call put('    return this.timefmt && !this.log ? strftime("%Y-%m-%d %H:%M:%S", v) : shortNumber(v);')
+   call put('  };')
+   call put('  Axis.prototype.ticks = function (u0, u1, npx) {')
+   call put('    var lo = this.toData(u0), hi = this.toData(u1);')
+   call put('    if (this.timefmt && !this.log) return timeTicks(lo, hi, this.tics, this.timefmt);')
+   call put('    return this.log ? logTicks(lo, hi, npx, this.tics) : linearTicks(lo, hi, npx, this.tics);')
+   call put('  };')
+   call put('')
+   call put('  // ---- SVG helpers ----')
+   call put('')
+   call put('  function numbers(text) { return text.split(" ").map(Number); }')
+   call put('')
+   call put('  function element(parent, name, attributes) {')
+   call put('    var node = document.createElementNS(NS, name);')
+   call put('    Object.keys(attributes).forEach(function (k) { node.setAttribute(k, attributes[k]); });')
+   call put('    if (parent) parent.appendChild(node);')
+   call put('    return node;')
+   call put('  }')
+   call put('')
+   call put('  function line(parent, x1, y1, x2, y2, color, width, dashes) {')
+   call put('    var attributes = {x1: x1, y1: y1, x2: x2, y2: y2, stroke: color, "stroke-width": width};')
+   call put('    if (dashes) attributes["stroke-dasharray"] = dashes;')
+   call put('    return element(parent, "line", attributes);')
+   call put('  }')
+   call put('')
+   call put('  var XML_NS = "http://www.w3.org/XML/1998/namespace";')
+   call put('')
+   call put('  // `text` into `node`: as enhanced text at `markup` [px] font size (<tspan> elements), or as it')
+   call put('  // is (0)')
+   call put('  function styledText(node, text, markup) {')
+   call put('    var spans = markup && hasMarkup(text) ? runsSpans(enhancedRuns(text), markup) : null;')
+   call put('    if (!spans) {')
+   call put('      node.appendChild(document.createTextNode(text));')
+   call put('      return;')
+   call put('    }')
+   call put('    if (spans.length === 1 && Object.keys(spans[0].attributes).length === 0) {')
+   call put('      node.appendChild(document.createTextNode(spans[0].text));')
+   call put('      return;')
+   call put('    }')
+   call put('    // the blanks at the ends of the runs kept (mirror of the svg device)')
+   call put('    node.closest("text").setAttributeNS(XML_NS, "xml:space", "preserve");')
+   call put('    spans.forEach(function (span) {')
+   call put('      element(node, "tspan", span.attributes).textContent = span.text;')
+   call put('    });')
+   call put('  }')
+   call put('')
+   call put('  // a tick label; new lines in it are further lines below with `lines` (the x axis), else blanks;')
+   call put('  // enhanced text at `markup` [px] font size, as it is with 0; moved by the offset of the axis')
+   call put('  // `tics` (characters 0.6 by 1 `fs` [px], y up) and in their color (mirror of tick_label)')
+   call put('  function label(parent, x, y, tick, anchor, rotate, lines, markup, tics, fs, step) {')
+   call put('    if (tics && tics.offset) {')
+   call put('      x += tics.offset[0] * 0.6 * fs;')
+   call put('      y -= tics.offset[1] * fs;')
+   call put('    }')
+   call put('    var attributes = {x: x, y: y, "text-anchor": anchor};')
+   call put('    // the axis'' font (mirror of font_attributes)')
+   call put('    if (tics && tics.font) {')
+   call put('      if (tics.font.size > 0) attributes["font-size"] = shortNumber(tics.font.size);')
+   call put('      if (tics.font.family) {')
+   call put('        attributes["font-family"] = tics.font.family.indexOf(" ") >= 0 ?')
+   call put('          "''" + tics.font.family + "''" : tics.font.family;')
+   call put('      }')
+   call put('      if (tics.font.bold) attributes["font-weight"] = "bold";')
+   call put('      if (tics.font.italic) attributes["font-style"] = "italic";')
+   call put('    }')
+   call put('    if (tics && tics.color) attributes.fill = tics.color;')
+   call put('    if (rotate) attributes.transform = "rotate(" + (-rotate) + " " + x + " " + y + ")";')
+   call put('    var node = element(parent, "text", attributes), parts = String(tick.label).split("\n");')
+   call put('    if (!lines || rotate) parts = [parts.join(" ")];')
+   call put('    styledText(node, parts[0], markup);')
+   call put('    parts.slice(1).forEach(function (part) {')
+   call put('      styledText(element(node, "tspan", {x: x, dy: step || "1.25em"}), part, markup);')
+   call put('    });')
+   call put('    if (tick.sup) {')
+   call put('      element(node, "tspan", {dy: "-0.45em", "font-size": "0.75em"}).textContent = tick.sup;')
+   call put('    }')
+   call put('    // its width, as foresight measured the labels it wrote')
+   call put('    node.setAttribute("data-width", String(labelWidth(tick, tics, fs, markup, pageFamily())));')
+   call put('  }')
+   call put('')
+   call put('  // the page''s font family: the first of the SVG root''s list')
+   call put('  function pageFamily() {')
+   call put('    var svg = document.querySelector("svg");')
+   call put('    return svg ? String(svg.getAttribute("font-family") || "").split(",")[0] : "";')
+   call put('  }')
+   call put('')
+   call put('  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }')
+   call put('')
+   call put('  function shortNumber(v) { return String(Number(v.toPrecision(6))); }')
+   call put('')
+   call put('  // ---- plot panel ----')
+   call put('')
+   call put('  function Panel(svg, group, index) {')
+   call put('    var area = numbers(group.getAttribute("data-area"));')
+   call put('    var logs = numbers(group.getAttribute("data-log"));')
+   call put('    var mirror = group.getAttribute("data-mirror");')
+   call put('    this.svg = svg;')
+   call put('    this.group = group;')
+   call put('    this.suffix = index > 0 ? String(index) : "";')
+   call put('    this.left = area[0];')
+   call put('    this.right = area[1];')
+   call put('    this.top = area[2];')
+   call put('    this.bottom = area[3];')
+   call put('    this.x = new Axis(numbers(group.getAttribute("data-x")), logs[0] === 1,')
+   call put('      readTics(group.getAttribute("data-xtics"), group.getAttribute("data-xformat")),')
+   call put('      group.getAttribute("data-xtime"));')
+   call put('    this.y = new Axis(numbers(group.getAttribute("data-y")), logs[1] === 1,')
+   call put('      readTics(group.getAttribute("data-ytics"), group.getAttribute("data-yformat")),')
+   call put('      group.getAttribute("data-ytime"));')
+   call put('    // second y axis: only when drawn; its series share the unit view of the plot area')
+   call put('    this.y2 = group.hasAttribute("data-y2") ? new Axis(numbers(group.getAttribute("data-y2")),')
+   call put('      logs[2] === 1, readTics(group.getAttribute("data-y2tics"),')
+   call put('        group.getAttribute("data-y2format")), group.getAttribute("data-y2time")) : null;')
+   call put('    // second x axis: only when drawn, its series share the unit view as well')
+   call put('    this.x2 = group.hasAttribute("data-x2") ? new Axis(numbers(group.getAttribute("data-x2")),')
+   call put('      group.getAttribute("data-x2log") === "1", readTics(group.getAttribute("data-x2tics"),')
+   call put('        group.getAttribute("data-x2format")), group.getAttribute("data-x2time")) : null;')
+   call put('    this.x2mirror = group.getAttribute("data-x2mirror") === "1";')
+   call put('    // ticks mirrored on the opposite border: x, y, y2 (absent: gnuplot defaults)')
+   call put('    this.mirror = (mirror ? numbers(mirror) : [1, 1, 0]).map(function (m) { return m === 1; });')
+   call put('    this.fontSize = Number(group.getAttribute("data-font-size"));')
+   call put('    // gnuplot''s character cell (v_char, h_char, v_tic, h_tic [px]): the page places the ticks')
+   call put('    // and their labels as gnuplot does; absent, foresight''s own places (mirror of draw_frame)')
+   call put('    this.cell = group.hasAttribute("data-cell") ?')
+   call put('      numbers(group.getAttribute("data-cell")) : null;')
+   call put('    // tick labels read as enhanced text (gnuplot''s markup), unless an axis says noenhanced')
+   call put('    this.enhanced = group.getAttribute("data-enhanced") === "1";')
+   call put('    this.grid = group.getAttribute("data-grid") === "1";')
+   call put('    // grid lines (x, y, x2, y2 major, mx, my minor; x and y by default) and their style (mirror of')
+   call put('    // draw_grid): "color width dashes"')
+   call put('    var lines = (group.getAttribute("data-grid-lines") || "x y").split(" ");')
+   call put('    var drawn = this.gridLines = {};')
+   call put('    lines.forEach(function (w) { drawn[w] = true; });')
+   call put('    var gstyle = group.getAttribute("data-grid-style");')
+   call put('    this.gridStyle = gstyle ? gstyle.split(" ") : null;')
+   call put('    this.plot = group.querySelector(".fs-plot");')
+   call put('    // gnuplot''s front objects in data space: a layer of the plot area''s geometry over the markers')
+   call put('    this.front = group.querySelector(".fs-front");')
+   call put('    this.gridGroup = group.querySelector(".fs-grid");')
+   call put('    // polar panel: its grid is data geometry (zoomed with the series), its r tick labels and')
+   call put('    // theta labels page geometry, hidden while zoomed')
+   call put('    this.polarGrid = group.querySelector(".fs-pgrid");')
+   call put('    this.polarLabels = group.querySelector(".fs-polar");')
+   call put('    // titles of the histogram groups under the x axis: page geometry, hidden while zoomed; so')
+   call put('    // are the labels and arrows placed at data coordinates (set label, set arrow)')
+   call put('    this.groupTitles = group.querySelector(".fs-groups");')
+   call put('    this.anchored = Array.prototype.slice.call(group.querySelectorAll(".fs-anchored"));')
+   call put('    this.xticks = group.querySelector(".fs-xticks");')
+   call put('    this.yticks = group.querySelector(".fs-yticks");')
+   call put('    this.y2ticks = group.querySelector(".fs-y2ticks");')
+   call put('    this.x2ticks = group.querySelector(".fs-x2ticks");')
+   call put('    this.caps = group.querySelector(".fs-caps");')
+   call put('    this.bars = readBars(group);')
+   call put('    this.marks = group.querySelector(".fs-marks");')
+   call put('    this.marksOverflow = this.marks ? this.marks.getAttribute("overflow") : "hidden";')
+   call put('    this.heads = group.querySelector(".fs-heads");')
+   call put('    this.vectors = readVectors(group);')
+   call put('    this.labels = group.querySelector(".fs-labels");')
+   call put('    this.points = readPoints(group);')
+   call put('    this.original = [this.gridGroup.innerHTML, this.xticks.innerHTML, this.yticks.innerHTML,')
+   call put('      this.caps ? this.caps.innerHTML : "", this.y2ticks ? this.y2ticks.innerHTML : "",')
+   call put('      this.marks ? this.marks.innerHTML : "", this.heads ? this.heads.innerHTML : "",')
+   call put('      this.labels ? this.labels.innerHTML : "", this.x2ticks ? this.x2ticks.innerHTML : ""];')
+   call put('    this.view = {u0: 0, u1: 1, v0: 0, v1: 1};')
+   call put('    this.history = [];')
+   call put('    this.hidden = {};  // series numbers hidden by a click on their key entry')
+   call put('    this.linked = [];  // panels sharing the x axis, zoomed together (set by start)')
+   call put('  }')
+   call put('')
+   call put('  // number of the plotted series of an element (its data-series or an ancestor''s), 0 if none')
+   call put('  function seriesOf(node) {')
+   call put('    var owner = node.closest("[data-series]");')
+   call put('    return owner ? Number(owner.getAttribute("data-series")) : 0;')
+   call put('  }')
+   call put('')
+   call put('  // error bars of the plot area: segments in viewBox coordinates (unit square, y downward)')
+   call put('  function readBars(group) {')
+   call put('    var bars = [], pattern = /M([^,]+),([^L]+)L([^,]+),([^M]+)/g;')
+   call put('    group.querySelectorAll(".fs-ybars, .fs-xbars").forEach(function (path) {')
+   call put('      var d = path.getAttribute("d").replace(/\s+/g, ""), m;')
+   call put('      var style = {vertical: path.getAttribute("class") === "fs-ybars", series: seriesOf(path),')
+   call put('        cap: Number(path.getAttribute("data-cap")), color: path.getAttribute("stroke"),')
+   call put('        width: path.getAttribute("stroke-width")};')
+   call put('      while ((m = pattern.exec(d)) !== null) {')
+   call put('        bars.push({style: style, ends: [[+m[1], +m[2]], [+m[3], +m[4]]]});')
+   call put('      }')
+   call put('    });')
+   call put('    return bars;')
+   call put('  }')
+   call put('')
+   call put('  // arrows (vectors) of the plot area: shafts in viewBox coordinates (unit square, y downward)')
+   call put('  function readVectors(group) {')
+   call put('    var vectors = [], pattern = /M([^,]+),([^L]+)L([^,]+),([^M]+)/g;')
+   call put('    group.querySelectorAll(".fs-vectors").forEach(function (path) {')
+   call put('      var d = path.getAttribute("d").replace(/\s+/g, ""), m;')
+   call put('      var style = {head: Number(path.getAttribute("data-head")), series: seriesOf(path),')
+   call put('        filled: path.getAttribute("data-filled") === "1", color: path.getAttribute("stroke"),')
+   call put('        width: path.getAttribute("stroke-width"),')
+   call put('        length: Number(path.getAttribute("data-length") || 0),')
+   call put('        fixed: path.getAttribute("data-fixed") === "1",')
+   call put('        angle: Number(path.getAttribute("data-angle") || HEAD_ANGLE)};')
+   call put('      while ((m = pattern.exec(d)) !== null) {')
+   call put('        vectors.push({style: style, ends: [[+m[1], +m[2]], [+m[3], +m[4]]]});')
+   call put('      }')
+   call put('    });')
+   call put('    return vectors;')
+   call put('  }')
+   call put('')
+   call put('  // barbs of an arrowhead at tip, pointing away from tail (mirror of sized_head): length [px]')
+   call put('  // and angle [deg]; without a length gnuplot''s default head (mirror of arrow_head): 0.3 of the')
+   call put('  // shaft, within 0.3 and 2 tics (HEAD_LENGTH / 2 each); none on a zero length shaft (gnuplot);')
+   call put('  // a length longer than half the shaft halved, its angle widened, unless fixed (sized_head)')
+   call put('  function arrowHead(tail, tip, length, angle, fixed) {')
+   call put('    var shaft = Math.hypot(tip[0] - tail[0], tip[1] - tail[1]), tic = HEAD_LENGTH / 2;')
+   call put('    var l = length || Math.max(0.3 * tic, Math.min(0.3 * shaft, 2 * tic));')
+   call put('    var a = Math.atan2(tail[1] - tip[1], tail[0] - tip[0]);')
+   call put('    var h = (angle || HEAD_ANGLE) * Math.PI / 180;')
+   call put('    if (length && !fixed && length > shaft / 2) {')
+   call put('      l = shaft / 2;')
+   call put('      h = Math.atan(Math.tan(h) * length / l);')
+   call put('    }')
+   call put('    if (shaft === 0) return [tip, tip];')
+   call put('    return [[tip[0] + l * Math.cos(a + h), tip[1] + l * Math.sin(a + h)],')
+   call put('      [tip[0] + l * Math.cos(a - h), tip[1] + l * Math.sin(a - h)]];')
+   call put('  }')
+   call put('')
+   call put('  // point type markers: centres in viewBox coordinates (unit square, y downward) and the marker')
+   call put('  function readPoints(group) {')
+   call put('    var points = [];')
+   call put('    group.querySelectorAll(".fs-pts").forEach(function (path) {')
+   call put('      var centres = path.getAttribute("d").replace(/\s+/g, "").split("M").filter(Boolean)')
+   call put('        .map(function (pair) { return pair.split(",").map(Number); });')
+   call put('      points.push({pt: Number(path.getAttribute("data-pt")), series: seriesOf(path),')
+   call put('        size: Number(path.getAttribute("data-size")), lw: path.getAttribute("data-lw"),')
+   call put('        color: path.getAttribute("data-color"), centres: centres});')
+   call put('    });')
+   call put('    return points;')
+   call put('  }')
+   call put('')
+   call put('  function px(v) { return v.toFixed(2); }')
+   call put('')
+   call put('  // path of a marker of half width r centred on (x, y), gnuplot svg shapes (mirror of marker_path)')
+   call put('  function markerPath(x, y, r, shape) {')
+   call put('    var poly = function (xs, ys) {')
+   call put('      return xs.map(function (a, k) {')
+   call put('        return (k ? "L" : "M") + px(x + r * a) + "," + px(y + r * ys[k]);')
+   call put('      }).join("") + "Z";')
+   call put('    };')
+   call put('    var circle = function (c) {')
+   call put('      var arc = "A" + px(c) + "," + px(c) + " 0 1 0 ";')
+   call put('      return "M" + px(x - c) + "," + px(y) + arc + px(x + c) + "," + px(y) + arc + px(x - c) + "," +')
+   call put('        px(y) + "Z";')
+   call put('    };')
+   call put('    var plus = "M" + px(x - r) + "," + px(y) + "H" + px(x + r) + "M" + px(x) + "," + px(y - r) +')
+   call put('      "V" + px(y + r);')
+   call put('    var cross = "M" + px(x - r) + "," + px(y - r) + "L" + px(x + r) + "," + px(y + r) + "M" +')
+   call put('      px(x + r) + "," + px(y - r) + "L" + px(x - r) + "," + px(y + r);')
+   call put('    if (shape === 0) return circle(0.5);')
+   call put('    if (shape === 1) return plus;')
+   call put('    if (shape === 2) return cross;')
+   call put('    if (shape === 3) return plus + cross;')
+   call put('    if (shape <= 5) return poly([-1, 1, 1, -1], [-1, -1, 1, 1]);')
+   call put('    if (shape <= 7) return circle(r);')
+   call put('    if (shape <= 9) return poly([0, -1.33, 1.33], [-1.33, 0.67, 0.67]);')
+   call put('    if (shape <= 11) return poly([0, -1.33, 1.33], [1.33, -0.67, -0.67]);')
+   call put('    if (shape <= 13) return poly([0, 1.414, 0, -1.414], [-1.414, 0, 1.414, 0]);')
+   call put('    return poly([0, 1.265, 0.782, -0.782, -1.265], [1.33, 0.411, -1.067, -1.067, 0.411]);')
+   call put('  }')
+   call put('')
+   call put('  // the font size of the enhanced tick labels of an axis with `tics` settings, 0 for them as')
+   call put('  // they are')
+   call put('  Panel.prototype.markup = function (tics) {')
+   call put('    return this.enhanced && !(tics && tics.plain) ? this.fontSize : 0;')
+   call put('  };')
+   call put('')
+   call put('  Panel.prototype.isHome = function () {')
+   call put('    var v = this.view;')
+   call put('    return v.u0 === 0 && v.u1 === 1 && v.v0 === 0 && v.v1 === 1;')
+   call put('  };')
+   call put('')
+   call put('  Panel.prototype.contains = function (p) {')
+   call put('    return p.x >= this.left && p.x <= this.right && p.y >= this.top && p.y <= this.bottom;')
+   call put('  };')
+   call put('')
+   call put('  // page pixel -> current view unit coordinates')
+   call put('  Panel.prototype.unitAt = function (p) {')
+   call put('    var v = this.view;')
+   call put('    return {u: v.u0 + (p.x - this.left) / (this.right - this.left) * (v.u1 - v.u0),')
+   call put('      v: v.v0 + (this.bottom - p.y) / (this.bottom - this.top) * (v.v1 - v.v0)};')
+   call put('  };')
+   call put('')
+   call put('  // a view change spreads its x window to the linked panels, unless it comes from one (alone)')
+   call put('  Panel.prototype.setView = function (view, record, alone) {')
+   call put('    if (!(view.u1 - view.u0 > 1e-12 && view.v1 - view.v0 > 1e-12)) return;')
+   call put('    if (record) this.history.push(this.view);')
+   call put('    this.view = view;')
+   call put('    this.redraw();')
+   call put('    this.saveState();')
+   call put('    if (alone || !linkX) return;')
+   call put('    this.linked.forEach(function (q) {')
+   call put('      q.setView({u0: view.u0, u1: view.u1, v0: q.view.v0, v1: q.view.v1}, record, true);')
+   call put('    });')
+   call put('  };')
+   call put('')
+   call put('  Panel.prototype.redraw = function () {')
+   call put('    var v = this.view;')
+   call put('    this.plot.setAttribute("viewBox", [v.u0, 1 - v.v1, v.u1 - v.u0, v.v1 - v.v0].join(" "));')
+   call put('    if (this.front) this.front.setAttribute("viewBox", this.plot.getAttribute("viewBox"));')
+   call put('    this.gridGroup.setAttribute("display", this.grid ? "inline" : "none");')
+   call put('    if (this.polarGrid) this.polarGrid.setAttribute("display", this.grid ? "inline" : "none");')
+   call put('    if (this.groupTitles) {')
+   call put('      this.groupTitles.setAttribute("display", this.isHome() ? "inline" : "none");')
+   call put('    }')
+   call put('    var home = this.isHome();')
+   call put('    this.anchored.forEach(function (g) { g.setAttribute("display", home ? "inline" : "none"); });')
+   call put('    if (this.polarLabels) {')
+   call put('      this.polarLabels.setAttribute("display", this.isHome() ? "inline" : "none");')
+   call put('    }')
+   call put('    if (this.isHome()) {')
+   call put('      this.gridGroup.innerHTML = this.original[0];')
+   call put('      this.xticks.innerHTML = this.original[1];')
+   call put('      this.yticks.innerHTML = this.original[2];')
+   call put('      if (this.caps) this.caps.innerHTML = this.original[3];')
+   call put('      if (this.y2ticks) this.y2ticks.innerHTML = this.original[4];')
+   call put('      if (this.marks) {')
+   call put('        this.marks.innerHTML = this.original[5];')
+   call put('        this.marks.setAttribute("overflow", this.marksOverflow);')
+   call put('      }')
+   call put('      if (this.heads) this.heads.innerHTML = this.original[6];')
+   call put('      if (this.labels) this.labels.innerHTML = this.original[7];')
+   call put('      if (this.x2ticks) this.x2ticks.innerHTML = this.original[8];')
+   call put('    } else {')
+   call put('      this.drawTicks();')
+   call put('      this.drawCaps();')
+   call put('      this.drawMarks();')
+   call put('      this.drawHeads();')
+   call put('      this.drawLabels();')
+   call put('    }')
+   call put('    this.showSeries();')
+   call put('  };')
+   call put('')
+   call put('  // hidden series: their plot elements and overlays not displayed, their key entries dimmed')
+   call put('  Panel.prototype.showSeries = function () {')
+   call put('    var self = this;')
+   call put('    this.group.querySelectorAll(".fs-series, .fs-marks [data-series], .fs-caps [data-series], " +')
+   call put('      ".fs-heads [data-series], .fs-labels [data-series]")')
+   call put('      .forEach(function (node) {')
+   call put('        node.setAttribute("display", self.hidden[seriesOf(node)] ? "none" : "inline");')
+   call put('      });')
+   call put('    this.group.querySelectorAll(".fs-key-entry").forEach(function (node) {')
+   call put('      node.setAttribute("opacity", self.hidden[seriesOf(node)] ? 0.3 : 1);')
+   call put('    });')
+   call put('  };')
+   call put('')
+   call put('  Panel.prototype.toggleSeries = function (series) {')
+   call put('    this.hidden[series] = !this.hidden[series];')
+   call put('    this.redraw();')
+   call put('    this.saveState();')
+   call put('  };')
+   call put('')
+   call put('  // point type markers keep their pixel shape: recomputed in the pixel overlay for the current view')
+   call put('  Panel.prototype.drawMarks = function () {')
+   call put('    var self = this, v = this.view;')
+   call put('    var w = this.right - this.left, h = this.bottom - this.top;')
+   call put('    if (!this.marks) return;')
+   call put('    clear(this.marks);')
+   call put('    this.marks.setAttribute("overflow", "visible");')
+   call put('    this.points.forEach(function (p) {')
+   call put('      var r = p.size / 2, shape = p.pt > 0 ? modulo(p.pt - 1, 15) + 1 : 0, d = [];')
+   call put('      if (self.hidden[p.series]) return;')
+   call put('      var filled = shape === 0 || (shape >= 5 && shape % 2 === 1);')
+   call put('      p.centres.forEach(function (c) {')
+   call put('        var x = (c[0] - v.u0) / (v.u1 - v.u0) * w, y = (c[1] - (1 - v.v1)) / (v.v1 - v.v0) * h;')
+   call put('        // drawn whole (the overlay overflows), only those centred in the plot area')
+   call put('        if (x >= 0 && x <= w && y >= 0 && y <= h) d.push(markerPath(x, y, r, shape));')
+   call put('      });')
+   call put('      element(self.marks, "path", {"data-series": p.series, fill: filled ? p.color : "none",')
+   call put('        stroke: p.color, "stroke-width": p.lw, d: d.join("")});')
+   call put('    });')
+   call put('  };')
+   call put('')
+   call put('  // arrowheads keep their pixel size: redrawn in the pixel overlay from the shafts in the view')
+   call put('  Panel.prototype.drawHeads = function () {')
+   call put('    var self = this, v = this.view;')
+   call put('    var w = this.right - this.left, h = this.bottom - this.top;')
+   call put('    if (!this.heads) return;')
+   call put('    clear(this.heads);')
+   call put('    this.vectors.forEach(function (vec) {')
+   call put('      var s = vec.style, p = vec.ends.map(function (e) {')
+   call put('        return [(e[0] - v.u0) / (v.u1 - v.u0) * w, (e[1] - (1 - v.v1)) / (v.v1 - v.v0) * h];')
+   call put('      });')
+   call put('      var draw = function (tail, tip) {')
+   call put('        var b = arrowHead(tail, tip, s.length, s.angle, s.fixed);')
+   call put('        element(self.heads, s.filled ? "polygon" : "polyline", {"data-series": s.series,')
+   call put('          points: [b[0], tip, b[1]].map(function (q) {')
+   call put('            return px(q[0]) + "," + px(q[1]);')
+   call put('          }).join(" "),')
+   call put('          fill: s.filled ? s.color : "none", stroke: s.color, "stroke-width": s.width});')
+   call put('      };')
+   call put('      if (self.hidden[s.series]) return;')
+   call put('      if (s.head === 1 || s.head === 3) draw(p[0], p[1]);')
+   call put('      if (s.head === 2 || s.head === 3) draw(p[1], p[0]);')
+   call put('    });')
+   call put('  };')
+   call put('')
+   call put('  // data labels keep their pixel size: their anchors move with the view')
+   call put('  Panel.prototype.drawLabels = function () {')
+   call put('    var v = this.view, w = this.right - this.left, h = this.bottom - this.top;')
+   call put('    if (!this.labels) return;')
+   call put('    this.labels.querySelectorAll(".fs-label").forEach(function (t) {')
+   call put('      var x = (Number(t.getAttribute("data-u")) - v.u0) / (v.u1 - v.u0) * w +')
+   call put('        Number(t.getAttribute("data-dx"));')
+   call put('      var y = (Number(t.getAttribute("data-v")) - (1 - v.v1)) / (v.v1 - v.v0) * h +')
+   call put('        Number(t.getAttribute("data-dy"));')
+   call put('      t.setAttribute("x", px(x));')
+   call put('      t.setAttribute("y", px(y));')
+   call put('      if (t.hasAttribute("data-rotate")) {')
+   call put('        t.setAttribute("transform", "rotate(" + t.getAttribute("data-rotate") + " " + px(x) + " " +')
+   call put('          px(y) + ")");')
+   call put('      }')
+   call put('    });')
+   call put('  };')
+   call put('')
+   call put('  // error bar caps keep their pixel length: recomputed in the pixel overlay for the current view')
+   call put('  Panel.prototype.drawCaps = function () {')
+   call put('    var self = this, v = this.view;')
+   call put('    var w = this.right - this.left, h = this.bottom - this.top;')
+   call put('    if (!this.caps) return;')
+   call put('    clear(this.caps);')
+   call put('    this.bars.forEach(function (bar) {')
+   call put('      var half = bar.style.cap / 2;')
+   call put('      if (self.hidden[bar.style.series]) return;')
+   call put('      bar.ends.forEach(function (end) {')
+   call put('        var x = (end[0] - v.u0) / (v.u1 - v.u0) * w;')
+   call put('        var y = (end[1] - (1 - v.v1)) / (v.v1 - v.v0) * h;')
+   call put('        if (bar.style.vertical) {')
+   call put('          line(self.caps, x - half, y, x + half, y, bar.style.color, bar.style.width);')
+   call put('        } else {')
+   call put('          line(self.caps, x, y - half, x, y + half, bar.style.color, bar.style.width);')
+   call put('        }')
+   call put('      });')
+   call put('    });')
+   call put('  };')
+   call put('')
+   call put('  // regenerate ticks, tick labels and grid for the current view (mirror of draw_frame/draw_grid)')
+   call put('  Panel.prototype.drawTicks = function () {')
+   call put('    var self = this, v = this.view, fs = this.fontSize, cell = this.cell;')
+   call put('    var w = this.right - this.left, h = this.bottom - this.top;')
+   call put('    clear(this.gridGroup);')
+   call put('    clear(this.xticks);')
+   call put('    clear(this.yticks);')
+   call put('    var xt = this.x.tics || {}, yt = this.y.tics || {}, angle = xt.rotate || 0;')
+   call put('    var rad = angle * Math.PI / 180;')
+   call put('    var xs = xt.out ? -1 : 1, shift = xt.out ? tickLength(xt, true, cell, 2) : 0;')
+   call put('    // the line of the ticks: the border, or the zero axis of the other coordinate (on_zero)')
+   call put('    var xbase = zeroLine(xt, this.y, v.v0, v.v1, this.bottom, -h);')
+   call put('    var ybase = zeroLine(yt, this.x, v.u0, v.u1, this.left, w);')
+   call put('    if (xbase === null) xbase = this.bottom;')
+   call put('    if (ybase === null) ybase = this.left;')
+   call put('    this.x.ticks(v.u0, v.u1, w).forEach(function (t) {')
+   call put('      var p = self.left + (self.x.toUnit(t.value) - v.u0) / (v.u1 - v.u0) * w;')
+   call put('      var length = tickLength(xt, t.major, cell, 2);')
+   call put('      if (p < self.left - 0.5 || p > self.right + 0.5 || !inRange(xt, t.value)) return;')
+   call put('      line(self.xticks, p, xbase, p, xbase - xs * length, FRAME_COLOR, 1);')
+   call put('      if (self.mirror[0] && xbase === self.bottom) {')
+   call put('        line(self.xticks, p, self.top, p, self.top + xs * length, FRAME_COLOR, 1);')
+   call put('      }')
+   call put('      if (!t.major) {')
+   call put('        if (!self.polarGrid) gridLine(self, p, self.bottom, p, self.top, "mx");')
+   call put('        return;')
+   call put('      }')
+   call put('      // rotated: the glyph band centred on the tick (mirror of rotated_anchor)')
+   call put('      if (angle) {')
+   call put('        label(self.xticks, p + 0.35 * fs * Math.sin(rad), xbase + shift +')
+   call put('          (cell ? cell[1] : GAP + 0.35 * fs) + 0.35 * fs * Math.cos(rad), t, xt.anchor, angle,')
+   call put('          false, self.markup(xt), xt, fs);')
+   call put('      } else if (cell) {')
+   call put('        // gnuplot''s: centred a v_char below the outward ticks (on the axis, a tick length below')
+   call put('        // it), lines a v_char apart')
+   call put('        label(self.xticks, p, xbase + (xbase === self.bottom ? shift : tickLength(xt, true, cell,')
+   call put('          2)) + cell[0] + 0.35 * tickSize(xt, fs), t, "middle", 0, true, self.markup(xt), xt, fs,')
+   call put('          "1.5em");')
+   call put('      } else {')
+   call put('        label(self.xticks, p, xbase + shift + GAP + fs, t, "middle", 0, true,')
+   call put('          self.markup(xt), xt, fs);')
+   call put('      }')
+   call put('      if (self.polarGrid) return;')
+   call put('      gridLine(self, p, self.bottom, p, self.top, t.major ? "x" : "mx");')
+   call put('    });')
+   call put('    this.y.ticks(v.v0, v.v1, h).forEach(function (t) {')
+   call put('      var p = self.bottom - (self.y.toUnit(t.value) - v.v0) / (v.v1 - v.v0) * h;')
+   call put('      var length = tickLength(yt, t.major, cell, 3);')
+   call put('      if (p < self.top - 0.5 || p > self.bottom + 0.5 || !inRange(yt, t.value)) return;')
+   call put('      var ys = yt.out ? -1 : 1;')
+   call put('      line(self.yticks, ybase, p, ybase + ys * length, p, FRAME_COLOR, 1);')
+   call put('      if (self.mirror[1] && ybase === self.left) {')
+   call put('        line(self.yticks, self.right, p, self.right - ys * length, p, FRAME_COLOR, 1);')
+   call put('      }')
+   call put('      if (!t.major) {')
+   call put('        if (!self.polarGrid) gridLine(self, self.left, p, self.right, p, "my");')
+   call put('        return;')
+   call put('      }')
+   call put('      label(self.yticks, ybase - (cell ? cell[1] : GAP) -')
+   call put('        (yt.out ? tickLength(yt, true, cell, 3) : 0), p + 0.35 * fs, t,')
+   call put('        "end", 0, false, self.markup(yt), yt, fs);')
+   call put('      if (self.polarGrid) return;')
+   call put('      gridLine(self, self.left, p, self.right, p, t.major ? "y" : "my");')
+   call put('    });')
+   call put('    this.drawX2Ticks();')
+   call put('    if (!this.y2ticks) return;')
+   call put('    clear(this.y2ticks);')
+   call put('    this.y2.ticks(v.v0, v.v1, h).forEach(function (t) {')
+   call put('      var p = self.bottom - (self.y2.toUnit(t.value) - v.v0) / (v.v1 - v.v0) * h;')
+   call put('      var y2t = self.y2.tics || {}, s2 = y2t.out ? -1 : 1;')
+   call put('      var length = tickLength(y2t, t.major, cell, 3);')
+   call put('      if (p < self.top - 0.5 || p > self.bottom + 0.5 || !inRange(y2t, t.value)) return;')
+   call put('      line(self.y2ticks, self.right, p, self.right - s2 * length, p, FRAME_COLOR, 1);')
+   call put('      if (self.mirror[2]) {')
+   call put('        line(self.y2ticks, self.left, p, self.left + s2 * length, p, FRAME_COLOR, 1);')
+   call put('      }')
+   call put('      if (t.major) {')
+   call put('        label(self.y2ticks, self.right + (cell ? cell[1] : GAP) +')
+   call put('          (y2t.out ? tickLength(y2t, true, cell, 3) : 0), p + 0.35 * fs,')
+   call put('          t, "start", 0, false, self.markup(y2t), y2t, fs);')
+   call put('        gridLine(self, self.left, p, self.right, p, "y2");')
+   call put('      }')
+   call put('    });')
+   call put('  };')
+   call put('')
+   call put('  // a grid line of the panel if its kind (x, y, x2, y2, mx, my) is drawn, in the grid style')
+   call put('  function gridLine(panel, x1, y1, x2, y2, kind) {')
+   call put('    if (!panel.gridLines[kind]) return;')
+   call put('    var st = panel.gridStyle;')
+   call put('    line(panel.gridGroup, x1, y1, x2, y2, st ? st[0] : GRID_COLOR, st ? Number(st[1]) : 0.5,')
+   call put('      st ? (st[2] || "") : GRID_DASHES);')
+   call put('  }')
+   call put('')
+   call put('  // tick length of an axis'' settings (mirror of tick_length): the major length times its scale')
+   call put('  // the page coordinate of the zero of `axis` in the view [lo, hi] (unit), from `start` by `span`')
+   call put('  // [px], if the ticks set `tics` lie on it (gnuplot `axis`: a linear axis with 0 in view); else')
+   call put('  // null (mirror of on_zero)')
+   call put('  function zeroLine(tics, axis, lo, hi, start, span) {')
+   call put('    var u;')
+   call put('    if (!tics.axis || axis.log) return null;')
+   call put('    u = (axis.toUnit(0) - lo) / (hi - lo);')
+   call put('    return u >= 0 && u <= 1 ? start + u * span : null;')
+   call put('  }')
+   call put('')
+   call put('  // whether a tick at value `v` is drawn: within the data range of rangelimited ticks (mirror of')
+   call put('  // within)')
+   call put('  function inRange(tics, v) {')
+   call put('    var tol;')
+   call put('    if (!tics.range) return true;')
+   call put('    tol = 1e-9 * Math.max(Math.abs(tics.range[1] - tics.range[0]), Math.abs(tics.range[0]),')
+   call put('      Math.abs(tics.range[1]), Number.MIN_VALUE);')
+   call put('    return v >= tics.range[0] - tol && v <= tics.range[1] + tol;')
+   call put('  }')
+   call put('')
+   call put('  // with the page''s cell, its v_tic (k = 2, the x axes) or h_tic (k = 3, the y axes)')
+   call put('  function tickLength(tics, major, cell, k) {')
+   call put('    var scale = tics.scale || [1, 0.5];')
+   call put('    return (cell ? cell[k] : TICK_MAJOR) * (major ? scale[0] : scale[1]);')
+   call put('  }')
+   call put('')
+   call put('  // the font size of an axis'' tick labels [px], the page''s `fs` unless set')
+   call put('  function tickSize(tics, fs) {')
+   call put('    return tics && tics.font && tics.font.size > 0 ? tics.font.size : fs;')
+   call put('  }')
+   call put('')
+   call put('  // second x axis ticks above the top border (mirror of the x2 part of draw_frame)')
+   call put('  Panel.prototype.drawX2Ticks = function () {')
+   call put('    var self = this, v = this.view, fs = this.fontSize, w = this.right - this.left;')
+   call put('    var cell = this.cell;')
+   call put('    if (!this.x2ticks) return;')
+   call put('    clear(this.x2ticks);')
+   call put('    var x2t = this.x2.tics || {}, s2 = x2t.out ? -1 : 1;')
+   call put('    this.x2.ticks(v.u0, v.u1, w).forEach(function (t) {')
+   call put('      var p = self.left + (self.x2.toUnit(t.value) - v.u0) / (v.u1 - v.u0) * w;')
+   call put('      var length = tickLength(x2t, t.major, cell, 2);')
+   call put('      if (p < self.left - 0.5 || p > self.right + 0.5 || !inRange(x2t, t.value)) return;')
+   call put('      line(self.x2ticks, p, self.top, p, self.top + s2 * length, FRAME_COLOR, 1);')
+   call put('      if (self.x2mirror) {')
+   call put('        line(self.x2ticks, p, self.bottom, p, self.bottom - s2 * length, FRAME_COLOR, 1);')
+   call put('      }')
+   call put('      if (t.major) {')
+   call put('        label(self.x2ticks, p, self.top - (x2t.out ? tickLength(x2t, true, cell, 2) : 0) -')
+   call put('          (cell ? cell[0] - 0.35 * tickSize(x2t, fs) : GAP + 0.25 * fs),')
+   call put('          t, "middle", 0, false, self.markup(x2t), x2t, fs);')
+   call put('        gridLine(self, p, self.bottom, p, self.top, "x2");')
+   call put('      }')
+   call put('    });')
+   call put('  };')
+   call put('')
+   call put('  // zoom by factors (fx, fy) about the page point p')
+   call put('  Panel.prototype.zoomAt = function (p, fx, fy) {')
+   call put('    var c = this.unitAt(p), v = this.view;')
+   call put('    this.setView({u0: c.u + (v.u0 - c.u) * fx, u1: c.u + (v.u1 - c.u) * fx,')
+   call put('      v0: c.v + (v.v0 - c.v) * fy, v1: c.v + (v.v1 - c.v) * fy}, false);')
+   call put('  };')
+   call put('')
+   call put('  // zoom to the page-pixel box between points p and q')
+   call put('  Panel.prototype.zoomBox = function (p, q) {')
+   call put('    var a = this.unitAt(p), b = this.unitAt(q);')
+   call put('    this.setView({u0: Math.min(a.u, b.u), u1: Math.max(a.u, b.u),')
+   call put('      v0: Math.min(a.v, b.v), v1: Math.max(a.v, b.v)}, true);')
+   call put('  };')
+   call put('')
+   call put('  // linked panels record the same zooms: they undo theirs together')
+   call put('  Panel.prototype.unzoom = function () {')
+   call put('    if (!this.history.length) return;')
+   call put('    this.setView(this.history.pop(), false, true);')
+   call put('    if (!linkX) return;')
+   call put('    this.linked.forEach(function (q) {')
+   call put('      if (q.history.length) q.setView(q.history.pop(), false, true);')
+   call put('    });')
+   call put('  };')
+   call put('')
+   call put('  Panel.prototype.autoscale = function () {')
+   call put('    if (!this.isHome()) this.setView({u0: 0, u1: 1, v0: 0, v1: 1}, true);')
+   call put('  };')
+   call put('')
+   call put('  // follow the end of the data: a zoomed x window slides to the end of the x axis, keeping its')
+   call put('  // width, and the y window fits the points shown (gnuplot autoscale within the window); a page')
+   call put('  // reloaded with new data (live monitoring) shows the latest part of it')
+   call put('  Panel.prototype.follow = function () {')
+   call put('    var v = this.view, w = v.u1 - v.u0, lo = Infinity, hi = -Infinity, u0, pad, self = this;')
+   call put('    if (w >= 1 - 1e-12) return;')
+   call put('    u0 = 1 - w;')
+   call put('    this.data().forEach(function (c) {')
+   call put('      if (c[0] < u0 || c[0] > 1 || self.hidden[c[2]]) return;')
+   call put('      lo = Math.min(lo, c[1]);')
+   call put('      hi = Math.max(hi, c[1]);')
+   call put('    });')
+   call put('    if (lo > hi) {')
+   call put('      lo = v.v0;')
+   call put('      hi = v.v1;')
+   call put('    } else {')
+   call put('      pad = hi > lo ? 0.05 * (hi - lo) : 0.05;')
+   call put('      lo -= pad;')
+   call put('      hi += pad;')
+   call put('    }')
+   call put('    this.setView({u0: u0, u1: 1, v0: lo, v1: hi}, false, true);')
+   call put('  };')
+   call put('')
+   call put('  // plotted points in unit coordinates (y upward) with their series: [u, v, series], read once')
+   call put('  Panel.prototype.data = function () {')
+   call put('    var pair = /(-?[0-9.]+),(-?[0-9.]+)/g, coords = [];')
+   call put('    if (this.coords) return this.coords;')
+   call put('    this.plot.querySelectorAll("polyline, path").forEach(function (node) {')
+   call put('      var text = node.getAttribute("points") || node.getAttribute("d") || "", m;')
+   call put('      var series = seriesOf(node);')
+   call put('      while ((m = pair.exec(text)) !== null) coords.push([+m[1], 1 - m[2], series]);')
+   call put('    });')
+   call put('    this.coords = coords;')
+   call put('    return coords;')
+   call put('  };')
+   call put('')
+   call put('  Panel.prototype.toggleGrid = function () {')
+   call put('    this.grid = !this.grid;')
+   call put('    this.redraw();')
+   call put('    this.saveState();')
+   call put('  };')
+   call put('')
+   call put('  // zoom and grid persist in the URL hash as data values, so a reload with new data keeps the view;')
+   call put('  // keys are g, x, y for the first panel, g1, x1, y1 for the second, and so on')
+   call put('  Panel.prototype.state = function () {')
+   call put('    var v = this.view, n = this.suffix, items = ["g" + n + "=" + (this.grid ? 1 : 0)];')
+   call put('    var hidden = Object.keys(this.hidden).filter(function (k) { return this.hidden[k]; }, this);')
+   call put('    if (!this.isHome()) {')
+   call put('      items.push("x" + n + "=" + [this.x.toData(v.u0), this.x.toData(v.u1)].join(","));')
+   call put('      items.push("y" + n + "=" + [this.y.toData(v.v0), this.y.toData(v.v1)].join(","));')
+   call put('    }')
+   call put('    if (hidden.length) items.push("s" + n + "=" + hidden.join(","));')
+   call put('    return items;')
+   call put('  };')
+   call put('')
+   call put('  // page settings first: l=0 x zoom not linked, f=1 following the end of the data')
+   call put('  Panel.prototype.saveState = function () {')
+   call put('    var page = (linkX ? [] : ["l=0"]).concat(following ? ["f=1"] : []);')
+   call put('    var state = page.concat.apply(page, panels.map(function (p) { return p.state(); })).join("&");')
+   call put('    try {')
+   call put('      history.replaceState(null, "", "#" + state);')
+   call put('    } catch (e) {')
+   call put('      // file:// pages may refuse history updates: a fragment-only replace is always allowed')
+   call put('      location.replace("#" + state);')
+   call put('    }')
+   call put('  };')
+   call put('')
+   call put('  Panel.prototype.loadState = function () {')
+   call put('    var state = hashState(), x, y, view, n = this.suffix, self = this;')
+   call put('    if (state["g" + n] === "0" || state["g" + n] === "1") this.grid = state["g" + n] === "1";')
+   call put('    if (state["s" + n]) {')
+   call put('      state["s" + n].split(",").forEach(function (k) { if (Number(k) > 0) self.hidden[k] = true; });')
+   call put('    }')
+   call put('    if (state["x" + n] && state["y" + n]) {')
+   call put('      x = state["x" + n].split(",").map(Number);')
+   call put('      y = state["y" + n].split(",").map(Number);')
+   call put('      view = {u0: this.x.toUnit(x[0]), u1: this.x.toUnit(x[1]),')
+   call put('        v0: this.y.toUnit(y[0]), v1: this.y.toUnit(y[1])};')
+   call put('      if ([view.u0, view.u1, view.v0, view.v1].every(isFinite)) this.view = view;')
+   call put('    }')
+   call put('    this.redraw();')
+   call put('  };')
+   call put('')
+   call put('  function hashState() {')
+   call put('    var state = {};')
+   call put('    location.hash.slice(1).split("&").forEach(function (item) {')
+   call put('      var pair = item.split("=");')
+   call put('      if (pair.length === 2) state[pair[0]] = pair[1];')
+   call put('    });')
+   call put('    return state;')
+   call put('  }')
+   call put('')
+   call put('  // ---- page: overlays and input handling ----')
+   call put('')
+   call put('  var panels = [];')
+   call put('  var linkX = true;      // panels with the same x axis zoom and pan their x together')
+   call put('  var following = false; // zoomed x windows follow the end of the data')
+   call put('')
+   call put('  // panels sharing their x axis: same range and scale (a dashboard over the same iterations)')
+   call put('  function linkPanels() {')
+   call put('    panels.forEach(function (p) {')
+   call put('      p.linked = panels.filter(function (q) {')
+   call put('        return q !== p && q.group.getAttribute("data-x") === p.group.getAttribute("data-x") &&')
+   call put('          q.x.log === p.x.log;')
+   call put('      });')
+   call put('    });')
+   call put('  }')
+   call put('')
+   call put('  // ---- 3D views turned by the mouse: the panel''s scene (its <metadata class="fs-scene">) drawn')
+   call put('  // in place of the static drawing while the view differs from the script''s ----')
+   call put('')
+   call put('  function View3D(group) {')
+   call put('    var b = group.getBBox();')
+   call put('    this.group = group;')
+   call put('    this.scene = JSON.parse(group.querySelector("metadata.fs-scene").textContent);')
+   call put('    this.home = [this.scene.v[0], this.scene.v[1]];')
+   call put('    this.view = this.home.slice();')
+   call put('    this.layer = null;')
+   call put('    this.box = {left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height};')
+   call put('  }')
+   call put('')
+   call put('  View3D.prototype.contains = function (p) {')
+   call put('    return p.x >= this.box.left && p.x <= this.box.right && p.y >= this.box.top &&')
+   call put('      p.y <= this.box.bottom;')
+   call put('  };')
+   call put('')
+   call put('  // the children kept while turning: the title, the key and the color box (2D overlays)')
+   call put('  View3D.prototype.kept = function (c) {')
+   call put('    var keep = this.scene.keep || "", tag = c.tagName.toLowerCase();')
+   call put('    if (c === this.layer || tag === "metadata") return true;')
+   call put('    if (c.classList.contains("fs-key-entry") || c.classList.contains("fs-colorbox")) return true;')
+   call put('    return tag === "text" && keep !== "" && c.textContent !== "" &&')
+   call put('      keep.split("\n").indexOf(c.textContent) >= 0;')
+   call put('  };')
+   call put('')
+   call put('  // the static drawing at the script''s view, the scene''s at any other')
+   call put('  View3D.prototype.setView = function (view) {')
+   call put('    var self = this, home = view[0] === this.home[0] && view[1] === this.home[1], layer;')
+   call put('    this.view = view;')
+   call put('    Array.prototype.forEach.call(this.group.children, function (c) {')
+   call put('      if (self.kept(c)) return;')
+   call put('      if (home) {')
+   call put('        if (c.hasAttribute("data-scene-hidden")) {')
+   call put('          c.removeAttribute("data-scene-hidden");')
+   call put('          c.removeAttribute("display");')
+   call put('        }')
+   call put('      } else if (!c.hasAttribute("data-scene-hidden") && c.getAttribute("display") !== "none") {')
+   call put('        c.setAttribute("data-scene-hidden", "1");')
+   call put('        c.setAttribute("display", "none");')
+   call put('      }')
+   call put('    });')
+   call put('    if (this.layer) this.layer.parentNode.removeChild(this.layer);')
+   call put('    this.layer = null;')
+   call put('    if (home) return;')
+   call put('    layer = element(this.group, "g", {"class": "fs-scene-view"});')
+   call put('    this.layer = layer;')
+   call put('    sceneDrawList(this.scene, view[0], view[1]).forEach(function (op) {')
+   call put('      var pts = op.points.map(function (q) { return fixed(q[0]) + "," + fixed(q[1]); }), a;')
+   call put('      if (op.kind === "l") {')
+   call put('        a = {points: pts.join(" "), fill: "none", stroke: op.color, "stroke-width": op.width,')
+   call put('          "stroke-linecap": "round"};')
+   call put('        if (op.dash) a["stroke-dasharray"] = op.dash;')
+   call put('        element(layer, "polyline", a);')
+   call put('      } else if (op.kind === "q") {')
+   call put('        a = {points: pts.join(" "), fill: op.fill, stroke: op.stroke || op.fill,')
+   call put('          "stroke-width": 0.5};')
+   call put('        element(layer, "polygon", a);')
+   call put('      } else if (op.kind === "p") {')
+   call put('        element(layer, "circle", {cx: fixed(op.points[0][0]), cy: fixed(op.points[0][1]),')
+   call put('          r: op.size, fill: op.color});')
+   call put('      } else {')
+   call put('        a = {x: fixed(op.points[0][0]), y: fixed(op.points[0][1]), "text-anchor": op.anchor};')
+   call put('        if (op.color) a.fill = op.color;')
+   call put('        element(layer, "text", a).textContent = op.text;')
+   call put('      }')
+   call put('    });')
+   call put('  };')
+   call put('')
+   call put('  // a key entry toggles its series: a transparent box over the entry takes the clicks')
+   call put('  function keyTargets(svg) {')
+   call put('    // the entries of the 2D panels (a 3D view''s are static)')
+   call put('    svg.querySelectorAll(".fs-axes:not([data-3d]) .fs-key-entry").forEach(function (node) {')
+   call put('      var b = node.getBBox();')
+   call put('      element(node, "rect", {x: b.x - 2, y: b.y - 2, width: b.width + 4, height: b.height + 4,')
+   call put('        fill: "transparent", cursor: "pointer"}).appendChild(document.createElementNS(NS, "title"))')
+   call put('        .textContent = "click: hide or show this series";')
+   call put('    });')
+   call put('  }')
+   call put('')
+   call put('  function start() {')
+   call put('    var svg = document.querySelector("svg");')
+   call put('    if (!svg || !svg.querySelector(".fs-axes")) return;')
+   call put('    if (svg.hasAttribute("data-frame")) FRAME_COLOR = svg.getAttribute("data-frame");')
+   call put('    if (svg.hasAttribute("data-grid-color")) GRID_COLOR = svg.getAttribute("data-grid-color");')
+   call put('    var views = [], turned = null;')
+   call put('    svg.querySelectorAll(".fs-axes").forEach(function (group, k) {')
+   call put('      // a 3D view: no zoom nor pan; turned by the mouse when the page carries its scene')
+   call put('      if (group.hasAttribute("data-3d")) {')
+   call put('        if (group.querySelector("metadata.fs-scene")) views.push(new View3D(group));')
+   call put('        return;')
+   call put('      }')
+   call put('      panels.push(new Panel(svg, group, k));')
+   call put('    });')
+   call put('    if (!panels.length && !views.length) return;')
+   call put('    if (panels.length) {')
+   call put('      linkPanels();')
+   call put('      keyTargets(svg);')
+   call put('    }')
+   call put('    var panel = panels[0] || null;')
+   call put('    var width = Number(svg.getAttribute("width"));')
+   call put('    var height = Number(svg.getAttribute("height"));')
+   call put('    var refresh = Number(svg.getAttribute("data-refresh") || 0);')
+   call put('    // overlays in the theme colors on a themed page: its frame color, its page color (first rect)')
+   call put('    var ink = svg.hasAttribute("data-frame") ? FRAME_COLOR : "#555";')
+   call put('    var readout = element(svg, "text", {x: 4, y: height - 4, "font-size": 10, fill: ink});')
+   call put('    var box = element(svg, "rect", {fill: "none", stroke: ink, "stroke-dasharray": "3,3",')
+   call put('      display: "none"});')
+   call put('    var help = helpOverlay(svg);')
+   call put('    var drag = null;')
+   call put('')
+   call put('    function point(evt) {')
+   call put('      var p = svg.createSVGPoint();')
+   call put('      p.x = evt.clientX;')
+   call put('      p.y = evt.clientY;')
+   call put('      return p.matrixTransform(svg.getScreenCTM().inverse());')
+   call put('    }')
+   call put('')
+   call put('    // panel under the page point p, or null')
+   call put('    function panelAt(p) {')
+   call put('      // topmost first: a panel drawn later (an inset) lies over the earlier ones')
+   call put('      for (var k = panels.length - 1; k >= 0; k--) if (panels[k].contains(p)) return panels[k];')
+   call put('      return null;')
+   call put('    }')
+   call put('')
+   call put('    // 3D view under the page point p, or null')
+   call put('    function viewAt(p) {')
+   call put('      for (var k = views.length - 1; k >= 0; k--) if (views[k].contains(p)) return views[k];')
+   call put('      return null;')
+   call put('    }')
+   call put('')
+   call put('    function showReadout(p) {')
+   call put('      var c, hit = panelAt(p);')
+   call put('      if (drag && drag.turn) return;')
+   call put('      if (!hit) { readout.textContent = ""; return; }')
+   call put('      panel = hit;')
+   call put('      c = panel.unitAt(p);')
+   call put('      readout.textContent = "x = " + panel.x.show(panel.x.toData(c.u)) +')
+   call put('        "   y = " + panel.y.show(panel.y.toData(c.v)) +')
+   call put('        (panel.y2 ? "   y2 = " + panel.y2.show(panel.y2.toData(c.v)) : "") +')
+   call put('        (panel.x2 ? "   x2 = " + panel.x2.show(panel.x2.toData(c.u)) : "");')
+   call put('    }')
+   call put('')
+   call put('    svg.addEventListener("contextmenu", function (evt) { evt.preventDefault(); });')
+   call put('    svg.addEventListener("wheel", function (evt) {')
+   call put('      var p = point(evt), f;')
+   call put('      if (!panelAt(p)) return;')
+   call put('      panel = panelAt(p);')
+   call put('      evt.preventDefault();')
+   call put('      f = evt.deltaY < 0 ? 1 / ZOOM_FACTOR : ZOOM_FACTOR;')
+   call put('      panel.zoomAt(p, evt.ctrlKey ? 1 : f, evt.shiftKey ? 1 : f);')
+   call put('    }, {passive: false});')
+   call put('    svg.addEventListener("mousedown", function (evt) {')
+   call put('      var p = point(evt), entry = evt.target.closest(".fs-key-entry"), v3 = viewAt(p);')
+   call put('      if (v3 && evt.button === 0 && !entry) {')
+   call put('        // gnuplot''s left drag on a 3D view: turn it')
+   call put('        evt.preventDefault();')
+   call put('        turned = v3;')
+   call put('        drag = {button: 0, turn: v3, start: p, from: v3.view.slice()};')
+   call put('        return;')
+   call put('      }')
+   call put('      if (entry && evt.button === 0 && panels.length) {')
+   call put('        evt.preventDefault();')
+   call put('        panels.filter(function (q) { return q.group.contains(entry); })[0]')
+   call put('          .toggleSeries(seriesOf(entry));')
+   call put('        return;')
+   call put('      }')
+   call put('      if (!panelAt(p)) return;')
+   call put('      panel = panelAt(p);')
+   call put('      evt.preventDefault();')
+   call put('      drag = {button: evt.button, start: p, view: panel.view};')
+   call put('    });')
+   call put('    window.addEventListener("mousemove", function (evt) {')
+   call put('      var p = point(evt), v, du, dv;')
+   call put('      showReadout(p);')
+   call put('      if (!drag) return;')
+   call put('      if (drag.turn) {')
+   call put('        v = dragView(drag.from, p.x - drag.start.x, p.y - drag.start.y, width, height);')
+   call put('        if (v[0] !== drag.turn.view[0] || v[1] !== drag.turn.view[1]) drag.turn.setView(v);')
+   call put('        readout.textContent = "view: " + v[0] + ", " + v[1] + "   (u: the script''s view)";')
+   call put('        return;')
+   call put('      }')
+   call put('      if (drag.button === 0) {')
+   call put('        v = drag.view;')
+   call put('        du = (p.x - drag.start.x) / (panel.right - panel.left) * (v.u1 - v.u0);')
+   call put('        dv = (p.y - drag.start.y) / (panel.bottom - panel.top) * (v.v1 - v.v0);')
+   call put('        panel.setView({u0: v.u0 - du, u1: v.u1 - du, v0: v.v0 + dv, v1: v.v1 + dv}, false);')
+   call put('      } else if (drag.button === 2) {')
+   call put('        box.setAttribute("x", Math.min(p.x, drag.start.x));')
+   call put('        box.setAttribute("y", Math.min(p.y, drag.start.y));')
+   call put('        box.setAttribute("width", Math.abs(p.x - drag.start.x));')
+   call put('        box.setAttribute("height", Math.abs(p.y - drag.start.y));')
+   call put('        box.setAttribute("display", "inline");')
+   call put('      }')
+   call put('    });')
+   call put('    window.addEventListener("mouseup", function (evt) {')
+   call put('      var p = point(evt);')
+   call put('      if (drag && drag.button === 2) {')
+   call put('        box.setAttribute("display", "none");')
+   call put('        if (Math.abs(p.x - drag.start.x) >= MIN_BOX && Math.abs(p.y - drag.start.y) >= MIN_BOX) {')
+   call put('          panel.zoomBox(drag.start, p);')
+   call put('        }')
+   call put('      }')
+   call put('      drag = null;')
+   call put('    });')
+   call put('    document.addEventListener("keydown", function (evt) {')
+   call put('      if (evt.ctrlKey || evt.metaKey || evt.altKey) return;')
+   call put('      if (evt.key === "u" && turned) {')
+   call put('        turned.setView(turned.home.slice());')
+   call put('        readout.textContent = "";')
+   call put('        turned = null;')
+   call put('        return;')
+   call put('      }')
+   call put('      if (!panel) {')
+   call put('        if (evt.key === "h" || evt.key === "?") {')
+   call put('          help.setAttribute("display", help.getAttribute("display") === "none" ? "inline" : "none");')
+   call put('        }')
+   call put('        return;')
+   call put('      }')
+   call put('      if (evt.key === "u") panel.unzoom();')
+   call put('      else if (evt.key === "a") panel.autoscale();')
+   call put('      else if (evt.key === "g") panel.toggleGrid();')
+   call put('      else if (evt.key === "l") {')
+   call put('        linkX = !linkX;')
+   call put('        readout.textContent = "x zoom " + (linkX ? "linked" : "per panel");')
+   call put('        panel.saveState();')
+   call put('      } else if (evt.key === "f") {')
+   call put('        following = !following;')
+   call put('        readout.textContent = following ? "following the end of the data" : "follow off";')
+   call put('        if (following) panels.forEach(function (q) { q.follow(); });')
+   call put('        panel.saveState();')
+   call put('      }')
+   call put('      else if (evt.key === "h" || evt.key === "?") {')
+   call put('        help.setAttribute("display", help.getAttribute("display") === "none" ? "inline" : "none");')
+   call put('      }')
+   call put('    });')
+   call put('')
+   call put('    linkX = hashState().l !== "0";')
+   call put('    following = hashState().f === "1";')
+   call put('    panels.forEach(function (p) { p.loadState(); });')
+   call put('    if (following) panels.forEach(function (p) { p.follow(); });')
+   call put('    if (refresh > 0) {')
+   call put('      (function reload() {')
+   call put('        setTimeout(function () { if (drag) reload(); else location.reload(); }, refresh * 1000);')
+   call put('      })();')
+   call put('    }')
+   call put('  }')
+   call put('')
+   call put('  function helpOverlay(svg) {')
+   call put('    var lines = ["wheel: zoom (shift: x only, ctrl: y only)", "left drag: pan (3D view: turn it)",')
+   call put('      "right drag: zoom box", "u: undo zoom (3D view: the script''s view)", "a: autoscale",')
+   call put('      "g: toggle grid",')
+   call put('      "click a key entry: hide or show its series", "l: link or unlink the x zoom of the panels",')
+   call put('      "f: follow the end of the data (zoom first)", "h: toggle this help"];')
+   call put('    var group = element(svg, "g", {display: "none"});')
+   call put('    var page = Array.prototype.filter.call(svg.children, function (c) {')
+   call put('      return c.tagName.toLowerCase() === "rect";')
+   call put('    })[0];')
+   call put('    var themed = svg.hasAttribute("data-frame");')
+   call put('    element(group, "rect", {x: 20, y: 20, width: 310, height: 16 * lines.length + 12,')
+   call put('      fill: themed && page ? page.getAttribute("fill") : "white",')
+   call put('      stroke: themed ? FRAME_COLOR : "#555", opacity: 0.95});')
+   call put('    lines.forEach(function (text, i) {')
+   call put('      element(group, "text", {x: 30, y: 38 + 16 * i, "font-size": 12}).textContent = text;')
+   call put('    });')
+   call put('    return group;')
+   call put('  }')
+   call put('')
+   call put('  start();')
+   call put('})();')
+   contains
+      subroutine put(line)
+      !< Write a line.
+      character(len=*), intent(in) :: line !< Line.
+
+      if (iostat == 0_I4P) write(unit, '(A)', iostat=iostat, iomsg=iomsg) line
+      endsubroutine put
    endsubroutine write_viewer_js
 endmodule foresight_viewer_js

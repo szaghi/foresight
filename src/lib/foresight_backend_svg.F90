@@ -13,7 +13,7 @@ use foresight_enhanced, only : has_markup, markup_svg, markup_width
 use foresight_format, only : fixed, int_str, latin1_utf8, real_str, xml_escape
 use foresight_png, only : png_base64
 use foresight_style, only : pattern_parts
-use foresight_sys, only : rename_file
+use foresight_sys, only : publish_file
 use foresight_font, only : face_of, font_attributes, font_object, text_advance
 use foresight_math, only : any_outline, any_upm
 use foresight_textlayout, only : has_math, layout_text, math_text_width, placed_glyph
@@ -53,8 +53,8 @@ type, extends(backend_object) :: backend_svg
    integer(I4P), allocatable :: glyph_face(:)   !< Face of each glyph drawn (`fontglyphs`).
    integer(I4P), allocatable :: glyph_number(:) !< Its glyph index.
    integer(I4P)              :: nglyphs = 0_I4P !< Glyphs drawn.
-   logical, public               :: discard = .false. !< Nothing kept: the page written to a scratch file deleted at
-                                                      !< its end (a drawing for its ranges alone, gnuplot's `unknown`).
+   logical, public               :: discard = .false. !< Nothing written: a drawing for its ranges alone (gnuplot's
+                                                      !< `unknown`).
    integer(I4P)                  :: unit = -1_I4P !< Output unit.
    character(len=:), allocatable :: file          !< Final output file.
    character(len=:), allocatable :: tmp_file      !< File being written.
@@ -107,6 +107,7 @@ type, extends(backend_object) :: backend_svg
       procedure, pass(self) :: open_svg    !< Write the root `<svg>` start tag.
       procedure, pass(self) :: output_unit !< Unit of the open stream.
       procedure, pass(self) :: put         !< Write a line.
+      procedure, pass(self), private :: put_part    !< Write a part of a line.
       procedure, pass(self), private :: write_pairs !< Write coordinate pairs.
       procedure, pass(self), private :: glyph_group !< A text drawn from the glyphs (`fontglyphs`).
       procedure, pass(self)          :: glyph_defs  !< The definitions of the glyphs drawn (the HTML device's too).
@@ -256,8 +257,8 @@ contains
    real(R8P),          intent(in)    :: line_width !< Stroke width [px].
    character(len=*),   intent(in)    :: dasharray  !< SVG dash array, empty for solid.
 
-   write(self%unit, '(A)', advance='no') '<polyline fill="none" stroke="'//self%theme%map(color)//'" stroke-width="'// &
-                                         px(line_width)//'"'//dash_attribute(dasharray)//' points="'
+   call self%put_part('<polyline fill="none" stroke="'//self%theme%map(color)//'" stroke-width="'// &
+                      px(line_width)//'"'//dash_attribute(dasharray)//' points="')
    call self%write_pairs(x, y, PX_DECIMALS, '', '')
    call self%put('"/>')
    endsubroutine polyline
@@ -279,9 +280,9 @@ contains
       endif
    endif
    ! a zero-length subpath with round caps renders as a dot of diameter stroke-width
-   write(self%unit, '(A)', advance='no') '<path fill="none" stroke="'//self%theme%map(color)//'" stroke-width="'// &
-                                         px(diameter)// &
-                                         '" stroke-linecap="round" d="'
+   call self%put_part('<path fill="none" stroke="'//self%theme%map(color)//'" stroke-width="'// &
+                      px(diameter)// &
+                      '" stroke-linecap="round" d="')
    call self%write_pairs(x, y, PX_DECIMALS, 'M', 'h0')
    call self%put('"/>')
    endsubroutine dots
@@ -301,7 +302,7 @@ contains
 
    ! the pattern definition, if any, is written first
    paint = self%pattern_fill(fill, .false., line_width)
-   write(self%unit, '(A)', advance='no') '<path'//polygon_paint(self, paint, opacity, stroke, line_width, ghost)//' d="M'
+   call self%put_part('<path'//polygon_paint(self, paint, opacity, stroke, line_width, ghost)//' d="M')
    call self%write_pairs(x, y, PX_DECIMALS, '', '')
    call self%put('Z"/>')
    endsubroutine polygon
@@ -452,9 +453,9 @@ contains
    real(R8P),          intent(in)    :: line_width !< Stroke width [px].
    character(len=*),   intent(in)    :: dasharray  !< SVG dash array, empty for solid.
 
-   write(self%unit, '(A)', advance='no') '<polyline fill="none" stroke="'//self%theme%map(color)//'" stroke-width="'// &
-                                         px(line_width)//'" stroke-linejoin="round" '// &
-                                         'vector-effect="non-scaling-stroke"'//dash_attribute(dasharray)//' points="'
+   call self%put_part('<polyline fill="none" stroke="'//self%theme%map(color)//'" stroke-width="'// &
+                      px(line_width)//'" stroke-linejoin="round" '// &
+                      'vector-effect="non-scaling-stroke"'//dash_attribute(dasharray)//' points="')
    call self%write_pairs(x, 1.0_R8P - y, UNIT_DECIMALS, '', '')
    call self%put('"/>')
    endsubroutine data_polyline
@@ -478,9 +479,9 @@ contains
       if (pt >= 0_I4P) then
          width = marker_line(diameter, pt)
          if (present(line_width)) width = line_width
-         write(self%unit, '(A)', advance='no') '<path class="fs-pts" data-pt="'//int_str(int(pt, I8P))// &
-                                               '" data-size="'//px(diameter)//'" data-lw="'//px(width)// &
-                                               '" data-color="'//self%theme%map(color)//'" fill="none" stroke="none" d="'
+         call self%put_part('<path class="fs-pts" data-pt="'//int_str(int(pt, I8P))// &
+                            '" data-size="'//px(diameter)//'" data-lw="'//px(width)// &
+                            '" data-color="'//self%theme%map(color)//'" fill="none" stroke="none" d="')
          call self%write_pairs(x, 1.0_R8P - y, UNIT_DECIMALS, 'M', '')
          call self%put('"/>')
          ! the widest marker (the diamond) reaches 1.414 half widths from its centre, plus half its line
@@ -492,9 +493,9 @@ contains
          return
       endif
    endif
-   write(self%unit, '(A)', advance='no') '<path fill="none" stroke="'//self%theme%map(color)//'" stroke-width="'// &
-                                         px(diameter)// &
-                                         '" stroke-linecap="round" vector-effect="non-scaling-stroke" d="'
+   call self%put_part('<path fill="none" stroke="'//self%theme%map(color)//'" stroke-width="'// &
+                      px(diameter)// &
+                      '" stroke-linecap="round" vector-effect="non-scaling-stroke" d="')
    call self%write_pairs(x, 1.0_R8P - y, UNIT_DECIMALS, 'M', 'h0')
    call self%put('"/>')
    endsubroutine data_dots
@@ -519,16 +520,16 @@ contains
 
    if (size(x1) == 0) return
    kind = merge('fs-ybars', 'fs-xbars', vertical)
-   write(self%unit, '(A)', advance='no') '<path class="'//kind//'" data-cap="'//px(cap)//'" fill="none" stroke="'// &
-                                         self%theme%map(color)//'" stroke-width="'//px(line_width)// &
-                                         '" vector-effect="non-scaling-stroke" d="'
+   call self%put_part('<path class="'//kind//'" data-cap="'//px(cap)//'" fill="none" stroke="'// &
+                      self%theme%map(color)//'" stroke-width="'//px(line_width)// &
+                      '" vector-effect="non-scaling-stroke" d="')
    do i = 1_I4P, size(x1, kind=I4P)
       if (i > 1_I4P) then
-         if (modulo(i - 1_I4P, PAIRS_PER_LINE / 2_I4P) == 0_I4P) write(self%unit, '(A)') ''
+         if (modulo(i - 1_I4P, PAIRS_PER_LINE / 2_I4P) == 0_I4P) call self%put('')
       endif
-      write(self%unit, '(A)', advance='no') 'M'//fixed(x1(i), UNIT_DECIMALS)//','// &
-                                            fixed(1.0_R8P - y1(i), UNIT_DECIMALS)//'L'//fixed(x2(i), UNIT_DECIMALS)// &
-                                            ','//fixed(1.0_R8P - y2(i), UNIT_DECIMALS)
+      call self%put_part('M'//fixed(x1(i), UNIT_DECIMALS)//','// &
+                         fixed(1.0_R8P - y1(i), UNIT_DECIMALS)//'L'//fixed(x2(i), UNIT_DECIMALS)// &
+                         ','//fixed(1.0_R8P - y2(i), UNIT_DECIMALS))
    enddo
    call self%put('"/>')
    h = 0.5_R8P * cap
@@ -629,21 +630,21 @@ contains
    integer(I4P)                      :: i          !< Counter.
 
    if (size(x1) == 0) return
-   write(self%unit, '(A)', advance='no') '<path class="fs-vectors" data-head="'//int_str(int(head, I8P))//'"'
+   call self%put_part('<path class="fs-vectors" data-head="'//int_str(int(head, I8P))//'"')
    ! a head size of its own (gnuplot `size L,A`), the viewer's too
-   if (self%head_px(1) > 0.0_R8P) write(self%unit, '(A)', advance='no') ' data-length="'//px(self%head_px(1))// &
-                                                                       '" data-angle="'//px(self%head_px(2))//'"'
-   if (self%head_px(1) > 0.0_R8P .and. self%head_fixed) write(self%unit, '(A)', advance='no') ' data-fixed="1"'
-   write(self%unit, '(A)', advance='no') ' data-filled="'//flag(filled)//'" fill="none" stroke="'// &
-                                         self%theme%map(color)//'" stroke-width="'//px(line_width)// &
-                                         '" vector-effect="non-scaling-stroke" d="'
+   if (self%head_px(1) > 0.0_R8P) call self%put_part(' data-length="'//px(self%head_px(1))// &
+                                                    '" data-angle="'//px(self%head_px(2))//'"')
+   if (self%head_px(1) > 0.0_R8P .and. self%head_fixed) call self%put_part(' data-fixed="1"')
+   call self%put_part(' data-filled="'//flag(filled)//'" fill="none" stroke="'// &
+                      self%theme%map(color)//'" stroke-width="'//px(line_width)// &
+                      '" vector-effect="non-scaling-stroke" d="')
    do i = 1_I4P, size(x1, kind=I4P)
       if (i > 1_I4P) then
-         if (modulo(i - 1_I4P, PAIRS_PER_LINE / 2_I4P) == 0_I4P) write(self%unit, '(A)') ''
+         if (modulo(i - 1_I4P, PAIRS_PER_LINE / 2_I4P) == 0_I4P) call self%put('')
       endif
-      write(self%unit, '(A)', advance='no') 'M'//fixed(x1(i), UNIT_DECIMALS)//','// &
-                                            fixed(1.0_R8P - y1(i), UNIT_DECIMALS)//'L'//fixed(x2(i), UNIT_DECIMALS)// &
-                                            ','//fixed(1.0_R8P - y2(i), UNIT_DECIMALS)
+      call self%put_part('M'//fixed(x1(i), UNIT_DECIMALS)//','// &
+                         fixed(1.0_R8P - y1(i), UNIT_DECIMALS)//'L'//fixed(x2(i), UNIT_DECIMALS)// &
+                         ','//fixed(1.0_R8P - y2(i), UNIT_DECIMALS))
    enddo
    call self%put('"/>')
    if (head == 0_I4P) return
@@ -820,8 +821,8 @@ contains
 
    ! the pattern definition, if any, is written first
    paint = self%pattern_fill(fill, .true., line_width)
-   write(self%unit, '(A)', advance='no') '<path'//polygon_paint(self, paint, opacity, stroke, line_width, ghost)// &
-                                         ' vector-effect="non-scaling-stroke" d="M'
+   call self%put_part('<path'//polygon_paint(self, paint, opacity, stroke, line_width, ghost)// &
+                      ' vector-effect="non-scaling-stroke" d="M')
    call self%write_pairs(x, 1.0_R8P - y, UNIT_DECIMALS, '', '')
    call self%put('Z"/>')
    endsubroutine data_polygon
@@ -1090,17 +1091,12 @@ contains
 
    ! building blocks for extending devices
    subroutine close_file(self)
-   !< Close the stream and rename `<file>.tmp` over `<file>`.
+   !< Close the stream and rename `<file>.tmp` over `<file>`, unless writing it failed.
    class(backend_svg), intent(inout) :: self !< Device.
 
-   if (self%discard) then
-      close(self%unit, status='delete')
-      self%unit = -1_I4P
-      return
-   endif
-   close(self%unit)
+   if (self%unit == -1_I4P) return
+   call publish_file(self%unit, self%tmp_file, self%file, self%iostat, self%iomsg)
    self%unit = -1_I4P
-   call rename_file(self%tmp_file, self%file)
    endsubroutine close_file
 
    subroutine open_file(self, file)
@@ -1112,15 +1108,15 @@ contains
 
    self%file = file
    self%tmp_file = file//'.tmp'
-   if (self%discard) then
-      open(newunit=self%unit, status='scratch', access='stream', form='formatted', action='readwrite', iostat=iostat, &
-           iomsg=iomsg)
-      if (iostat /= 0_I4P) error stop 'foresight: cannot open a scratch file: '//trim(iomsg)
-      return
-   endif
+   self%iostat = 0_I4P
+   self%iomsg = ''
+   self%unit = -1_I4P
+   if (self%discard) return
    open(newunit=self%unit, file=self%tmp_file, access='stream', form='formatted', action='write', status='replace', &
         iostat=iostat, iomsg=iomsg)
-   if (iostat /= 0_I4P) error stop 'foresight: cannot open "'//self%tmp_file//'": '//trim(iomsg)
+   if (iostat == 0_I4P) return
+   self%unit = -1_I4P
+   call self%failed(iostat, 'cannot open "'//self%tmp_file//'": '//trim(iomsg))
    endsubroutine open_file
 
    subroutine open_svg(self, width, height, font_size, attributes)
@@ -1181,8 +1177,18 @@ contains
    class(backend_svg), intent(inout) :: self !< Device.
    character(len=*),   intent(in)    :: line !< Line.
 
-   write(self%unit, '(A)') line
+   if (self%discard .or. self%iostat /= 0_I4P) return
+   write(self%unit, '(A)', iostat=self%iostat, iomsg=self%iomsg) line
    endsubroutine put
+
+   subroutine put_part(self, part)
+   !< Write a part of a line.
+   class(backend_svg), intent(inout) :: self !< Device.
+   character(len=*),   intent(in)    :: part !< Part.
+
+   if (self%discard .or. self%iostat /= 0_I4P) return
+   write(self%unit, '(A)', advance='no', iostat=self%iostat, iomsg=self%iomsg) part
+   endsubroutine put_part
 
    ! private procedures
    subroutine write_pairs(self, x, y, ndec, prefix, suffix)
@@ -1198,12 +1204,12 @@ contains
    do i = 1_I4P, size(x, kind=I4P)
       if (i > 1_I4P) then
          if (modulo(i - 1_I4P, PAIRS_PER_LINE) == 0_I4P) then
-            write(self%unit, '(A)') ''
+            call self%put('')
          else
-            write(self%unit, '(A)', advance='no') ' '
+            call self%put_part(' ')
          endif
       endif
-      write(self%unit, '(A)', advance='no') prefix//fixed(x(i), ndec)//','//fixed(y(i), ndec)//suffix
+      call self%put_part(prefix//fixed(x(i), ndec)//','//fixed(y(i), ndec)//suffix)
    enddo
    endsubroutine write_pairs
 

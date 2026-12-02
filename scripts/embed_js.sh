@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Embed the interactive viewer src/js/viewer.js into the generated Fortran module
-# src/lib/foresight_viewer_js.F90 (one write statement per line: no continuation-line limit).
+# src/lib/foresight_viewer_js.F90 (one call per line: no continuation-line limit).
 #
 # Usage: scripts/embed_js.sh   (from the repository root; also `fobis rule --ex embed-js`)
 set -euo pipefail
@@ -9,7 +9,7 @@ src=src/js/viewer.js
 out=src/lib/foresight_viewer_js.F90
 max=100
 
-# write statements must fit Fortran's 132-column free-form lines
+# the calls must fit Fortran's 132-column free-form lines
 awk -v max="$max" 'length($0) > max {
   printf "%s:%d: line longer than %d characters\n", FILENAME, NR, max > "/dev/stderr"; bad = 1
 } END { exit bad }' "$src"
@@ -32,13 +32,22 @@ private
 public :: write_viewer_js
 
 contains
-   subroutine write_viewer_js(unit)
-   !< Write the viewer script, one line per record, on the open formatted `unit`.
-   integer(I4P), intent(in) :: unit !< Output unit.
+   subroutine write_viewer_js(unit, iostat, iomsg)
+   !< Write the viewer script, one line per record, on the open formatted `unit`; nothing after a failure.
+   integer(I4P),     intent(in)    :: unit   !< Output unit.
+   integer(I4P),     intent(inout) :: iostat !< Status, 0 on entry; not 0 after a failure.
+   character(len=*), intent(inout) :: iomsg  !< Message of the failure.
 
 EOF
-  sed -e "s/'/''/g" -e "s/^/   write(unit, '(A)') '/" -e "s/\$/'/" "$src"
+  sed -e "s/'/''/g" -e "s/^/   call put('/" -e "s/\$/')/" "$src"
   cat <<'EOF'
+   contains
+      subroutine put(line)
+      !< Write a line.
+      character(len=*), intent(in) :: line !< Line.
+
+      if (iostat == 0_I4P) write(unit, '(A)', iostat=iostat, iomsg=iomsg) line
+      endsubroutine put
    endsubroutine write_viewer_js
 endmodule foresight_viewer_js
 EOF

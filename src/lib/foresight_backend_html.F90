@@ -97,7 +97,7 @@ contains
       if (len(self%caption) > 0) call self%put('<div class="fs-caption">'//self%caption//'</div>')
    endif
    call self%put('<script>')
-   call write_viewer_js(self%output_unit())
+   if (self%iostat == 0_I4P) call write_viewer_js(self%output_unit(), self%iostat, self%iomsg)
    call self%put('</script>')
    call self%put('</body>')
    call self%put('</html>')

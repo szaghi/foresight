@@ -78,6 +78,8 @@ type, abstract :: backend_object
    real(R8P)          :: head_px(2) = 0.0_R8P !< Length [px] and angle [deg] of the data arrowheads drawn now, 0 for
                                               !< the default head.
    logical            :: head_fixed = .false. !< Those heads keep their size on short arrows (gnuplot `fixed`).
+   integer(I4P)       :: iostat = 0_I4P       !< First failure writing the page, 0 for none: nothing is written after it.
+   character(len=1024) :: iomsg = ''          !< Its message.
    contains
       procedure(begin_page_interface),      pass(self), deferred :: begin_page      !< Open the output page.
       procedure(finish_interface),          pass(self), deferred :: end_page        !< Close the output page.
@@ -113,6 +115,7 @@ type, abstract :: backend_object
       procedure,                            pass(self)           :: pixmap         !< A PNG image [px].
       procedure,                            pass(self)           :: front_area     !< Open or close the front layer of
                                                                                       !< the plot area.
+      procedure,                            pass(self)           :: failed         !< Keep the first failure of the page.
 endtype backend_object
 
 abstract interface
@@ -327,6 +330,17 @@ abstract interface
 endinterface
 
 contains
+   pure subroutine failed(self, iostat, iomsg)
+   !< Keep the first failure writing the page (`iostat` not 0), with its message.
+   class(backend_object), intent(inout) :: self   !< Device.
+   integer(I4P),          intent(in)    :: iostat !< I/O status.
+   character(len=*),      intent(in)    :: iomsg  !< Message.
+
+   if (iostat == 0_I4P .or. self%iostat /= 0_I4P) return
+   self%iostat = iostat
+   self%iomsg = iomsg
+   endsubroutine failed
+
    pure function rotates_text(self) result(rotates)
    !< Whether the device draws text rotated, as tick labels `rotate`d by gnuplot: true but on text devices, which
    !< write them horizontally, as gnuplot's dumb terminal.

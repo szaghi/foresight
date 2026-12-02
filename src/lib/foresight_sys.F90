@@ -6,6 +6,8 @@ module foresight_sys
 !< output page is rewritten into a temporary file and atomically renamed over the published one (the browser must
 !< never read a half-written page), and data files are polled at a fixed cadence. Nor can it read the output of a
 !< shell command (gnuplot's `system("command")`): `command_output` reads it through a pipe.
+!< `publish_file` closes a file written under a temporary name and renames it over the published one, unless writing
+!< it failed: the published one is then left as it was.
 !<
 !< @note POSIX only for now: `rename` replaces an existing destination atomically on POSIX, whereas on Windows the C
 !< runtime `rename` fails if the destination exists; `nanosleep` and `popen` are POSIX. The `timespec` layout assumes an LP64 ABI
@@ -16,6 +18,7 @@ use penf, only : I4P, I8P
 implicit none
 private
 public :: command_output
+public :: publish_file
 public :: rename_file
 public :: sleep_ms
 
@@ -33,6 +36,44 @@ interface
    character(kind=c_char), intent(in) :: new(*) !< New path, null-terminated.
    integer(c_int)                     :: ierr   !< 0 on success, -1 on error.
    endfunction c_rename
+
+   function c_fopen(path, mode) result(stream) bind(C, name='fopen')
+   !< C `FILE *fopen(const char *path, const char *mode)`.
+   import :: c_char, c_ptr
+   character(kind=c_char), intent(in) :: path(*) !< Path, null-terminated.
+   character(kind=c_char), intent(in) :: mode(*) !< `w`, null-terminated.
+   type(c_ptr)                        :: stream  !< Stream, null on error.
+   endfunction c_fopen
+
+   function c_fseek(stream, offset, whence) result(ierr) bind(C, name='fseek')
+   !< C `int fseek(FILE *stream, long offset, int whence)`.
+   import :: c_int, c_long, c_ptr
+   type(c_ptr),     intent(in), value :: stream !< Stream.
+   integer(c_long), intent(in), value :: offset !< Offset.
+   integer(c_int),  intent(in), value :: whence !< From where.
+   integer(c_int)                     :: ierr   !< 0 on success.
+   endfunction c_fseek
+
+   function c_ftell(stream) result(offset) bind(C, name='ftell')
+   !< C `long ftell(FILE *stream)`.
+   import :: c_long, c_ptr
+   type(c_ptr), intent(in), value :: stream !< Stream.
+   integer(c_long)                :: offset !< Position, -1 on error.
+   endfunction c_ftell
+
+   function c_fclose(stream) result(ierr) bind(C, name='fclose')
+   !< C `int fclose(FILE *stream)`.
+   import :: c_int, c_ptr
+   type(c_ptr), intent(in), value :: stream !< Stream.
+   integer(c_int)                 :: ierr   !< 0 on success.
+   endfunction c_fclose
+
+   function c_remove(path) result(ierr) bind(C, name='remove')
+   !< C `int remove(const char *path)`.
+   import :: c_char, c_int
+   character(kind=c_char), intent(in) :: path(*) !< Path, null-terminated.
+   integer(c_int)                     :: ierr    !< 0 on success, -1 on error.
+   endfunction c_remove
 
    function c_nanosleep(req, rem) result(ierr) bind(C, name='nanosleep')
    !< C `int nanosleep(const struct timespec *req, struct timespec *rem)`.
@@ -108,6 +149,87 @@ contains
       status = int(code, I4P)
    endif
    endsubroutine command_output
+
+   subroutine publish_file(unit, tmp, file, iostat, iomsg, bytes)
+   !< Close `unit`, connected to `tmp`, and rename `tmp` over `file`; if the writes failed (`iostat` not 0 on entry) or
+   !< are found short now, delete `tmp` and leave `file` as it was.
+   !<
+   !< The size of `tmp` is compared with the bytes written: gfortran 16 reports neither a `write`, a `flush` nor a
+   !< `close` losing data on a full disk (all return 0), nvfortran 26.9 does. A file longer than `bytes` is not short
+   !< (record ends of two characters).
+   integer(I4P),     intent(in)           :: unit   !< Unit, a stream one when `bytes` is absent.
+   character(len=*), intent(in)           :: tmp    !< File written.
+   character(len=*), intent(in)           :: file   !< File to publish.
+   integer(I4P),     intent(inout)        :: iostat !< Status of the writes on entry, of the publication on exit.
+   character(len=*), intent(inout)        :: iomsg  !< Its message.
+   integer(I8P),     intent(in), optional :: bytes  !< Bytes written; the stream's position when absent.
+   integer(I8P)                           :: wanted !< Bytes written.
+   integer(I8P)                           :: found  !< Bytes in the file.
+   integer(I4P)                           :: status !< I/O status.
+   integer(c_int)                         :: ierr   !< C return code.
+
+   wanted = 0_I8P
+   if (present(bytes)) then
+      wanted = bytes
+   else
+      inquire(unit=unit, pos=wanted, iostat=status)
+      if (status /= 0_I4P) wanted = 1_I8P
+      wanted = wanted - 1_I8P
+   endif
+   if (iostat == 0_I4P) flush(unit, iostat=iostat, iomsg=iomsg)
+   if (iostat == 0_I4P) then
+      ! by the system: gfortran's inquire answers with the unit's own count while the file is connected
+      found = file_bytes(tmp)
+      if (found < wanted) then
+         iostat = 1_I4P
+         iomsg = 'cannot write "'//tmp//'": the file is shorter than what was written (disk full?)'
+      endif
+   endif
+   if (iostat == 0_I4P) then
+      close(unit, iostat=status)
+      if (status /= 0_I4P) then
+         iostat = status
+         iomsg = 'cannot close "'//tmp//'"'
+      else
+         call rename_file(tmp, file, iostat=iostat)
+         if (iostat == 0_I4P) return
+         iostat = 1_I4P
+         iomsg = 'cannot rename "'//tmp//'" to "'//file//'"'
+      endif
+      call drop
+   else
+      ! emptied before it is closed: the close writes what is buffered, and where it cannot both gfortran and nvfortran
+      ! keep the file open, its space and its descriptor lost (closed again, nvfortran frees its stream twice); and
+      ! emptied after it, for its space where even a buffer does not fit (gfortran then loses the descriptor)
+      call drop
+      close(unit, iostat=status)
+      call drop
+   endif
+   ierr = c_remove(tmp//c_null_char)
+   contains
+      subroutine drop
+      !< Empty the temporary file, by its name.
+      type(c_ptr) :: stream !< The file.
+
+      stream = c_fopen(tmp//c_null_char, 'w'//c_null_char)
+      if (c_associated(stream)) ierr = c_fclose(stream)
+      endsubroutine drop
+   endsubroutine publish_file
+
+   function file_bytes(file) result(bytes)
+   !< Size of `file` by the system, whatever a Fortran unit connected to it believes; -1 if it cannot be opened.
+   character(len=*), intent(in) :: file   !< File.
+   integer(I8P)                 :: bytes  !< Size.
+   integer(c_int), parameter    :: SEEK_END = 2_c_int !< POSIX.
+   type(c_ptr)                  :: stream !< Stream.
+   integer(c_int)               :: ierr   !< C return code.
+
+   bytes = -1_I8P
+   stream = c_fopen(file//c_null_char, 'r'//c_null_char)
+   if (.not. c_associated(stream)) return
+   if (c_fseek(stream, 0_c_long, SEEK_END) == 0_c_int) bytes = int(c_ftell(stream), I8P)
+   ierr = c_fclose(stream)
+   endfunction file_bytes
 
    subroutine rename_file(old, new, iostat)
    !< Rename (move) file `old` to `new`, replacing `new` if it exists.

@@ -40,7 +40,7 @@ A fresh `figure_object` needs no initialisation. `init` resets it to the gnuplot
 | `set_hidden3d([on], [offset])` | `set hidden3d`, `set hidden3d offset 2`, `unset hidden3d` (`on=.false.`) |
 | `set_zrange([min], [max])`, `set_zlabel(label)`, `set_ztics([step], [start], [end], [positions], [labels], [minor], [add])` | `set zrange`, `set zlabel`, `set ztics` of the 3D plots |
 | `clear()` | the replacement done by a new `plot` |
-| `save(file[, info])` | `set output` + render; `info` returns what a document needs ([below](#what-a-document-needs)) |
+| `save(file[, info][, iostat][, iomsg])` | `set output` + render; `info` returns what a document needs ([below](#what-a-document-needs)), `iostat` whether the file was written ([Errors](#errors)) |
 | `set_caption(caption)` | `set caption "..."` (a foresight extension): the caption a document gives the figure, not drawn |
 | `set_title(title)`, `set_xlabel(label)`, `set_ylabel(label)`, `set_y2label(label)`, `set_x2label(label)` | `set title`, `set xlabel`, `set ylabel`, `set y2label`, `set x2label` |
 | `set_page_size(width, height[, units])` | the page size in `px` (the default), `in`, `cm` or `pt` (96 px to the inch, as the PDF's 0.75 pt per pixel), as `set terminal pdfcairo size 8.5cm,6cm` |
@@ -323,3 +323,15 @@ lines gnuplot writes to a `set print` file. Scripts call `stats 'file' using N[:
 The figure API stops with `error stop` on programming errors: `x` and `y` of different sizes, an unsupported
 style, error bar styles without their bounds, a log axis over a non-positive fixed range, a full multiplot layout.
 The interpreter instead reports every error through `iostat`/`iomsg`.
+
+A file that cannot be written (a missing directory, a full disk, an unsupported extension) also stops the program,
+unless `save` is asked for the status: a run should not die for a plot.
+
+```fortran
+call fig%save('figures/residuals.svg', iostat=status, iomsg=message)   ! integer(I4P), character(len=:), allocatable
+if (status /= 0) write(error_unit, '(A)') message
+```
+
+`iostat` is 0 and `iomsg` empty when the file is written. Files are written under a temporary name and renamed: after a
+failure the previous file is still there, whole (a `tex` save writes two files, its PDF first). The size of the file is
+compared with what was written, since gfortran reports no error for the data a full disk loses.

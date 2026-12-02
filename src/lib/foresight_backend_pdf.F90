@@ -21,7 +21,7 @@ use foresight_fontdata, only : face_ascent, face_descent, face_line_ascent, face
 use foresight_format, only : fixed, int_str, latin1_utf8
 use foresight_palette, only : named_color
 use foresight_style, only : pattern_parts
-use foresight_sys, only : rename_file
+use foresight_sys, only : publish_file
 use foresight_texpicture, only : tex_document, tex_number, tex_visible
 use foresight_math, only : any_advance, any_outline, any_upm
 use foresight_textlayout, only : has_math, layout_text, math_text_width, placed_glyph
@@ -260,11 +260,13 @@ contains
                  new_line('a'))
    open(newunit=unit, file=self%file//'.tmp', access='stream', form='unformatted', action='write', &
         status='replace', iostat=iostat, iomsg=iomsg)
-   if (iostat /= 0_I4P) error stop 'foresight: cannot open "'//self%file//'.tmp": '//trim(iomsg)
-   write(unit) out(1:used)
-   close(unit)
-   call rename_file(self%file//'.tmp', self%file)
-   if (self%latex) call write_tex
+   if (iostat /= 0_I4P) then
+      call self%failed(iostat, 'cannot open "'//self%file//'.tmp": '//trim(iomsg))
+      return
+   endif
+   write(unit, iostat=self%iostat, iomsg=self%iomsg) out(1:used)
+   call publish_file(unit, self%file//'.tmp', self%file, self%iostat, self%iomsg)
+   if (self%latex .and. self%iostat == 0_I4P) call write_tex
    contains
       subroutine write_tex
       !< The LaTeX picture (cairolatex): its texts, the graphics (this PDF, named as written without its extension).
@@ -282,13 +284,16 @@ contains
       if (allocated(self%tex_font)) font = self%tex_font
       open(newunit=unit, file=self%tex_file//'.tmp', access='stream', form='unformatted', action='write', &
            status='replace', iostat=iostat, iomsg=iomsg)
-      if (iostat /= 0_I4P) error stop 'foresight: cannot open "'//self%tex_file//'.tmp": '//trim(iomsg)
-      write(unit) tex_document(bytes_text(self%back_bytes, self%back_used), &
+      if (iostat /= 0_I4P) then
+         call self%failed(iostat, 'cannot open "'//self%tex_file//'.tmp": '//trim(iomsg))
+         return
+      endif
+      write(unit, iostat=self%iostat, iomsg=self%iomsg) &
+                  tex_document(bytes_text(self%back_bytes, self%back_used), &
                                bytes_text(self%front_bytes, self%front_used), PT_PER_PX * self%page(1), &
                                PT_PER_PX * self%page(2), graphics, self%tex_standalone, header, font, self%tex_size, &
                                .not. self%mono, .not. self%tex_colortext)
-      close(unit)
-      call rename_file(self%tex_file//'.tmp', self%tex_file)
+      call publish_file(unit, self%tex_file//'.tmp', self%tex_file, self%iostat, self%iomsg)
       endsubroutine write_tex
 
       subroutine put_text(text)

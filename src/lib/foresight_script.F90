@@ -13310,8 +13310,9 @@ contains
    self%figure%clear_screen = self%live_refresh > 0_I4P
    refresh = self%figure%refresh
    if (refresh == 0_I4P) call self%figure%set_refresh(self%live_refresh)
-   call self%figure%save(self%output)
+   call self%figure%save(self%output, iostat=iostat, iomsg=iomsg)
    call self%figure%set_refresh(refresh)
+   if (iostat /= 0_I4P) return
    self%drew = .true.
    call plot_ranges(self)
    endsubroutine save_output

@@ -537,23 +537,33 @@ contains
    if (present(labels_axis)) self%panels(self%current)%series(last)%label_axis = labels_axis
    endsubroutine plot
 
-   subroutine save(self, file, info)
+   subroutine save(self, file, info, iostat, iomsg)
    !< Render the figure to `file`; the format follows the name: `.svg` static, `.html` interactive, `.pdf` PDF, `.tex`
    !< a LaTeX picture whose texts LaTeX sets (gnuplot's cairolatex: `NAME.tex` and its graphics `NAME.pdf`, or
    !< `NAME-inc.pdf` for a standalone document, see `set_cairolatex`), `.txt` text (the gnuplot `dumb` or `block`
    !< terminal, see `set_text`), `-` text on standard output. `info` returns what a document needs: the files, the
    !< format, the size, an alternative text and the caption (`figure_info`).
-   class(figure_object), intent(inout)         :: self   !< Figure.
-   character(len=*),     intent(in)            :: file   !< Output file.
-   type(figure_info),    intent(out), optional :: info   !< The figure's information.
-   type(backend_svg)                           :: svg    !< SVG device.
-   type(backend_html)                          :: html   !< HTML device.
-   type(backend_pdf)                           :: pdf    !< PDF device.
+   !<
+   !< A file that cannot be written (a missing directory, a full disk, an unsupported extension) stops the program, or,
+   !< with `iostat`, is returned: not 0, with its message in `iomsg`. An existing `file` is then left as it was.
+   class(figure_object),          intent(inout)         :: self    !< Figure.
+   character(len=*),              intent(in)            :: file    !< Output file.
+   type(figure_info),             intent(out), optional :: info    !< The figure's information.
+   integer(I4P),                  intent(out), optional :: iostat  !< 0 on success; absent, a failure stops.
+   character(len=:), allocatable, intent(out), optional :: iomsg   !< Error message, empty on success.
+   type(backend_svg)                                    :: svg     !< SVG device.
+   type(backend_html)                                   :: html    !< HTML device.
+   type(backend_pdf)                                    :: pdf     !< PDF device.
+   integer(I4P)                                         :: status  !< Status of the file.
+   character(len=1024)                                  :: message !< Its message.
 
+   status = 0_I4P
+   message = ''
    call self%ensure_panels
    if (present(info)) info = self%information(file)
    if (file == '-') then
       call text(self%clear_screen)
+      call report(status, message, iostat, iomsg)
       return
    endif
    svg%theme = self%theme
@@ -567,9 +577,9 @@ contains
    pdf%mono = self%pdf_mono
    select case (extension(file))
    case ('svg')
-      call self%render(svg, file)
+      call self%render(svg, file, status, message)
    case ('pdf')
-      call self%render(pdf, file)
+      call self%render(pdf, file, status, message)
    case ('tex')
       block
          character(len=16)             :: page     !< Page color.
@@ -593,7 +603,7 @@ contains
             graphics = file
          endif
          if (self%tex_standalone) graphics = graphics//'-inc'
-         call self%render(pdf, graphics//'.pdf')
+         call self%render(pdf, graphics//'.pdf', status, message)
          self%page_color = page
       endblock
    case ('html', 'htm')
@@ -602,12 +612,14 @@ contains
       html%refresh = self%refresh
       html%caption = ''
       if (self%html_caption .and. allocated(self%caption)) html%caption = caption_html(self%caption)
-      call self%render(html, file)
+      call self%render(html, file, status, message)
    case ('txt')
       call text(.false.)
    case default
-      error stop 'foresight: unsupported output format of "'//file//'" (supported: .svg, .html, .pdf, .tex, .txt, -)'
+      status = 1_I4P
+      message = 'unsupported output format of "'//file//'" (supported: .svg, .html, .pdf, .tex, .txt, -)'
    endselect
+   call report(status, message, iostat, iomsg)
    contains
       subroutine text(clear_screen)
       !< Render on the text device of `text_charset`.
@@ -620,26 +632,40 @@ contains
       if (self%text_charset == 'dumb') then
          dumb%clear_screen = clear_screen
          dumb%colors = self%text_colors
-         call self%render(dumb, file)
+         call self%render(dumb, file, status, message)
       else
          blocks%clear_screen = clear_screen
          blocks%colors = self%text_colors
          blocks%charset = self%text_charset
-         call self%render(blocks, file)
+         call self%render(blocks, file, status, message)
       endif
       endsubroutine text
    endsubroutine save
+
+   subroutine report(status, message, iostat, iomsg)
+   !< The outcome of a save to the caller, or a stop on a failure the caller does not take.
+   integer(I4P),                  intent(in)            :: status  !< Status.
+   character(len=*),              intent(in)            :: message !< Its message.
+   integer(I4P),                  intent(out), optional :: iostat  !< The status; absent, a failure stops.
+   character(len=:), allocatable, intent(out), optional :: iomsg   !< The message.
+
+   if (present(iostat)) iostat = status
+   if (present(iomsg)) iomsg = trim(message)
+   if (status /= 0_I4P .and. .not. present(iostat)) error stop 'foresight: '//trim(message)
+   endsubroutine report
 
    subroutine measure(self)
    !< Lay the figure out as `save` would, keeping nothing: the panels' axes get their ranges and ticks (gnuplot's
    !< `unknown` terminal, a plot run for its ranges alone).
    class(figure_object), intent(inout) :: self !< Figure.
    type(backend_svg)                   :: svg  !< SVG device, discarding its page.
+   integer(I4P)                        :: status  !< Status of the page.
+   character(len=1024)                 :: message !< Its message.
 
    call self%ensure_panels
    svg%theme = self%theme
    svg%discard = .true.
-   call self%render(svg, 'unknown.svg')
+   call self%render(svg, 'unknown.svg', status, message)
    endsubroutine measure
 
    function information(self, file) result(info)
@@ -3361,12 +3387,14 @@ contains
    if (.not. allocated(self%title)) self%title = ''
    endsubroutine ensure_panels
 
-   subroutine render(self, backend, file)
+   subroutine render(self, backend, file, status, message)
    !< Render the figure on `backend`, writing `file`: the multiplot title on top, panels in grid cells of a layout or
    !< else in their `origin`/`size` boxes; in a multiplot the panels never plotted stay blank, as in gnuplot.
    class(figure_object),  intent(inout) :: self    !< Figure.
    class(backend_object), intent(inout) :: backend !< Output device.
    character(len=*),      intent(in)    :: file    !< Output file.
+   integer(I4P),          intent(out)   :: status  !< 0 if the file was written.
+   character(len=*),      intent(out)   :: message !< What failed, else empty.
    real(R8P)                            :: top     !< Top of the panels placed by origin and size [px].
    real(R8P)                            :: layout_top !< Top of the layout's grid [px].
    real(R8P)                            :: cell(2) !< Grid cell width and height [px].
@@ -3378,7 +3406,14 @@ contains
    backend%latin1 = self%latin1
    backend%text_size = self%font_size
    backend%page_family = self%font_family
+   status = 0_I4P
+   message = ''
    call backend%begin_page(file, self%width, self%height, self%font_size)
+   if (backend%iostat /= 0_I4P) then
+      status = backend%iostat
+      message = backend%iomsg
+      return
+   endif
    ! the canvas the layout fills: the page, less the strip a cairo terminal leaves at the right and at the top (the
    ! device draws 1 pt down: the page's color painted from the page's top)
    page = [self%width, self%height] - backend%canvas_inset()
@@ -3498,6 +3533,8 @@ contains
       endassociate
    enddo
    call backend%end_page
+   status = backend%iostat
+   if (status /= 0_I4P) message = backend%iomsg
    contains
       function layout_area(rc) result(m)
       !< Plot area of the layout cell `rc` (row from the top, column) as screen fractions (left, right, top, bottom: the
