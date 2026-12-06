@@ -205,7 +205,7 @@ html:not(.dark) .fs-only-dark {
 .fs-infographic .shade { fill: var(--fs-shade); }
 .fs-infographic .axis { stroke: var(--fs-ink-3); fill: none; }
 .fs-infographic .dot { fill: var(--fs-ink-3); }
-.fs-infographic .t-display { font-family: var(--foresight-font-display); font-weight: 800; fill: var(--vp-c-text-1); }
+.fs-infographic .t-display { font-family: var(--foresight-font-display); font-weight: var(--sumi-font-display-weight); fill: var(--vp-c-text-1); }
 .fs-infographic .t-head { font-family: var(--vp-font-family-base); font-weight: 600; fill: var(--vp-c-text-1); }
 .fs-infographic .t-body { font-family: var(--vp-font-family-base); fill: var(--vp-c-text-2); }
 .fs-infographic .t-mono { font-family: var(--vp-font-family-mono); fill: var(--vp-c-text-2); }
