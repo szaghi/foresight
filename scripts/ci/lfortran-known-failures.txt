@@ -7,13 +7,17 @@
 #
 # Measured behind it in a scratch copy (fma_ on its a * b + c branch, as for nvfortran), against gfortran 16.2 on the
 # same copy (25/25): foresight_script_test does not compile (INQUIRE EXIST= into an array element fails LLVM
-# verification, lfortran/lfortran#18576, as StringiFor's doctest-95); without it LFortran passes 21/25. Not reduced yet:
-# three tests stop on a false runtime check, "Argument 1 of subroutine expression_end is unallocated", at
-# foresight_script.F90:5734 (`tokens(i:expression_end(tokens, i))%kind`, tokens an assumed-shape dummy; two reductions
-# of that line alone pass), and the golden test writes PDFs that differ from the goldens (lines.pdf 54703 bytes against
-# 31860, about 31 more objects), the SVG goldens equal.
+# verification, lfortran/lfortran#18576, as StringiFor's doctest-95); without it LFortran passes 21/25:
+# - foresight_golden_test: lfortran/lfortran#20749, a function in a concatenation invoked twice. add_object (PDF objects)
+#   and color_op in the PDF backend, the cursor-advancing pair() in the SVG one: every Type3 glyph written twice, then a
+#   bounds error. With those four calls taken into locals (a scratch copy) the test passes, every golden equal.
+# - info, multiplot, save: a false runtime check, "Argument 1 of subroutine expression_end is unallocated", at
+#   foresight_script.F90:5734, `all(tokens(i:expression_end(tokens, i))%kind == TOKEN_WORD)` in plot_items (tokens an
+#   assumed-shape dummy of size 3, its actual allocated; a plain `expression_end(tokens, i)` there works). Not reduced:
+#   copies of the line with the token type, expression_end and its internal function, in one file or split into
+#   modules, with move_alloc, a host-associated internal procedure, the enclosing loop and block, all pass.
 foresight_script_test     inquire-exist-element  lfortran#18576
 foresight_info_test       false-unallocated      plot_items: tokens(i:expression_end(tokens, i)), not reduced
 foresight_multiplot_test  false-unallocated      the same
 foresight_save_test       false-unallocated      the same
-foresight_golden_test     pdf-goldens            LFortran's PDFs differ from the goldens (more objects), not reduced
+foresight_golden_test     function-twice         lfortran#20749: add_object, color_op, pair() in concatenations
