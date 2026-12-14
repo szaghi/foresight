@@ -212,6 +212,7 @@ contains
    integer(I4P)                      :: xref      !< Offset of the cross-reference table.
    character(len=256)                :: iomsg     !< I/O message.
    character(len=:), allocatable     :: resources !< Resource dictionary.
+   integer(I4P)                      :: object    !< Number of an object just added.
 
    call self%embed_fonts
    ! the standard fonts as objects (pdffonts reads font dictionaries only as indirect objects)
@@ -219,11 +220,13 @@ contains
    do k = 1_I4P, size(self%fonts, kind=I4P)
       if (.not. self%fonts(k)) cycle
       if (k == SYMBOL_FONT) then
-         self%font_refs(k) = self%add_object('<< /Type /Font /Subtype /Type1 /BaseFont /'//trim(BASE_FONTS(k))//' >>')
+         object = self%add_object('<< /Type /Font /Subtype /Type1 /BaseFont /'//trim(BASE_FONTS(k))//' >>')
       else
-         self%font_refs(k) = self%add_object('<< /Type /Font /Subtype /Type1 /BaseFont /'//trim(BASE_FONTS(k))// &
-                                             ' /Encoding /WinAnsiEncoding >>')
+         object = self%add_object('<< /Type /Font /Subtype /Type1 /BaseFont /'//trim(BASE_FONTS(k))// &
+                                  ' /Encoding /WinAnsiEncoding >>')
       endif
+      ! add_object defines self: its number is stored in a statement of its own (F2023 10.1.4)
+      self%font_refs(k) = object
    enddo
    total = 4_I4P + self%objects
    allocate(offset(total), out(self%page_used + self%object_used + 4096_I4P))
@@ -1375,6 +1378,8 @@ contains
    integer(I4P),       intent(in)    :: rgba(:,:,:) !< Pixels.
    character(len=:), allocatable     :: name        !< Resource name.
    character(len=:), allocatable     :: mask        !< Soft mask entry.
+   character(len=:), allocatable     :: body        !< Image dictionary.
+   integer(I4P)                      :: object      !< Number of the image object.
    integer(I1P), allocatable         :: samples(:)  !< Samples.
    integer(I1P), allocatable         :: packed(:)   !< Samples compressed.
    integer(I4P), allocatable         :: grown(:)    !< Larger list.
@@ -1419,12 +1424,15 @@ contains
    endif
    self%nimages = self%nimages + 1_I4P
    packed = deflate(samples, self%effort)
-   self%images(self%nimages) = self%add_object('<< /Type /XObject /Subtype /Image /Width '// &
-                                               int_str(int(columns, I8P))//' /Height '//int_str(int(rows, I8P))// &
-                                               ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate '// &
-                                               trim(merge('true ', 'false', self%smooth_images))// &
-                                               mask//' /Filter /FlateDecode /Length '//int_str(int(size(packed), I8P))// &
-                                               ' >>', packed)
+   ! add_object defines self: the dictionary, which reads self, and the number are each made in a statement of their own
+   ! (F2023 10.1.4)
+   body = '<< /Type /XObject /Subtype /Image /Width '// &
+          int_str(int(columns, I8P))//' /Height '//int_str(int(rows, I8P))// &
+          ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate '// &
+          trim(merge('true ', 'false', self%smooth_images))// &
+          mask//' /Filter /FlateDecode /Length '//int_str(int(size(packed), I8P))//' >>'
+   object = self%add_object(body, packed)
+   self%images(self%nimages) = object
    name = 'Im'//int_str(int(self%nimages, I8P))
    endfunction add_image
 
@@ -1438,6 +1446,8 @@ contains
    character(len=:), allocatable     :: name       !< Resource name.
    character(len=:), allocatable     :: lines      !< Tile path.
    character(len=:), allocatable     :: tile       !< Tile content.
+   character(len=:), allocatable     :: body       !< Pattern dictionary.
+   integer(I4P)                      :: object     !< Number of the pattern object.
    integer(I4P), allocatable         :: grown(:)   !< Larger list.
    integer(I8P)                      :: key        !< Pattern, color and width.
    integer(I4P)                      :: c(3)       !< Channels.
@@ -1475,12 +1485,15 @@ contains
    endif
    self%npatterns = self%npatterns + 1_I4P
    ! pattern space is the page's default space: the tile in pixels, y downward from the top left corner of the canvas
-   self%patterns(self%npatterns) = self%add_object('<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 '// &
-                                                   '/BBox [0 0 8 8] /XStep 8 /YStep 8 /Resources << >> /Matrix ['// &
-                                                   num(PT_PER_PX)//' 0 0 '//num(-PT_PER_PX)//' 0 '// &
-                                                   num(PT_PER_PX * (self%page(2) - self%canvas_inset()))// &
-                                                   '] /Length '// &
-                                                   int_str(int(len(tile), I8P))//' >>', text_bytes(tile))
+   ! add_object defines self: the dictionary, which reads self, and the number are each made in a statement of their own
+   ! (F2023 10.1.4)
+   body = '<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 '// &
+          '/BBox [0 0 8 8] /XStep 8 /YStep 8 /Resources << >> /Matrix ['// &
+          num(PT_PER_PX)//' 0 0 '//num(-PT_PER_PX)//' 0 '// &
+          num(PT_PER_PX * (self%page(2) - self%canvas_inset()))// &
+          '] /Length '//int_str(int(len(tile), I8P))//' >>'
+   object = self%add_object(body, text_bytes(tile))
+   self%patterns(self%npatterns) = object
    self%pattern_last = self%npatterns
    self%pattern_key = key
    name = 'P'//int_str(int(self%npatterns, I8P))
@@ -1573,6 +1586,7 @@ contains
    integer(I4P), allocatable         :: ops(:)    !< Outline operations.
    integer(I4P), allocatable         :: points(:) !< Outline points, x then y.
    character(len=:), allocatable     :: procs     !< CharProcs entries.
+   integer(I4P)                      :: object    !< Number of the font object.
    character(len=:), allocatable     :: widths    !< Widths.
    character(len=:), allocatable     :: names     !< Differences.
    character(len=:), allocatable     :: cmap      !< ToUnicode entries.
@@ -1621,13 +1635,14 @@ contains
          ! codes are assigned in order: the widths list runs from 1 to count
          unicode_obj = self%add_object('<< /Length '//int_str(int(len(to_unicode(cmap, count)), I8P))//' >>', &
                                        text_bytes(to_unicode(cmap, count)))
-         self%font_objects(face, font) = self%add_object('<< /Type /Font /Subtype /Type3 /FontBBox [0 0 0 0] '// &
-                                                         '/FontMatrix [0.001 0 0 0.001 0 0] /CharProcs <<'//procs// &
-                                                         ' >> /Encoding << /Type /Encoding /Differences ['//names// &
-                                                         '] >> /FirstChar 1 /LastChar '// &
-                                                         int_str(int(count, I8P))//' /Widths ['//widths// &
-                                                         '] /Resources << >> /ToUnicode '// &
-                                                         int_str(int(unicode_obj, I8P))//' 0 R >>')
+         object = self%add_object('<< /Type /Font /Subtype /Type3 /FontBBox [0 0 0 0] '// &
+                                  '/FontMatrix [0.001 0 0 0.001 0 0] /CharProcs <<'//procs// &
+                                  ' >> /Encoding << /Type /Encoding /Differences ['//names// &
+                                  '] >> /FirstChar 1 /LastChar '// &
+                                  int_str(int(count, I8P))//' /Widths ['//widths// &
+                                  '] /Resources << >> /ToUnicode '// &
+                                  int_str(int(unicode_obj, I8P))//' 0 R >>')
+         self%font_objects(face, font) = object ! add_object defines self: a statement of its own (F2023 10.1.4)
       enddo
    enddo
    endsubroutine embed_fonts
