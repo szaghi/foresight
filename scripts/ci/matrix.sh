@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The project's pipeline on one toolchain, run by .github/workflows/matrix.yml on each toolchain of the fobos
 # [scaffold] matrix, with the fortran-toolchains environment contract: FC, CC, CXX, TOOLCHAIN, TOOLCHAIN_OS and
-# TOOLCHAIN_FAMILY (gnu, nvf, intel). Created once by fobis scaffold, then the project's: edit it freely. The same
+# TOOLCHAIN_FAMILY (gnu, nvf, intel, lfortran). Created once by fobis scaffold, then the project's: edit it freely. The same
 # script runs locally, in `docker run <image>` and in CI.
 #
 # foresight: the suite in the debug and the optimized mode of the toolchain (tests-nvf-debug, tests-nvf, ...): the
@@ -9,7 +9,13 @@
 # MATRIX_MODES picks some of them (debug, optimized, threads; all by default): nvfortran builds foresight about ten
 # times slower than ifx, so .github/workflows/matrix.yml runs its three as parallel jobs (scripts/ci/matrix-*.sh).
 # The builds use the runner's 4 processors (fobis -j 4).
+#
+# The families in NONBLOCKING_FAMILIES are evaluated, not enforced, by scripts/ci/evaluate.sh: FoBiS tests-<family>
+# only (no debug and no threads mode), judged against scripts/ci/<family>-known-failures.txt, always exit 0. LFortran is
+# one until it builds every test and that list is empty (its header names the LFortran gaps in the way).
 set -euo pipefail
+NONBLOCKING_FAMILIES="lfortran"
+case " $NONBLOCKING_FAMILIES " in *" $TOOLCHAIN_FAMILY "*) exec bash scripts/ci/evaluate.sh ;; esac
 echo "toolchain: $TOOLCHAIN ($TOOLCHAIN_OS, $TOOLCHAIN_FAMILY), FC=$FC"
 MATRIX_MODES=${MATRIX_MODES:-debug optimized threads}
 echo "modes: $MATRIX_MODES"

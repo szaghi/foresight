@@ -10,8 +10,10 @@ authors    = Stefano Zaghi
 [scaffold]
 toolchain = linux-gnu
 fpm       = true
-# the suite on the other compilers of the fortran-toolchains images (scripts/ci/matrix.sh)
-matrix    = linux-nvhpc linux-oneapi
+# the suite on the other compilers of the fortran-toolchains images (scripts/ci/matrix.sh); linux-lfortran: LFortran,
+# mode tests-lfortran (the LFortran CI of the ecosystem, ~/fortran/lfortran-ci.md). .github/workflows/matrix.yml is
+# split into parallel jobs by hand (6ccf607): add a toolchain there too, not by fobis scaffold sync
+matrix    = linux-nvhpc linux-oneapi linux-lfortran
 
 # the one-line installer, scripts/install.sh (FoBiS#217): foresight's static library modes for the fobis build
 [installer]
@@ -32,6 +34,7 @@ modes = tests-gnu tests-gnu-debug
         tests-intel tests-intel-debug
         tests-nvf tests-nvf-debug
         threads-nvf threads-intel
+        tests-lfortran
         foresight-gnu foresight-intel
         foresight-static-gnu foresight-static-intel
 
@@ -51,6 +54,8 @@ $DEBUG_NVF   = -O0 -g -Mbounds -Ktrap=fp -traceback
 # tests only: the goldens are byte-exact, written without fused multiply-add (a contraction moves a coordinate on a
 # rounding tie, 95.625 -> 95.62 in circles.svg)
 $NOFMA_NVF   = -Mnofma
+# LFortran does not preprocess .F90 by itself (--cpp) and reallocates on assignment only with --realloc-lhs-arrays
+$CSTATIC_LF  = -c --cpp --realloc-lhs-arrays
 $OPTIMIZE    = -O2
 $EXDIRS      = PENF/src/tests/ PENF/src/third_party/ PENF/scripts/ PENF/docs/ BeFoR64/src/tests/ BeFoR64/src/third_party/ BeFoR64/scripts/ BeFoR64/docs/ FACE/src/tests/ FACE/src/third_party/ FACE/scripts/ FACE/docs/ StringiFor/src/tests/ StringiFor/src/third_party/ StringiFor/scripts/ StringiFor/docs/ BARUCH/src/tests/ BARUCH/src/third_party/ BARUCH/scripts/ BARUCH/docs/ BARUCH/notes/
 
@@ -74,6 +79,11 @@ src          = src/lib/ src/tests/
 template  = template-static-intel-debug
 build_dir = exe
 src          = src/lib/ src/tests/
+
+[tests-lfortran]
+template  = template-static-lfortran
+build_dir = exe
+src       = src/lib/ src/tests/
 
 [tests-nvf]
 template  = template-static-nvf
@@ -159,6 +169,18 @@ compiler        = intel_nextgen
 exclude_dirs    = $EXDIRS
 src             = src/lib/ src/app/
 cflags          = $CSTATIC_INT $OPTIMIZE
+lflags          = $OPTIMIZE
+cflags_heritage = True
+colors          = True
+quiet           = False
+log             = True
+jobs            = 10
+
+[template-static-lfortran]
+compiler        = lfortran
+exclude_dirs    = $EXDIRS
+src             = src/lib/ src/app/
+cflags          = $CSTATIC_LF $OPTIMIZE
 lflags          = $OPTIMIZE
 cflags_heritage = True
 colors          = True

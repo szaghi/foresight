@@ -61,3 +61,12 @@ jobs:
       apt-packages: ''
       brew-packages: ''
       msys2-packages: ''
+  lfortran:
+    uses: szaghi/fortran-toolchains/.github/workflows/matrix.yml@v1
+    with:
+      toolchains: 'linux-lfortran'
+      script: 'scripts/ci/matrix.sh'
+      display: false
+      apt-packages: ''
+      brew-packages: ''
+      msys2-packages: ''

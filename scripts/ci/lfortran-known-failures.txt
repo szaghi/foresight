@@ -1,0 +1,19 @@
+# The foresight tests that fail with LFortran, read by scripts/ci/evaluate.sh: `name  category  note`.
+# A test that fails and is not listed is a regression; a listed one that passes is fixed: remove it.
+#
+# With LFortran's main at 0.69.0-1421-g4c7b34fa2 (ghcr.io/szaghi/fortran-toolchains:lfortran-0.69) the library does not
+# build: foresight_gammafun.F90 uses IEEE_FMA, missing from LFortran's ieee_arithmetic (lfortran/lfortran#15739, as
+# VecFor). CI reports the build failure.
+#
+# Measured behind it in a scratch copy (fma_ on its a * b + c branch, as for nvfortran), against gfortran 16.2 on the
+# same copy (25/25): foresight_script_test does not compile (INQUIRE EXIST= into an array element fails LLVM
+# verification, lfortran/lfortran#18576, as StringiFor's doctest-95); without it LFortran passes 21/25. Not reduced yet:
+# three tests stop on a false runtime check, "Argument 1 of subroutine expression_end is unallocated", at
+# foresight_script.F90:5734 (`tokens(i:expression_end(tokens, i))%kind`, tokens an assumed-shape dummy; two reductions
+# of that line alone pass), and the golden test writes PDFs that differ from the goldens (lines.pdf 54703 bytes against
+# 31860, about 31 more objects), the SVG goldens equal.
+foresight_script_test     inquire-exist-element  lfortran#18576
+foresight_info_test       false-unallocated      plot_items: tokens(i:expression_end(tokens, i)), not reduced
+foresight_multiplot_test  false-unallocated      the same
+foresight_save_test       false-unallocated      the same
+foresight_golden_test     pdf-goldens            LFortran's PDFs differ from the goldens (more objects), not reduced
