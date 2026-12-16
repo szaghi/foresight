@@ -6,6 +6,7 @@ module foresight
 use foresight_figure, only : figure_info, figure_object
 use foresight_fit, only : fit, fit_report, fit_result, fit_settings, model_function
 use foresight_fingerprint, only : file_fingerprint
+use foresight_mesh, only : mesh_block, mesh_field, mesh_object
 use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
 use foresight_sys, only : rename_file, sleep_ms
@@ -29,6 +30,10 @@ public :: stats
 public :: stats_column
 public :: stats_report
 public :: stats_result
+! expose block-structured CFD data
+public :: mesh_block
+public :: mesh_field
+public :: mesh_object
 ! expose foresight gnuplot-subset interpreter
 public :: script_object
 ! expose gnuplot's time conversions (seconds since 1970 UTC)

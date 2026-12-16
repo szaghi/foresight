@@ -125,6 +125,7 @@ const docs = [
         ],
       },
       { text: 'Data Files',         link: '/guide/data-files' },
+      { text: 'CFD Fields',         link: '/guide/mesh' },
       { text: 'Interactive Viewer', link: '/guide/viewer' },
       { text: 'Live Monitoring',    link: '/guide/monitoring' },
       { text: 'Output Formats',     link: '/guide/output-formats' },
@@ -202,7 +203,7 @@ export default withMermaid({
       {
         text: 'Reference',
         link: '/guide/features',
-        activeMatch: '^/guide/(features|library|cli|gnuplot-subset|gnuplot/|data-files|viewer|monitoring|output-formats|architecture)',
+        activeMatch: '^/guide/(features|library|cli|gnuplot-subset|gnuplot/|data-files|mesh|viewer|monitoring|output-formats|architecture)',
       },
       { text: 'API', link: '/api/' },
       {
