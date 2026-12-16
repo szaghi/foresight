@@ -4,6 +4,51 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.26.0] — 2026-12-16
+### Added
+- **mesh**: Block-structured CFD data
+
+- **mesh**: Read MOTIOn's XH5F files
+
+- **mesh**: Plane slices across refinement levels
+
+- **mesh**: Derived fields and derivatives
+
+- **mesh**: Sample a field along a line
+
+- **figure**: Slices of CFD fields
+
+- **script**: Plot slices and lines of CFD fields
+
+- **watch**: The fields of a running simulation
+
+
+### Documentation
+- **og**: Add the Open Graph card and meta tags of the documentation site
+
+- **fonts**: The family's fonts, IBM Plex Sans and IBM Plex Mono, self-hosted
+
+- **og**: The Open Graph card in the family's fonts
+
+- **landing**: The family's common landing elements
+
+- **gallery**: A shadowgraph of an album flow
+
+- **landing**: A card for the CFD fields
+
+- **install**: Fpm 0.13 or newer, VTKFortran among the dependencies
+
+
+### Fixed
+- **pdf**: No statement both defines self through add_object and reads it
+
+- **mesh**: Missing ranks, iterations, uneven ghosts, repeated errors
+
+
+### Performance
+- **table**: Set table in linear time
+
+
 ## [0.25.0] — 2026-12-02
 ### Added
 - **figure**: Save returns a file that cannot be written
