@@ -9,7 +9,7 @@ use foresight_fingerprint, only : file_fingerprint
 use foresight_mesh, only : mesh_block, mesh_field, mesh_object
 use foresight_mesh_fields, only : line_field, slice_field
 use foresight_mesh_slice, only : mesh_line, mesh_plane
-use foresight_mesh_xh5f, only : xh5f_object
+use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
 use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
 use foresight_sys, only : rename_file, sleep_ms
@@ -42,7 +42,9 @@ public :: line_field
 public :: mesh_line
 public :: mesh_plane
 public :: slice_field
-! expose the reader of MOTIOn's HDF5 files
+! expose the reader of MOTIOn's HDF5 files, the checkpoints of a run
+public :: find_step
+public :: STEP_LAST
 public :: xh5f_object
 ! expose foresight gnuplot-subset interpreter
 public :: script_object

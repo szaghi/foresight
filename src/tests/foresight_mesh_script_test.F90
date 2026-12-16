@@ -20,7 +20,7 @@ type(xh5f_object)             :: checkpoint      !< The same files.
 type(mesh_object)             :: mesh            !< Their mesh.
 integer(I4P)                  :: iostat          !< Status.
 character(len=:), allocatable :: iomsg           !< Message.
-logical                       :: test_passed(20) !< Per-check outcome.
+logical                       :: test_passed(23) !< Per-check outcome.
 integer(I4P)                  :: ghosts(2, 3)    !< Ghosts.
 logical, allocatable          :: wanted(:)       !< Every block.
 real(R8P)                     :: v(5)            !< Values.
@@ -101,6 +101,14 @@ else
    ! a 2D run on one rectilinear block: its plane without a slice
    call run('plot "src/tests/mesh/plane.h5" mesh ghosts 1 null z field "rho-u"')
    test_passed(20) = iostat == 0_I4P .and. abs(value('MESH_min') - 26.0_R8P) < 1.0e-12_R8P
+   ! a run by its name: the newest complete checkpoint, or an iteration
+   call run('plot "src/tests/mesh/two" mesh step last ghosts 2 field "f" slice z 0.3, "" mesh field "h" slice z 0.3')
+   test_passed(21) = iostat == 0_I4P .and. nint(value('MESH_iteration')) == 7 .and. size(s%mesh_runs) == 1
+   if (test_passed(21)) test_passed(21) = s%mesh_runs(1)%text == 'src/tests/mesh/two' .and. s%mesh_steps(1) == 7
+   call run('plot "'//FILE//'" mesh step 3+4 ghosts 2 field "f" slice z 0.3')
+   test_passed(22) = iostat == 0_I4P .and. refused("mesh step 8 ghosts 2 field 'f' slice z 0.3", 'no checkpoint of the')
+   call s%run_text('plot "src/tests/mesh/none" mesh step last ghosts 2 field "f" slice z 0.3', iostat, iomsg)
+   test_passed(23) = iostat /= 0_I4P .and. index(iomsg, 'no complete checkpoint') > 0 .and. size(s%mesh_runs) == 2
 endif
 
 do i = 1_I4P, size(test_passed, kind=I4P)

@@ -99,6 +99,10 @@ The same on the files of a run, with no program: `mesh` after a file name in `pl
 Its options are in [Fields of a simulation](gnuplot/data#fields-of-a-simulation), the steps in
 [D8. The fields of a simulation](/manual/paths/d-fields-3d/08-simulation-fields).
 
+With `step last` in place of a file, the newest complete checkpoint of a run: under `--watch` the figure follows a
+simulation, see [Watching the fields](monitoring#watching-the-fields). From Fortran, `find_step(run, STEP_LAST, file,
+found, iostat, iomsg)` gives the file.
+
 ## Along a line
 
 ```fortran

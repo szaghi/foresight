@@ -17,9 +17,15 @@ module foresight_mesh_xh5f
 !< `open` reads the blocks; `load` the values, of the fields and blocks asked for only. HDF5 is read through the bindings
 !< of VTKFortran (`vtk_fortran_hdf5`), stubs unless foresight is built with `-DVTKFORTRAN_USE_HDF5` (the fobis modes
 !< `*-hdf5`): without it every call returns an error naming them. This is the only module that uses them.
+!<
+!< `find_step` finds the checkpoint of an iteration of a run, or its newest complete one: while a run goes on, the ranks
+!< write their files one after the other, and the XDMF file comes last. A checkpoint is complete when the XDMF file is
+!< there to its end and every rank's file can be opened and holds every field of its blocks. In a run without XDMF
+!< files it has as many rank files as the others.
 use, intrinsic :: ieee_arithmetic, only : ieee_quiet_nan, ieee_value
 use foresight_format, only : int_str
 use foresight_mesh, only : MESH_NAME_LEN, mesh_object
+use foresight_sys, only : command_output
 use penf, only : I4P, I8P, R8P
 use vtk_fortran_hdf5, only : h5_dataset_dims, h5_dataset_read, h5_file_close, h5_file_open, h5_group_names, hid_kind, &
                              is_hdf5_enabled
@@ -27,13 +33,16 @@ use vtk_fortran_hdf5, only : h5_dataset_dims, h5_dataset_read, h5_file_close, h5
 implicit none
 private
 public :: FILE_NAME_LEN
+public :: find_step
 public :: rank_file
+public :: STEP_LAST
 public :: xh5f_object
 public :: XH5F_NEEDS_HDF5
 
 integer(I4P),     parameter :: FILE_NAME_LEN = 1024_I4P !< Length of a file name.
 character(len=*), parameter :: XH5F_NEEDS_HDF5 = 'reading HDF5 files needs foresight built with HDF5 (the fobis '// &
                                                  'modes foresight-gnu-hdf5, foresight-static-gnu-hdf5, ...)' !< Error.
+integer(I8P),     parameter :: STEP_LAST = -1_I8P !< The newest complete checkpoint, as an iteration.
 character(len=*), parameter :: RANK_MARK = '-proc' !< What precedes the rank in a file name.
 character(len=1), parameter :: AXIS_NAME(3) = ['x', 'y', 'z'] !< Axis names, for the messages.
 
@@ -174,6 +183,284 @@ contains
       endif
    enddo
    endsubroutine load
+
+   subroutine find_step(run, step, file, found, iostat, iomsg, known)
+   !< The checkpoint of the iteration `step` of `run`, or its newest complete one (STEP_LAST): `file`, that of its first
+   !< rank, and `found`, its iteration. `run` is what the names of its files start with, `out/wedge` of
+   !< `out/wedge-000006553-proc000000.h5`, or one of them. Only checkpoints after the iteration `known` are looked at for
+   !< the newest: if none is complete `file` is empty and `found` is `known`, no error.
+   character(len=*),              intent(in)           :: run    !< Run.
+   integer(I8P),                  intent(in)           :: step   !< Iteration, or STEP_LAST.
+   character(len=:), allocatable, intent(out)          :: file   !< File of the first rank.
+   integer(I8P),                  intent(out)          :: found  !< Iteration.
+   integer(I4P),                  intent(out)          :: iostat !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg  !< Error message.
+   integer(I8P),                  intent(in), optional :: known  !< Iteration known already.
+   character(len=:), allocatable                       :: base   !< Start of the file names, its directory included.
+   character(len=:), allocatable                       :: folder !< Directory, with its slash.
+   character(len=:), allocatable                       :: list   !< Its files, one a line.
+   character(len=FILE_NAME_LEN), allocatable           :: names(:) !< First rank's file of each iteration.
+   integer(I8P), allocatable                           :: steps(:) !< Iterations.
+   integer(I4P), allocatable                           :: ranks(:) !< Files of each.
+   integer(I8P)                                        :: after  !< Iterations looked at are above.
+   integer(I8P)                                        :: it     !< An iteration.
+   integer(I4P)                                        :: status !< Exit status.
+   integer(I4P)                                        :: n      !< Iterations.
+   integer(I4P)                                        :: p, q, k, j !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   file = ''
+   after = -1_I8P
+   if (present(known)) after = known
+   found = after
+   if (.not. is_hdf5_enabled) then
+      call fail(trim(run)//': '//XH5F_NEEDS_HDF5, iostat, iomsg)
+      return
+   endif
+   base = run_of(trim(run))
+   k = index(base, '/', back=.true.)
+   folder = base(1:k)
+   base = base(k + 1:)
+   if (len(folder) == 0) then
+      call command_output('ls -1 .', list, status)
+   else
+      call command_output('ls -1 '//shell_quoted(folder), list, status)
+   endif
+   ! the iterations: at most one per line
+   n = 0_I4P
+   p = 1_I4P
+   do while (p <= len(list))
+      n = n + 1_I4P
+      q = index(list(p:), new_line('a'))
+      if (q == 0_I4P) exit
+      p = p + q
+   enddo
+   allocate(names(n), steps(n), ranks(n))
+   ranks = 0_I4P
+   n = 0_I4P
+   p = 1_I4P
+   do while (p <= len(list))
+      q = index(list(p:), new_line('a'))
+      if (q == 0_I4P) q = len(list) - p + 2_I4P
+      call step_of(list(p:p + q - 2), base, it)
+      if (it >= 0_I8P) then
+         k = 0_I4P
+         do j = 1_I4P, n
+            if (steps(j) == it) k = j
+         enddo
+         if (k == 0_I4P) then
+            n = n + 1_I4P
+            k = n
+            steps(n) = it
+            names(n) = folder//rank_file(list(p:p + q - 2), 0_I4P)
+         endif
+         ranks(k) = ranks(k) + 1_I4P
+      endif
+      p = p + q
+   enddo
+   if (step /= STEP_LAST) then
+      do j = 1_I4P, n
+         if (steps(j) /= step) cycle
+         file = trim(names(j))
+         found = step
+         return
+      enddo
+      call fail(folder//base//': no checkpoint of the iteration '//int_str(step), iostat, iomsg)
+      return
+   endif
+   ! the newest first
+   do
+      k = 0_I4P
+      do j = 1_I4P, n
+         if (steps(j) <= after) cycle
+         if (k == 0_I4P) then
+            k = j
+         elseif (steps(j) > steps(k)) then
+            k = j
+         endif
+      enddo
+      if (k == 0_I4P) exit
+      if (is_complete(trim(names(k)), ranks(k), maxval(ranks(1:n)), n == 1_I4P, any_xdmf(names(1:n)))) then
+         file = trim(names(k))
+         found = steps(k)
+         return
+      endif
+      steps(k) = -1_I8P
+   enddo
+   if (.not. present(known)) call fail(folder//base//': no complete checkpoint (files '//base// &
+                                       '-<iteration>-proc<rank>.h5)', iostat, iomsg)
+   endsubroutine find_step
+
+   pure function run_of(name) result(run)
+   !< The run a name stands for: a checkpoint's file without its iteration, rank and extension; else the name.
+   character(len=*), intent(in)  :: name !< Name.
+   character(len=:), allocatable :: run  !< Run.
+   integer(I4P)                  :: k    !< Position.
+
+   run = name
+   if (index(name, RANK_MARK, back=.true.) == 0) return
+   k = index(name, RANK_MARK, back=.true.) - 1_I4P
+   do while (k > 0_I4P)
+      if (index('0123456789', name(k:k)) == 0) exit
+      k = k - 1_I4P
+   enddo
+   if (k < 1_I4P) return
+   if (name(k:k) == '-' .and. k < index(name, RANK_MARK, back=.true.) - 1) run = name(1:k - 1)
+   endfunction run_of
+
+   pure subroutine step_of(name, base, step)
+   !< The iteration of a rank's file of the run `base`, -1 for another file.
+   character(len=*), intent(in)  :: name !< File name.
+   character(len=*), intent(in)  :: base !< Run.
+   integer(I8P),     intent(out) :: step !< Iteration.
+   integer(I4P)                  :: first, last !< Digits.
+   integer(I4P)                  :: ios  !< Status.
+
+   step = -1_I8P
+   if (len(name) < len(base) + len(RANK_MARK) + 6) return
+   if (name(1:len(base) + 1) /= base//'-') return
+   first = len(base) + 2_I4P
+   last = first - 1_I4P
+   do while (last < len(name))
+      if (index('0123456789', name(last + 1:last + 1)) == 0) exit
+      last = last + 1_I4P
+   enddo
+   if (last < first .or. last - first > 17_I4P) return
+   if (index(name(last + 1:), RANK_MARK) /= 1) return
+   if (len(name) < 3) return
+   if (name(len(name) - 2:) /= '.h5') return
+   if (verify(name(last + 1 + len(RANK_MARK):len(name) - 3), '0123456789') > 0) return
+   read(name(first:last), *, iostat=ios) step
+   if (ios /= 0_I4P) step = -1_I8P
+   endsubroutine step_of
+
+   pure function shell_quoted(text) result(quoted)
+   !< `text` as one word of a shell command.
+   character(len=*), intent(in)  :: text   !< Text.
+   character(len=:), allocatable :: quoted !< Quoted text.
+   integer(I4P)                  :: k      !< Counter.
+
+   quoted = "'"
+   do k = 1_I4P, len(text, kind=I4P)
+      if (text(k:k) == "'") then
+         quoted = quoted//"'\''"
+      else
+         quoted = quoted//text(k:k)
+      endif
+   enddo
+   quoted = quoted//"'"
+   endfunction shell_quoted
+
+   function any_xdmf(names) result(yes)
+   !< Whether the run writes XDMF files: one is beside a checkpoint.
+   character(len=*), intent(in) :: names(:) !< First rank's file of each checkpoint.
+   logical                      :: yes      !< It does.
+   integer(I4P)                 :: k        !< Counter.
+
+   yes = .false.
+   do k = 1_I4P, size(names, kind=I4P)
+      inquire(file=xdmf_of(trim(names(k))), exist=yes)
+      if (yes) return
+   enddo
+   endfunction any_xdmf
+
+   function is_complete(file, ranks, most, alone, with_xdmf) result(yes)
+   !< Whether a checkpoint is complete: its XDMF file, if the run writes them, ends and every rank it names has its file;
+   !< without one, it has as many files as the other checkpoints (`most`), and is not the only one (nothing tells then
+   !< how many ranks there are); each file opens and holds all its fields.
+   character(len=*), intent(in)  :: file      !< First rank's file.
+   integer(I4P),     intent(in)  :: ranks     !< Rank files there are.
+   integer(I4P),     intent(in)  :: most      !< Most rank files of a checkpoint of the run.
+   logical,          intent(in)  :: alone     !< The only checkpoint of the run.
+   logical,          intent(in)  :: with_xdmf !< The run writes XDMF files.
+   logical                       :: yes       !< Complete.
+   type(mesh_object)             :: mesh      !< Field names.
+   character(len=:), allocatable :: name      !< A rank's file.
+   character(len=:), allocatable :: message   !< Error message.
+   integer(hid_kind)             :: h5        !< File identifier.
+   integer(I4P)                  :: expected  !< Ranks.
+   integer(I4P)                  :: nblocks   !< Blocks.
+   integer(I4P)                  :: ios       !< Status.
+   integer(I4P)                  :: r         !< Counter.
+   logical                       :: whole     !< The XDMF file ends.
+
+   yes = .false.
+   expected = most
+   if (with_xdmf) then
+      call xdmf_ranks(xdmf_of(file), expected, whole)
+      if (.not. whole) return
+      if (expected == 0_I4P) expected = most
+   elseif (alone) then
+      return
+   endif
+   if (ranks < expected) return
+   nblocks = 0_I4P
+   do r = 0_I4P, expected - 1_I4P
+      name = rank_file(file, r)
+      if (h5_file_open(name, h5) /= 0_I4P) return
+      call count_blocks(h5, name, r == 0_I4P, mesh, nblocks, ios, message)
+      if (ios == 0_I4P) call fields_there(h5, mesh, ios)
+      if (h5_file_close(h5) /= 0_I4P) return
+      if (ios /= 0_I4P) return
+   enddo
+   yes = nblocks > 0_I4P
+   endfunction is_complete
+
+   subroutine fields_there(h5, mesh, iostat)
+   !< Check that every block of a file has every field of the mesh.
+   integer(hid_kind), intent(in)  :: h5     !< File identifier.
+   type(mesh_object), intent(in)  :: mesh   !< Mesh.
+   integer(I4P),      intent(out) :: iostat !< 0 if so.
+   character(len=:), allocatable  :: names  !< Dataset names.
+   integer(I4P), allocatable      :: count_of(:) !< Blocks holding each field.
+   integer(I4P)                   :: blocks !< Blocks.
+   integer(I4P)                   :: p, q   !< A name.
+   integer(I4P)                   :: f      !< Counter.
+
+   iostat = 1_I4P
+   if (h5_group_names(h5, '/', names) /= 0_I4P) return
+   allocate(count_of(size(mesh%field_names)))
+   count_of = 0_I4P
+   blocks = 0_I4P
+   p = 1_I4P
+   do while (next_name(names, p, q))
+      if (len(block_of(names(p:q), names)) > 0) blocks = blocks + 1_I4P
+      do f = 1_I4P, size(mesh%field_names, kind=I4P)
+         if (ends_with(names(p:q), '-'//trim(mesh%field_names(f)))) count_of(f) = count_of(f) + 1_I4P
+      enddo
+      p = q + 2_I4P
+   enddo
+   if (all(count_of >= blocks)) iostat = 0_I4P
+   endsubroutine fields_there
+
+   subroutine xdmf_ranks(file, ranks, whole)
+   !< The ranks whose files an XDMF file names, 0 if it names none, and whether it is whole: its last tag is there.
+   character(len=*), intent(in)  :: file  !< File.
+   integer(I4P),     intent(out) :: ranks !< Ranks.
+   logical,          intent(out) :: whole !< It ends.
+   character(len=1024)           :: line  !< A line.
+   integer(I4P)                  :: unit  !< Unit.
+   integer(I4P)                  :: ios   !< Status.
+   integer(I4P)                  :: first, last !< Digits.
+   integer(I4P)                  :: r     !< A rank.
+
+   ranks = 0_I4P
+   whole = .false.
+   open(newunit=unit, file=file, status='old', action='read', iostat=ios)
+   if (ios /= 0_I4P) return
+   do
+      read(unit, '(A)', iostat=ios) line
+      if (index(line, '</Xdmf>') > 0 .and. ios <= 0_I4P) whole = .true.
+      if (ios /= 0_I4P) exit
+      if (index(line, '.h5:') == 0) cycle
+      call rank_digits(line(1:index(line, '.h5:') - 1), first, last)
+      if (first == 0_I4P) cycle
+      read(line(first:last), *, iostat=ios) r
+      if (ios == 0_I4P) ranks = max(ranks, r + 1_I4P)
+   enddo
+   close(unit)
+   endsubroutine xdmf_ranks
 
    pure function rank_file(file, rank) result(name)
    !< The file of `rank` beside `file`, `...-proc<rank>.h5` with the digits of `file`'s; empty if its name has no rank.

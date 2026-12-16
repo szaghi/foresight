@@ -4,10 +4,11 @@ program foresight_cli
 !<
 !< `foresight [-e COMMANDS] [-o OUTPUT] [-t THEME] [-w [SECONDS]] [SCRIPT]` runs `COMMANDS` then `SCRIPT`, in the output
 !< `THEME` unless a `set terminal ... theme` of theirs says otherwise. With `--watch` the run
-!< is repeated whenever the script or a data file it plotted changes (size or content, see foresight_fingerprint), the
+!< is repeated whenever the script or a data file it plotted changes (size or content, see foresight_fingerprint), or a
+!< run it shows by its newest checkpoint (`mesh step last`) has a newer one, complete, the
 !< HTML output reloading itself in the browser; errors in a cycle are reported and watching goes on.
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
-use foresight, only : file_fingerprint, I4P, I8P, R8P, script_object, sleep_ms, THEMES
+use foresight, only : file_fingerprint, find_step, STEP_LAST, I4P, I8P, R8P, script_object, sleep_ms, THEMES
 
 implicit none
 character(len=:), allocatable :: script      !< Script file, empty for none.
@@ -17,6 +18,7 @@ integer(I4P)                   :: nargs       !< Script arguments.
 character(len=:), allocatable :: output      !< Default output.
 character(len=:), allocatable :: theme       !< Default output theme, empty for classic.
 integer(I8P),     allocatable :: prints(:,:) !< Watched file fingerprints.
+integer(I8P),     allocatable :: newest(:)   !< Newest complete checkpoint of each run watched, -1 for none.
 type(script_object)           :: interpreter !< Interpreter.
 real(R8P)                     :: period      !< Watch period [s], 0 for no watch.
 integer(I4P)                  :: max_cycles  !< Watch polls before stopping, negative for forever.
@@ -31,15 +33,17 @@ if (period <= 0.0_R8P) then
    if (interpreter%exit_status /= 0_I4P) stop interpreter%exit_status, quiet=.true.
    stop
 endif
-prints = fingerprints()
+newest = interpreter%mesh_steps
+prints = fingerprints(.false.)
 write(output_unit, '(A)') 'foresight: watching, Ctrl-C to stop'
 cycle_count = 0_I4P
 do while (max_cycles < 0_I4P .or. cycle_count < max_cycles)
    call sleep_ms(int(period * 1000.0_R8P, I8P))
    cycle_count = cycle_count + 1_I4P
-   if (all_equal(prints, fingerprints())) cycle
+   if (all_equal(prints, fingerprints(.true.))) cycle
    status = run()
-   prints = fingerprints()
+   newest = interpreter%mesh_steps
+   prints = fingerprints(.false.)
 enddo
 
 contains
@@ -136,15 +140,31 @@ contains
    endif
    endfunction run
 
-   function fingerprints() result(prints)
-   !< Fingerprints of the script and of the data files read in the last run, one per column.
-   integer(I8P), allocatable :: prints(:,:) !< Fingerprints.
-   integer(I4P)              :: f           !< Counter.
+   function fingerprints(look) result(prints)
+   !< Fingerprints of the script and of the data files read in the last run, one per column, then the newest complete
+   !< checkpoint of each run shown by it: the files of one being written change nothing.
+   logical, intent(in)           :: look        !< Look for newer checkpoints, else those shown.
+   integer(I8P), allocatable     :: prints(:,:) !< Fingerprints.
+   character(len=:), allocatable :: file        !< File of a checkpoint.
+   character(len=:), allocatable :: iomsg       !< Message.
+   integer(I8P)                  :: found       !< Its iteration.
+   integer(I4P)                  :: iostat      !< Status.
+   integer(I4P)                  :: n           !< Data files.
+   integer(I4P)                  :: f           !< Counter.
 
-   allocate(prints(2, size(interpreter%data_files) + 1))
+   n = size(interpreter%data_files, kind=I4P)
+   allocate(prints(2, n + 1_I4P + size(newest, kind=I4P)))
+   prints = 0_I8P
    prints(:, 1) = file_fingerprint(script)
-   do f = 1_I4P, size(interpreter%data_files, kind=I4P)
+   do f = 1_I4P, n
       prints(:, f + 1_I4P) = file_fingerprint(interpreter%data_files(f)%text)
+   enddo
+   do f = 1_I4P, size(newest, kind=I4P)
+      if (look) then
+         call find_step(interpreter%mesh_runs(f)%text, STEP_LAST, file, found, iostat, iomsg, known=newest(f))
+         if (iostat == 0_I4P) newest(f) = found
+      endif
+      prints(1, n + 1_I4P + f) = newest(f)
    enddo
    endfunction fingerprints
 

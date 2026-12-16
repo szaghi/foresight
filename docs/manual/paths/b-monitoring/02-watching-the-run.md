@@ -69,6 +69,8 @@ enddo
 
 ## Try this
 
+- The flow field itself, redrawn at each checkpoint the solver completes: `plot 'out/wedge' mesh step last ghosts 3 null z
+  field 'r'` ([Watching the fields](/guide/monitoring#watching-the-fields), with HDF5).
 - `foresight --watch 5 monitor.gp -o monitor.txt`: the same watch as text, for a terminal multiplexer pane.
 - Run two watches on two scripts of the same log: a dashboard in the browser, a compact text view over ssh.
 

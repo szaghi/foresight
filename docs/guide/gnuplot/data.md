@@ -117,6 +117,7 @@ plot 'wedge-000006553-proc000000.h5' mesh ghosts 3 null z field p line (0,0.25) 
 
 | Option | |
 |---|---|
+| `step last`, `step N` | the file name is that of a run, `'out/wedge'` for `out/wedge-000006553-proc000000.h5`: its newest complete checkpoint, or that of the iteration `N` |
 | `ghosts N`, `ghosts (Nx,Ny,Nz)` | the ghost layers stored around each block: the file does not tell, so it is needed (`ghosts 0` for none) |
 | `null AXES` | the axes the run does not vary along: `z`, `yz`, `none`; needed if a block is one cell thick |
 | `field F` | what to show, needed: a field or an expression of the fields, in quotes or in a string variable; the script's variables and functions may be used, and `grad`, `ddx`, `ddy`, `ddz`, `laplacian` |

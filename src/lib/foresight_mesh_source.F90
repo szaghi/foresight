@@ -2,9 +2,9 @@
 module foresight_mesh_source
 !< foresight_mesh_source, the fields of a simulation as data of a script's `plot`.
 !<
-!< `plot 'FILE' mesh ghosts N [null AXES] field F [slice AXIS P | line (X,Y,Z) to (X,Y,Z)] [contour LEVELS] [points N]`
-!< (a foresight extension): the checkpoint FILE belongs to (foresight_mesh_xh5f) becomes rows of numbers, which the rest of
-!< the item reads as any data, `using`, `with` and the other options included:
+!< `plot 'FILE' mesh [step S] ghosts N [null AXES] field F [slice AXIS P | line (X,Y,Z) to (X,Y,Z)] [contour LEVELS]
+!< [points N]` (a foresight extension): the checkpoint FILE belongs to (foresight_mesh_xh5f) becomes rows of numbers, which
+!< the rest of the item reads as any data, `using`, `with` and the other options included:
 !<
 !< - a slice: x, y and the value of each point, a block of rows per row of points (blank lines between them, as gnuplot's
 !<   grids); by default `using 1:2:3 with image`. In a 2D run it is the default, and needs no `slice`;
@@ -14,14 +14,16 @@ module foresight_mesh_source
 !< `ghosts` takes a number of layers, or one per axis, `(3,3,0)`; `null` the axes the run does not vary along, `z`, `yz` or
 !< `none`; `field` a string, a string variable or a word: a field or an expression of them (foresight_mesh_fields), which
 !< may use the script's variables and functions; `contour` the levels, `(0.5, 1, 1.5)`, or about how many, a number.
-!< Positions are expressions. An item of an empty file name goes on with the file, the ghosts and the null axes before.
+!< Positions are expressions. With `step` FILE is a run, what the names of its files start with (`out/wedge`), and S an
+!< iteration or `last`, its newest complete checkpoint. An item of an empty file name goes on with the file, the ghosts
+!< and the null axes before.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_is_nan, ieee_quiet_nan, ieee_value
 use foresight_contour, only : contour_object, LEVELS_AUTO, LEVELS_DISCRETE
 use foresight_expression, only : expression_host, symbols_object, value_object
 use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : field_expression, paint_plane, sample_line
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
-use foresight_mesh_xh5f, only : xh5f_object
+use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
 use foresight_tokens, only : token_object, TOKEN_COMMA, TOKEN_STRING
 use penf, only : I4P, I8P, R8P
 
@@ -36,6 +38,8 @@ integer(I4P), parameter :: SHOW_CONTOUR = 3_I4P !< The item is the contours of a
 type :: mesh_item
    !< An item of `plot` on a mesh: what it asks for, then its rows.
    character(len=:), allocatable :: file                  !< Checkpoint.
+   logical                       :: has_step = .false.    !< `step`: `file` is a run.
+   integer(I8P)                  :: step = STEP_LAST      !< Iteration, STEP_LAST for the newest.
    character(len=:), allocatable :: field                 !< Field or expression.
    integer(I4P)                  :: ghosts(2,3) = 0_I4P   !< Ghost layers.
    logical                       :: has_ghosts = .false.  !< They are given.
@@ -86,13 +90,14 @@ contains
    self%show = SHOW_SLICE
    self%normal = 0_I4P
    self%points = 0_I4P
+   self%has_step = .false.
    n = size(tokens, kind=I4P)
    i = i + 1_I4P
    do while (i <= n)
       if (tokens(i)%kind == TOKEN_COMMA .or. tokens(i)%kind == TOKEN_STRING) exit
       word = tokens(i)%text
       select case (word)
-      case ('ghosts', 'null', 'field', 'slice', 'line', 'contour', 'points')
+      case ('step', 'ghosts', 'null', 'field', 'slice', 'line', 'contour', 'points')
       case default
          exit
       endselect
@@ -107,6 +112,18 @@ contains
       i = i + 1_I4P
       value = tokens(i)%text
       select case (word)
+      case ('step')
+         self%has_step = .true.
+         self%step = STEP_LAST
+         if (value /= 'last') then
+            call numbers(value, v, listed, symbols, host, iostat, iomsg)
+            if (iostat /= 0_I4P) return
+            if (size(v) /= 1 .or. v(1) < 0.0_R8P .or. v(1) > 1.0e15_R8P .or. abs(v(1) - anint(v(1))) > 0.0_R8P) then
+               call fail('mesh: step takes an iteration or last, not '//value, iostat, iomsg)
+               return
+            endif
+            self%step = nint(v(1), I8P)
+         endif
       case ('ghosts')
          call numbers(value, v, listed, symbols, host, iostat, iomsg)
          if (iostat /= 0_I4P) return
@@ -223,7 +240,14 @@ contains
    type(mesh_plane)                             :: plane      !< Slice.
    type(mesh_line)                              :: line       !< Line.
    integer(I4P)                                 :: points     !< Points.
+   character(len=:), allocatable                :: file       !< File of the checkpoint found.
+   integer(I8P)                                 :: found      !< Its iteration.
 
+   if (self%has_step) then
+      call find_step(self%file, self%step, file, found, iostat, iomsg)
+      if (iostat /= 0_I4P) return
+      self%file = file
+   endif
    if (self%has_ghosts .and. self%has_null) then
       call self%checkpoint%open(self%file, mesh, self%ghosts, self%null_axis, iostat, iomsg)
    elseif (self%has_ghosts) then
@@ -234,6 +258,7 @@ contains
    if (iostat /= 0_I4P) return
    self%time = mesh%time
    self%iteration = mesh%iteration
+   if (self%has_step) self%iteration = found
    call expression%compile(self%field, mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
    if (iostat /= 0_I4P) then
       iomsg = self%file//': field '//self%field//': '//iomsg

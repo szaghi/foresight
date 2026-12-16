@@ -5,6 +5,8 @@
       <Geometry Type="ORIGIN_DXDYDZ">
         <Time Value="+0.125000000000000E+000"/>
       </Geometry>
+      <DataItem Format="HDF">two-000000007-proc000000.h5:block_000000002-proc000000-f</DataItem>
+      <DataItem Format="HDF">two-000000007-proc000001.h5:block_000000001-proc000001-f</DataItem>
     </Grid>
   </Domain>
 </Xdmf>

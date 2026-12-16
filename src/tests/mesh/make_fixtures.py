@@ -51,7 +51,12 @@ def main():
     (HERE / "two-000000007.xdmf").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n<Xdmf Version="3.0">\n  <Domain>\n    <Grid Name="adam" '
         'GridType="Collection">\n      <Geometry Type="ORIGIN_DXDYDZ">\n        <Time Value="+0.125000000000000E+000"/>\n'
-        "      </Geometry>\n    </Grid>\n  </Domain>\n</Xdmf>\n"
+        "      </Geometry>\n"
+        + "".join(
+            f"      <DataItem Format=\"HDF\">two-000000007-proc{p:06d}.h5:block_{n:09d}-proc{p:06d}-f</DataItem>\n"
+            for p, n in ((0, 2), (1, 1))
+        )
+        + "    </Grid>\n  </Domain>\n</Xdmf>\n"
     )
     with h5py.File(HERE / "plane.h5", "w") as out:
         out["b-x"] = np.array([-1.0, 0.0, 1.0, 3.0, 6.0, 10.0])

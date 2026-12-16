@@ -89,6 +89,35 @@ does more for the same job: it re-runs the script only when a data file or the s
 cycle, and needs no loop in the script. See [Shell commands, reset and
 pause](/guide/gnuplot/commands#shell-commands-reset-and-pause) and the [cookbook](/manual/cookbook#a-plot-that-follows-a-run).
 
+## Watching the fields
+
+The [fields of a simulation](mesh#files-of-motion) are followed as the logs are, by a foresight
+[built with HDF5](install#with-hdf5). `step last` takes the newest checkpoint of a run, given by what the names of its files
+start with:
+
+```gnuplot
+# density.gp
+stats 'out/wedge' mesh step last ghosts 3 null z field 'r'
+set title sprintf('density, iteration %d, t = %.3f', MESH_iteration, MESH_time)
+set size ratio -1
+plot 'out/wedge' mesh step MESH_iteration ghosts 3 null z field 'r'
+```
+
+```bash
+foresight --watch 10 density.gp
+```
+
+- The page changes once per checkpoint, when it is **complete**: its XDMF file, which MOTIOn writes last, is there to its
+  end, and every rank's file opens and holds all its fields. Until then the page shows the one before.
+- A run without XDMF files is followed too, from its second checkpoint on: a complete one has as many rank files as the
+  others.
+- Before the first complete checkpoint the script reports that there is none, and watching goes on.
+- The zoom is kept, as with any page: zoom on the shock and leave it open.
+- `stats` first, then `step MESH_iteration`: the title and the plot are of the same checkpoint even if another arrives
+  between the two.
+
+`scripts/check_watch_mesh.sh` checks it: the files of two checkpoints arriving one by one, some cut short.
+
 ## Robustness
 
 - An error in one cycle — a data file briefly missing, a script saved with a typo — is reported and watching goes on.

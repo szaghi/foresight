@@ -124,6 +124,7 @@ use foresight_axes, only : axes_names, axes_object, contour_label, surface_conto
 use foresight_datafile, only : datafile_object
 use foresight_voxel, only : vgrid_object
 use foresight_mesh_source, only : mesh_item
+use foresight_mesh_xh5f, only : STEP_LAST
 use foresight_expression, only : expression_host, expression_object, &
                                  list_text, push, &
                                  saved_array, saved_variable, &
@@ -297,6 +298,9 @@ type, extends(expression_host) :: script_object
    integer(I4P)                    :: samples = 100_I4P        !< Function samples, `set samples`.
    real(R8P)                       :: rgbmax = 255.0_R8P       !< Full intensity of RGB image components, `set rgbmax`.
    integer(I4P)                    :: binary_count = 0_I4P     !< Datablocks made of binary files (`$__binaryN`).
+   type(token_object), allocatable :: mesh_runs(:)             !< Runs whose newest checkpoint is shown (`mesh step
+                                                               !< last`): watched for a new one.
+   integer(I8P), allocatable       :: mesh_steps(:)            !< The iteration of each shown, -1 if none is complete yet.
    logical                         :: mesh_warned = .false.    !< A derivative without ghosts was told.
    type(mesh_item), allocatable    :: mesh_sources(:)          !< The `mesh` items of the command running: their rows are
                                                                !< the data `$__meshN`.
@@ -371,6 +375,7 @@ type, extends(expression_host) :: script_object
       procedure, pass(self), private :: plot_command  !< `plot`.
       procedure, pass(self), private :: plot_items    !< `plot` items, binary files as datablocks.
       procedure, pass(self), private :: binary_items  !< Binary files of `plot` items as datablocks.
+      procedure, pass(self), private :: register_run  !< Remember a run shown by its newest checkpoint.
       procedure, pass(self), private :: mesh_warning  !< A derivative without ghosts, said once.
       procedure, pass(self), private :: mesh_items    !< `mesh` items of `plot` and `stats` as data in memory.
       procedure, pass(self), private :: sparse_items  !< Sparse matrices of `plot` items as datablocks.
@@ -464,6 +469,10 @@ contains
    self%last_plot = ''
    if (allocated(self%data_files)) deallocate(self%data_files)
    allocate(self%data_files(0))
+   if (allocated(self%mesh_runs)) deallocate(self%mesh_runs)
+   allocate(self%mesh_runs(0))
+   if (allocated(self%mesh_steps)) deallocate(self%mesh_steps)
+   allocate(self%mesh_steps(0))
    self%data_style = 'lines'
    self%function_style = 'lines'
    self%data_curve = ''
@@ -5292,6 +5301,7 @@ contains
    real(R8P)                                      :: low, high   !< Extent of the values.
    integer(I4P)                                   :: column      !< Column of the values.
    integer(I4P)                                   :: n           !< Meshes.
+   integer(I4P)                                   :: r           !< Run whose newest checkpoint is shown, 0 for none.
    integer(I4P)                                   :: k, j, f     !< Counters.
 
    iostat = 0_I4P
@@ -5333,9 +5343,15 @@ contains
       k = k + 1_I4P
       call sources(n)%parse(tokens, k, self%symbols, self, iostat, iomsg)
       if (iostat /= 0_I4P) return
-      call self%register_file(sources(n)%file)
+      r = 0_I4P
+      if (.not. sources(n)%has_step) then
+         call self%register_file(sources(n)%file)
+      elseif (sources(n)%step == STEP_LAST) then
+         call self%register_run(sources(n)%file, r)
+      endif
       call sources(n)%read(self%symbols, self, self%figure%panels(self%figure%current)%degrees, iostat, iomsg)
       if (iostat /= 0_I4P) return
+      if (r > 0_I4P) self%mesh_steps(r) = sources(n)%iteration
       do f = 1_I4P, size(sources(n)%checkpoint%files, kind=I4P)
          call self%register_file(trim(sources(n)%checkpoint%files(f)))
       enddo
@@ -5412,6 +5428,28 @@ contains
       call move_alloc(sources(k)%rows, self%mesh_sources(k)%rows)
    enddo
    endsubroutine mesh_items
+
+   subroutine register_run(self, run, r)
+   !< Remember a run whose newest checkpoint is shown (once): its number `r`.
+   class(script_object), intent(inout) :: self     !< Interpreter.
+   character(len=*),     intent(in)    :: run      !< Run.
+   integer(I4P),         intent(out)   :: r        !< Number.
+   type(token_object)                  :: entry    !< New entry.
+   integer(I8P), allocatable           :: steps(:) !< Iterations, one more.
+
+   do r = 1_I4P, size(self%mesh_runs, kind=I4P)
+      if (self%mesh_runs(r)%text == run) return
+   enddo
+   entry%text = run
+   call push(self%mesh_runs, entry)
+   r = size(self%mesh_runs, kind=I4P)
+   allocate(steps(r))
+   steps(1:r - 1_I4P) = self%mesh_steps
+   steps(r) = -1_I8P
+   deallocate(self%mesh_steps)
+   allocate(self%mesh_steps(r))
+   self%mesh_steps = steps
+   endsubroutine register_run
 
    subroutine mesh_warning(self)
    !< Say once that a derivative was taken without the ghosts it needs.
