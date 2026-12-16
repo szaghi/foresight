@@ -20,6 +20,7 @@ module foresight_mesh_slice
 !< A line between two points is sampled in the same way (`mesh_line`): the values are interpolated linearly along the three
 !< axes, a point outside the mesh is NaN. The null axes of the run do not count, whatever the points' coordinates there.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_quiet_nan, ieee_value
+use foresight_contour, only : contour_lines, contour_object
 use foresight_mesh, only : BLOCK_CURVILINEAR, BLOCK_RECTILINEAR, mesh_block, mesh_object
 use penf, only : I4P, R8P
 
@@ -29,6 +30,7 @@ public :: find_cell
 public :: MAX_POINTS
 public :: mesh_line
 public :: mesh_plane
+public :: plane_contours
 
 integer(I4P),     parameter :: MAX_POINTS = 2048_I4P        !< Points of a slice along an axis, by default.
 real(R8P),        parameter :: ROUND_OFF = 1.0e-9_R8P       !< Round-off of a position, in cells.
@@ -470,6 +472,34 @@ contains
       self%values(q) = total
    enddo
    endsubroutine paint_line
+
+   subroutine plane_contours(plane, settings, cx, cy, cz)
+   !< The contour lines of the values on a plane at the levels of `settings` (foresight_contour, gnuplot's), NaN after each
+   !< line; from the points' centres, half a point inside the edges of the plane.
+   type(mesh_plane),       intent(in)  :: plane       !< Plane.
+   type(contour_object),   intent(in)  :: settings    !< Levels.
+   real(R8P), allocatable, intent(out) :: cx(:)       !< Abscissae.
+   real(R8P), allocatable, intent(out) :: cy(:)       !< Ordinates.
+   real(R8P), allocatable, intent(out) :: cz(:)       !< Level of each point.
+   real(R8P), allocatable              :: gx(:,:), gy(:,:) !< Points.
+   real(R8P), allocatable              :: x(:), y(:)  !< Their coordinates.
+   real(R8P), allocatable              :: chunk_level(:) !< Level of each line.
+   logical,   allocatable              :: new_level(:) !< First line of a level.
+   logical,   allocatable              :: defined(:,:) !< Points with a value.
+   integer(I4P)                        :: i, j        !< Counters.
+
+   x = plane%x(1_I4P)
+   y = plane%x(2_I4P)
+   allocate(gx(plane%n(1), plane%n(2)), gy(plane%n(1), plane%n(2)), defined(plane%n(1), plane%n(2)))
+   do j = 1_I4P, plane%n(2)
+      do i = 1_I4P, plane%n(1)
+         gx(i, j) = x(i)
+         gy(i, j) = y(j)
+         defined(i, j) = ieee_is_finite(plane%values(i, j))
+      enddo
+   enddo
+   call contour_lines(gx, gy, plane%values, defined, defined, settings, .false., cx, cy, cz, chunk_level, new_level)
+   endsubroutine plane_contours
 
    pure subroutine fail(message, iostat, iomsg)
    !< Set an error.

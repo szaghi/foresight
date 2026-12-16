@@ -73,6 +73,7 @@ const docs = [
       { text: 'D5. Vector fields',               link: '/manual/paths/d-fields-3d/05-vectors' },
       { text: 'D6. Voxels and isosurfaces',      link: '/manual/paths/d-fields-3d/06-voxels' },
       { text: 'D7. Turning views',               link: '/manual/paths/d-fields-3d/07-turning-views' },
+      { text: 'D8. The fields of a simulation',  link: '/manual/paths/d-fields-3d/08-simulation-fields' },
     ],
   },
   {

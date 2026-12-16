@@ -4,7 +4,7 @@ title: Data
 
 # Data
 
-Columns, expressions in `using`, headers, strings, times, tables, smoothing and bins. Part of the [gnuplot subset](/guide/gnuplot-subset) reference.
+Columns, expressions in `using`, headers, strings, the fields of a simulation, times, tables, smoothing and bins. Part of the [gnuplot subset](/guide/gnuplot-subset) reference.
 
 ## Columns without `using`
 
@@ -98,6 +98,43 @@ of `labels` and of `xtic(...)` is any string expression; a number there gives th
 expression reads, as gnuplot (`u 1:2:($2*2) w labels` writes column 2 as it is), or the number as `%g` when it reads
 none. The cell texts are kept in memory only for the items that read them. Labels and tick labels longer than 128
 characters are cut.
+
+## Fields of a simulation
+
+A foresight extension, not gnuplot's: the fields that a block-structured solver writes through
+[MOTIOn](https://github.com/szaghi/MOTIOn), as the data of an item. They need a foresight
+[built with HDF5](/guide/install#with-hdf5); what they are, and how they are read, is in [CFD Fields](/guide/mesh).
+
+```gnuplot
+gamma = 1.4
+p = '(gamma-1)*(rE - 0.5*(ru**2 + rv**2)/r)'
+plot 'wedge-000006553-proc000000.h5' mesh ghosts 3 null z field p, \
+     '' mesh field 'r' contour (1.5, 1.7, 1.9) lc 'white'
+plot 'wedge-000006553-proc000000.h5' mesh ghosts 3 null z field p line (0,0.25) to (1,0.25)
+```
+
+`'FILE' mesh OPTIONS` comes first in the item; `using`, `with`, `title` and the other options follow, as after any file.
+
+| Option | |
+|---|---|
+| `ghosts N`, `ghosts (Nx,Ny,Nz)` | the ghost layers stored around each block: the file does not tell, so it is needed (`ghosts 0` for none) |
+| `null AXES` | the axes the run does not vary along: `z`, `yz`, `none`; needed if a block is one cell thick |
+| `field F` | what to show, needed: a field or an expression of the fields, in quotes or in a string variable; the script's variables and functions may be used, and `grad`, `ddx`, `ddy`, `ddz`, `laplacian` |
+| `slice AXIS P` | the plane normal to `x`, `y` or `z` at `P`; a 2D run needs none, and is shown on its own plane |
+| `line (X,Y[,Z]) to (X,Y[,Z])` | the values along a line, instead of a plane |
+| `contour (L1, L2, ...)`, `contour N` | the contour lines of the plane at these levels, or at about `N` of them |
+| `points N` | the most points of a plane along an axis (2048 by default), or those of a line (by default one per cell crossed) |
+
+| Data | Columns | Without `using` and `with` |
+|---|---|---|
+| a plane | x, y, value; a blank line after each row of points | `using 1:2:3 with image` |
+| a line | x, y, z, distance from its start, value | `using 4:5 with lines`, the field as title |
+| contours | x, y, level; a blank line after each line | `using 1:2 with lines` |
+
+The file is that of any rank: the others are found. An empty name goes on with the file, the ghosts and the null axes of
+the `mesh` item before. Numbers are expressions: `slice z H/2`. `stats 'FILE' mesh ...` gives the statistics of the
+values. After either, `MESH_time`, `MESH_iteration`, `MESH_min` and `MESH_max` hold the time and the iteration of the
+checkpoint and the extent of the values: `set title sprintf('t = %.3f', MESH_time)`.
 
 ## Tables
 

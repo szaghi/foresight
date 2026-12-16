@@ -88,6 +88,17 @@ The whole program is in the [cookbook](/manual/cookbook#a-field-of-an-amr-mesh-f
 immersed body hold numbers that are no flow: they are under `body`, but they count in the automatic color range, so give
 `set_cbrange`. The units of x and y are equal unless `equal=.false.`.
 
+## From a script
+
+The same on the files of a run, with no program: `mesh` after a file name in `plot` or `stats`.
+
+<<< @/examples/mesh/wedge.gp{gnuplot}
+
+<Plot name="../mesh/wedge" svg :width="720" :height="640" caption="the pressure past a wedge at Mach 1.96, computed by ADAM" />
+
+Its options are in [Fields of a simulation](gnuplot/data#fields-of-a-simulation), the steps in
+[D8. The fields of a simulation](/manual/paths/d-fields-3d/08-simulation-fields).
+
 ## Along a line
 
 ```fortran

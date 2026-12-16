@@ -33,6 +33,5 @@ Drag in the plot above: a vertical drag turns it about x, a horizontal one about
 - Map views (`set view map`) do not turn, and a static output (SVG, PDF) cannot: choose the view in the page, then set
   it in the script.
 
-Reference: [3D views](/guide/gnuplot/3d#_3d-views), [Interactive Viewer](/guide/viewer). This is the end of
-path D: [path E](../e-gnuplot/01-running-a-script) is for gnuplot users, the [cookbook](../../cookbook#_3d-plots) has
-one recipe per 3D task.
+Reference: [3D views](/guide/gnuplot/3d#_3d-views), [Interactive Viewer](/guide/viewer). Next: [D8. The
+fields of a simulation](08-simulation-fields).

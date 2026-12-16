@@ -76,6 +76,7 @@ type :: datafile_object
       procedure, pass(self) :: default_using !< gnuplot default columns.
       procedure, pass(self) :: header_names  !< Header names of a dataset.
       procedure, pass(self) :: load          !< Read a file.
+      procedure, pass(self) :: load_rows     !< Take rows of numbers in memory.
       procedure, pass(self), private :: load_lines !< Read a file of lines.
       procedure, pass(self) :: matrix        !< Values as a matrix (gnuplot `matrix`).
       procedure, pass(self) :: missing_name  !< A header name of the fields found nowhere.
@@ -395,6 +396,65 @@ contains
       self%first(self%nrows + 1_I4P) = self%nvalues + 1_I4P
       endsubroutine add_value
    endsubroutine load_lines
+
+   subroutine load_rows(self, name, rows, block)
+   !< Take the numbers `rows(column, row)` as the data of a file named `name`, replacing the current content, with no text
+   !< between (a slice of a mesh has as many rows as points): a new block every `block` rows or, with 0, after each row
+   !< of NaN alone, which is none itself.
+   class(datafile_object), intent(inout) :: self      !< Data.
+   character(len=*),       intent(in)    :: name      !< Name.
+   real(R8P),              intent(in)    :: rows(:,:) !< Numbers.
+   integer(I4P),           intent(in)    :: block     !< Rows of a block, 0 where the rows of NaN tell.
+   integer(I4P)                          :: ncols     !< Columns.
+   integer(I4P)                          :: nrows     !< Rows.
+   integer(I4P)                          :: blk       !< Current block.
+   integer(I4P)                          :: c, r      !< Counters.
+   type(header_object)                   :: header    !< The first row as text: none.
+
+   self%file = name
+   self%header_row = .false.
+   if (allocated(self%missing_cells)) deallocate(self%missing_cells)
+   if (allocated(self%invalid_cells)) deallocate(self%invalid_cells)
+   if (allocated(self%values)) deallocate(self%values)
+   if (allocated(self%first)) deallocate(self%first)
+   if (allocated(self%dataset)) deallocate(self%dataset)
+   if (allocated(self%block)) deallocate(self%block)
+   if (allocated(self%headers)) deallocate(self%headers)
+   if (allocated(self%labels)) deallocate(self%labels)
+   if (allocated(self%texts)) deallocate(self%texts)
+   self%has_text = .false.
+   self%label_column = 0_I4P
+   ncols = size(rows, 1, kind=I4P)
+   nrows = size(rows, 2, kind=I4P)
+   allocate(self%missing_cells(0), self%invalid_cells(0), self%values(ncols * nrows), self%first(nrows + 1_I4P), &
+            self%dataset(nrows), self%block(nrows), self%headers(0), self%labels(0))
+   self%nrows = 0_I4P
+   self%nvalues = 0_I4P
+   self%first(1) = 1_I4P
+   blk = 0_I4P
+   do r = 1_I4P, nrows
+      if (block == 0_I4P) then
+         if (all(ieee_is_nan(rows(:, r)))) then
+            blk = blk + 1_I4P
+            cycle
+         endif
+      else
+         blk = (r - 1_I4P) / block
+      endif
+      self%nrows = self%nrows + 1_I4P
+      self%dataset(self%nrows) = 0_I4P
+      self%block(self%nrows) = blk
+      do c = 1_I4P, ncols
+         self%nvalues = self%nvalues + 1_I4P
+         self%values(self%nvalues) = rows(c, r)
+      enddo
+      self%first(self%nrows + 1_I4P) = self%nvalues + 1_I4P
+   enddo
+   if (self%nrows > 0_I4P) then
+      allocate(header%cells(0))
+      call push(self%headers, header)
+   endif
+   endsubroutine load_rows
 
    pure subroutine default_using(self, ux, uy)
    !< gnuplot default columns: `1:2`, or `0:1` for single-column data.

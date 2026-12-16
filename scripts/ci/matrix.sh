@@ -20,7 +20,7 @@ case " $NONBLOCKING_FAMILIES " in *" $TOOLCHAIN_FAMILY "*) exec bash scripts/ci/
 echo "toolchain: $TOOLCHAIN ($TOOLCHAIN_OS, $TOOLCHAIN_FAMILY), FC=$FC"
 MATRIX_MODES=${MATRIX_MODES:-debug optimized threads hdf5}
 echo "modes: $MATRIX_MODES"
-HDF5_TESTS="foresight_mesh_test" # the tests that read HDF5 files
+HDF5_TESTS="foresight_mesh_test foresight_mesh_script_test" # the tests that read HDF5 files
 # the matrix workflow does not fetch the dependencies (PENF, BeFoR64, FACE, StringiFor, BARUCH, VTKFortran)
 fobis fetch
 for kind in $MATRIX_MODES; do

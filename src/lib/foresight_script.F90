@@ -123,6 +123,7 @@ use foresight_axes, only : axes_names, axes_object, contour_label, surface_conto
                            spider_words, POLAR_STYLES, colormap_object
 use foresight_datafile, only : datafile_object
 use foresight_voxel, only : vgrid_object
+use foresight_mesh_source, only : mesh_item
 use foresight_expression, only : expression_host, expression_object, &
                                  list_text, push, &
                                  saved_array, saved_variable, &
@@ -180,6 +181,7 @@ interface push
 endinterface push
 
 real(R8P), parameter :: DUMB_CELL(2) = [0.55_R8P, 1.25_R8P] !< Text device cell size [font size].
+character(len=*),  parameter :: MESH_DATA = '$__mesh' !< Name of the data of a `mesh` item, before its number.
 integer(I4P),      parameter :: FOREVER = 1000_I4P !< Values of an unbounded plot iteration, `for [i=A:*]`, at most.
 character(len=12), parameter :: LC_VARIABLE     = '*variable'    !< `lc variable` marker in a line color.
 character(len=12), parameter :: LC_RGB_VARIABLE = '*rgbvariable' !< `lc rgb variable` marker in a line color.
@@ -295,6 +297,9 @@ type, extends(expression_host) :: script_object
    integer(I4P)                    :: samples = 100_I4P        !< Function samples, `set samples`.
    real(R8P)                       :: rgbmax = 255.0_R8P       !< Full intensity of RGB image components, `set rgbmax`.
    integer(I4P)                    :: binary_count = 0_I4P     !< Datablocks made of binary files (`$__binaryN`).
+   logical                         :: mesh_warned = .false.    !< A derivative without ghosts was told.
+   type(mesh_item), allocatable    :: mesh_sources(:)          !< The `mesh` items of the command running: their rows are
+                                                               !< the data `$__meshN`.
    type(vgrid_object), allocatable :: vgrids(:)                !< Voxel grids (`set vgrid $name`).
    integer(I4P)                    :: vgrid_active = 0_I4P     !< The active one, 0 for none.
    logical                         :: iso_triangles = .false.  !< `set isosurface triangles` (else mixed).
@@ -366,6 +371,8 @@ type, extends(expression_host) :: script_object
       procedure, pass(self), private :: plot_command  !< `plot`.
       procedure, pass(self), private :: plot_items    !< `plot` items, binary files as datablocks.
       procedure, pass(self), private :: binary_items  !< Binary files of `plot` items as datablocks.
+      procedure, pass(self), private :: mesh_warning  !< A derivative without ghosts, said once.
+      procedure, pass(self), private :: mesh_items    !< `mesh` items of `plot` and `stats` as data in memory.
       procedure, pass(self), private :: sparse_items  !< Sparse matrices of `plot` items as datablocks.
       procedure, pass(self), private :: matrix_header_items !< Matrices with headers of `plot` items as datablocks.
       procedure, pass(self), private :: reset_command !< `reset`.
@@ -2018,7 +2025,7 @@ contains
    holds = v /= 0.0_R8P
    endsubroutine truth_of
 
-   subroutine stats_command(self, tokens, iostat, iomsg)
+   recursive subroutine stats_command(self, tokens, iostat, iomsg)
    !< gnuplot `stats [[xmin:xmax] [[ymin:ymax]]] FILE [using N[:M]] [index N] [every ...] [name "P"] [output|nooutput]`:
    !< foresight_stats on the column (or the pair) as STATS_* variables (P_* with a name); the records with an undefined
    !< used value are invalid, those outside the ranges out of range. Silent unless `output`, unlike gnuplot: the report
@@ -2034,6 +2041,7 @@ contains
       'index_max', 'slope', 'intercept', 'slope_err', 'intercept_err', 'correlation', 'sumxy', 'pos_min_y', 'pos_max_y', &
       'mean_x', 'mean_y', 'stddev_x', 'stddev_y', 'ssd_x', 'ssd_y', 'min_x', 'min_y', 'max_x', 'max_y', 'sum_x', 'sum_y', &
       'sumsq_x', 'sumsq_y', 'median_x', 'median_y', 'index_min_x', 'index_min_y'] !< Variables cleared first (gnuplot's).
+   type(token_object), allocatable              :: items(:)  !< Tokens, the mesh as data in memory.
    type(datafile_object)                        :: data      !< Data file.
    type(expression_object), allocatable         :: fields(:) !< `using` fields.
    type(stats_result)                           :: r         !< Statistics.
@@ -2083,7 +2091,16 @@ contains
       call fail('stats: a data file is expected', iostat, iomsg)
       return
    endif
-   if (.not. self%string_expression(tokens, i, file, iostat, iomsg)) then
+   if (has_mesh(tokens(i:))) then
+      ! a field of a simulation: its values, data in memory
+      call self%mesh_items(tokens, .true., items, iostat, iomsg)
+      if (iostat == 0_I4P) call self%stats_command(items, iostat, iomsg)
+      if (iostat /= 0_I4P .and. index(iomsg, 'stats: ') /= 1) iomsg = 'stats: '//iomsg
+      return
+   endif
+   if (index(tokens(i)%text, MESH_DATA) == 1) then
+      file = tokens(i)%text
+   elseif (.not. self%string_expression(tokens, i, file, iostat, iomsg)) then
       iomsg = 'stats: '//iomsg
       return
    endif
@@ -5169,6 +5186,16 @@ contains
 
    splot_mode = .false.
    if (present(three_d)) splot_mode = three_d
+   ! fields of a simulation (`'file' mesh ...`): data in memory first, the items then as any others
+   if (has_mesh(tokens)) then
+      call self%mesh_items(tokens, .false., items, iostat, iomsg)
+      if (iostat /= 0_I4P) then
+         iomsg = 'plot: '//iomsg
+         return
+      endif
+      call self%plot_command(items, text, iostat, iomsg, three_d=three_d)
+      return
+   endif
    ! voxel grid items of a splot (`$grid with points|dots|isosurface`) as datablocks first
    if (splot_mode) then
       binary = .false.
@@ -5217,6 +5244,183 @@ contains
    if (iostat /= 0_I4P) return
    call self%plot_items(items, text, iostat, iomsg, splot_mode)
    endsubroutine plot_command
+
+   pure function has_mesh(tokens) result(yes)
+   !< Whether an item is a field of a simulation: the word `mesh` after a file, at the start of an item.
+   type(token_object), intent(in) :: tokens(:) !< Tokens.
+   logical                        :: yes       !< One is.
+   integer(I4P)                   :: k         !< Counter.
+
+   yes = .true.
+   do k = 2_I4P, size(tokens, kind=I4P)
+      if (is_mesh(tokens, k)) return
+   enddo
+   yes = .false.
+   endfunction has_mesh
+
+   pure function is_mesh(tokens, k) result(yes)
+   !< Whether the token `k` is the word `mesh` after the file of an item.
+   type(token_object), intent(in) :: tokens(:) !< Tokens.
+   integer(I4P),       intent(in) :: k         !< Token.
+   logical                        :: yes       !< It is.
+
+   yes = .false.
+   if (k < 2_I4P) return
+   if (tokens(k)%kind /= TOKEN_WORD .or. tokens(k)%text /= 'mesh') return
+   if (tokens(k - 1_I4P)%kind == TOKEN_COMMA .or. tokens(k - 1_I4P)%kind == TOKEN_RANGE) return
+   yes = k == 2_I4P
+   if (yes) return
+   yes = tokens(k - 2_I4P)%kind == TOKEN_COMMA .or. tokens(k - 2_I4P)%kind == TOKEN_RANGE
+   endfunction is_mesh
+
+   subroutine mesh_items(self, tokens, values_only, items, iostat, iomsg)
+   !< The `mesh` items of a command (foresight_mesh_source) as data in memory, `$__mesh1`, ...: each with its default
+   !< `using`, style and title where the item gives none (`values_only`, for `stats`: its values alone). The variables
+   !< MESH_time and MESH_iteration are those of the last one, MESH_min and MESH_max the extent of the last slice or line
+   !< (contours have levels); the files are watched.
+   class(script_object),            intent(inout) :: self        !< Interpreter.
+   type(token_object),              intent(in)    :: tokens(:)   !< Tokens.
+   logical,                         intent(in)    :: values_only !< The column of the values by default.
+   type(token_object), allocatable, intent(out)   :: items(:)    !< Tokens, the meshes as data.
+   integer(I4P),                    intent(out)   :: iostat      !< 0 on success.
+   character(len=:), allocatable,   intent(out)   :: iomsg       !< Error message.
+   type(mesh_item), allocatable                   :: sources(:)  !< The items' data.
+   type(token_object)                             :: t           !< A token.
+   character(len=:), allocatable                  :: word        !< A word.
+   logical                                        :: has_using, has_with, has_title !< Options of the item.
+   logical                                        :: found       !< A string variable.
+   real(R8P)                                      :: low, high   !< Extent of the values.
+   integer(I4P)                                   :: column      !< Column of the values.
+   integer(I4P)                                   :: n           !< Meshes.
+   integer(I4P)                                   :: k, j, f     !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   n = 0_I4P
+   do k = 2_I4P, size(tokens, kind=I4P)
+      if (is_mesh(tokens, k)) n = n + 1_I4P
+   enddo
+   allocate(sources(n), items(0))
+   n = 0_I4P
+   k = 1_I4P
+   do while (k <= size(tokens, kind=I4P))
+      found = .false.
+      if (k < size(tokens, kind=I4P)) found = is_mesh(tokens, k + 1_I4P)
+      if (.not. found) then
+         call push(items, tokens(k))
+         k = k + 1_I4P
+         cycle
+      endif
+      n = n + 1_I4P
+      word = tokens(k)%text
+      if (tokens(k)%kind /= TOKEN_STRING) then
+         call self%symbols%string_of(tokens(k)%text, word, found)
+         if (.not. found) then
+            call fail('mesh: a file is expected, not '//tokens(k)%text, iostat, iomsg)
+            return
+         endif
+      endif
+      sources(n)%file = word
+      if (n > 1_I4P .and. len_trim(word) == 0) then
+         ! an empty name: the file of the item before, its ghosts and null axes unless given again
+         sources(n)%file = sources(n - 1_I4P)%file
+         sources(n)%ghosts = sources(n - 1_I4P)%ghosts
+         sources(n)%has_ghosts = sources(n - 1_I4P)%has_ghosts
+         sources(n)%null_axis = sources(n - 1_I4P)%null_axis
+         sources(n)%has_null = sources(n - 1_I4P)%has_null
+      endif
+      t = tokens(k)
+      k = k + 1_I4P
+      call sources(n)%parse(tokens, k, self%symbols, self, iostat, iomsg)
+      if (iostat /= 0_I4P) return
+      call self%register_file(sources(n)%file)
+      call sources(n)%read(self%symbols, self, self%figure%panels(self%figure%current)%degrees, iostat, iomsg)
+      if (iostat /= 0_I4P) return
+      do f = 1_I4P, size(sources(n)%checkpoint%files, kind=I4P)
+         call self%register_file(trim(sources(n)%checkpoint%files(f)))
+      enddo
+      if (sources(n)%one_sided) call self%mesh_warning
+      ! the item: the data, then its options, the missing ones by default
+      has_using = .false.
+      has_with = .false.
+      has_title = .false.
+      do j = k, size(tokens, kind=I4P)
+         if (tokens(j)%kind == TOKEN_COMMA) exit
+         if (tokens(j)%kind /= TOKEN_WORD) cycle
+         has_using = has_using .or. keyword(tokens(j)%text, 'using', 1_I4P)
+         has_with = has_with .or. keyword(tokens(j)%text, 'with', 1_I4P)
+         has_title = has_title .or. keyword(tokens(j)%text, 'title', 1_I4P) .or. keyword(tokens(j)%text, 'notitle', 3_I4P)
+      enddo
+      t%kind = TOKEN_WORD
+      t%quote = ' '
+      t%text = MESH_DATA//int_str(int(n, I8P))
+      call push(items, t)
+      if (.not. has_using) then
+         t%text = 'using'
+         call push(items, t)
+         t%text = sources(n)%default_using()
+         if (values_only) t%text = int_str(int(sources(n)%value_column(), I8P))
+         call push(items, t)
+      endif
+      if (.not. has_with .and. .not. values_only) then
+         t%text = 'with'
+         call push(items, t)
+         t%text = sources(n)%default_style()
+         call push(items, t)
+      endif
+      if (.not. has_title .and. .not. values_only) then
+         if (sources(n)%default_using() == '4:5') then
+            t%text = 'title'
+            call push(items, t)
+            t%kind = TOKEN_STRING
+            t%quote = "'"
+            t%text = sources(n)%field
+            call push(items, t)
+         else
+            t%text = 'notitle'
+            call push(items, t)
+         endif
+      endif
+      do while (k <= size(tokens, kind=I4P))
+         if (tokens(k)%kind == TOKEN_COMMA) exit
+         call push(items, tokens(k))
+         k = k + 1_I4P
+      enddo
+      column = sources(n)%value_column()
+      low = huge(1.0_R8P)
+      high = -huge(1.0_R8P)
+      do j = 1_I4P, size(sources(n)%rows, 2, kind=I4P)
+         if (.not. ieee_is_finite(sources(n)%rows(column, j))) cycle
+         low = min(low, sources(n)%rows(column, j))
+         high = max(high, sources(n)%rows(column, j))
+      enddo
+      if (low > high) then
+         low = ieee_value(1.0_R8P, ieee_quiet_nan)
+         high = low
+      endif
+      if (sources(n)%has_values()) then
+         call self%symbols%set_value('MESH_min', low, .false.)
+         call self%symbols%set_value('MESH_max', high, .false.)
+      endif
+      call self%symbols%set_value('MESH_time', sources(n)%time, .false.)
+      call self%symbols%set_value('MESH_iteration', real(sources(n)%iteration, R8P), .true.)
+   enddo
+   if (allocated(self%mesh_sources)) deallocate(self%mesh_sources)
+   allocate(self%mesh_sources(n))
+   do k = 1_I4P, n
+      self%mesh_sources(k)%block = sources(k)%block
+      call move_alloc(sources(k)%rows, self%mesh_sources(k)%rows)
+   enddo
+   endsubroutine mesh_items
+
+   subroutine mesh_warning(self)
+   !< Say once that a derivative was taken without the ghosts it needs.
+   class(script_object), intent(inout) :: self !< Interpreter.
+
+   if (self%mesh_warned) return
+   self%mesh_warned = .true.
+   write(error_unit, '(A)') 'foresight: mesh: no ghost layers left for a derivative: one-sided at the faces of the blocks'
+   endsubroutine mesh_warning
 
    subroutine array_elements(self, tokens, text, merged)
    !< The `tokens` of a plot command with each array name followed at once by its brackets (`U[i]`, no blank between)
@@ -13260,7 +13464,23 @@ contains
    character(len=:), allocatable                       :: lines     !< Datablock lines.
    logical                                             :: found     !< Datablock found.
    logical                                             :: md        !< Read as Markdown tables.
+   integer(I4P)                                        :: k         !< A mesh item.
 
+   if (index(file, MESH_DATA) == 1 .and. .not. present(content)) then
+      ! the rows of a mesh item, in memory
+      iostat = 0_I4P
+      iomsg = ''
+      k = 0_I4P
+      read(file(len(MESH_DATA) + 1:), *, iostat=iostat) k
+      if (iostat == 0_I4P .and. allocated(self%mesh_sources)) then
+         if (k >= 1_I4P .and. k <= size(self%mesh_sources, kind=I4P)) then
+            call data%load_rows(file, self%mesh_sources(k)%rows, self%mesh_sources(k)%block)
+            return
+         endif
+      endif
+      call fail('no data '//file, iostat, iomsg)
+      return
+   endif
    if (present(content)) then
       call data%load(file, iostat, iomsg, separator='', missing='', comments='#', keep_text=keep_text, content=content)
    elseif (self%symbols%is_array(file)) then
@@ -21566,8 +21786,8 @@ contains
    grid = ieee_value(1.0_R8P, ieee_quiet_nan)
    do k = 1_I4P, size(x, kind=I4P)
       if (.not. ok(k)) cycle
-      i = findloc(xs, x(k), dim=1)
-      j = findloc(ys, y(k), dim=1)
+      i = place(xs, x(k))
+      j = place(ys, y(k))
       grid(i, j) = z(k)
    enddo
    if (.not. (even(xs) .and. even(ys))) then
@@ -21585,35 +21805,76 @@ contains
    endif
    contains
       pure function distinct(v) result(d)
-      !< Sorted distinct values of `v`.
+      !< Sorted distinct values of `v` (a heap sort: an image has many points).
       real(R8P), intent(in)  :: v(:) !< Values.
       real(R8P), allocatable :: d(:) !< Distinct values, increasing.
-      real(R8P)              :: t    !< Swap buffer.
-      integer(I4P)           :: a    !< Counter.
-      integer(I4P)           :: b    !< Counter.
+      real(R8P), allocatable :: s(:) !< Values being sorted.
+      real(R8P)              :: t    !< Value moved.
+      integer(I4P)           :: a, b !< Counters.
+      integer(I4P)           :: last !< Last element of the heap.
       integer(I4P)           :: n    !< Distinct count.
 
-      allocate(d(size(v)))
+      allocate(s(size(v)))
+      s = v
+      last = size(s, kind=I4P)
+      a = last / 2_I4P + 1_I4P
+      do while (last > 1_I4P)
+         if (a > 1_I4P) then
+            a = a - 1_I4P
+            t = s(a)
+         else
+            t = s(last)
+            s(last) = s(1)
+            last = last - 1_I4P
+            if (last == 1_I4P) then
+               s(1) = t
+               exit
+            endif
+         endif
+         n = a
+         do
+            b = 2_I4P * n
+            if (b > last) exit
+            if (b < last) then
+               if (s(b) < s(b + 1_I4P)) b = b + 1_I4P
+            endif
+            if (s(b) <= t) exit
+            s(n) = s(b)
+            n = b
+         enddo
+         s(n) = t
+      enddo
       n = 0_I4P
-      do a = 1_I4P, size(v, kind=I4P)
+      do a = 1_I4P, size(s, kind=I4P)
          if (n > 0_I4P) then
-            if (any(d(1:n) == v(a))) cycle
+            if (s(a) <= s(n)) cycle
          endif
          n = n + 1_I4P
-         d(n) = v(a)
+         s(n) = s(a)
       enddo
-      d = d(1:n)
-      do a = 2_I4P, n
-         t = d(a)
-         b = a - 1_I4P
-         do while (b >= 1_I4P)
-            if (d(b) <= t) exit
-            d(b + 1_I4P) = d(b)
-            b = b - 1_I4P
-         enddo
-         d(b + 1_I4P) = t
-      enddo
+      allocate(d(n))
+      d = s(1:n)
       endfunction distinct
+
+      pure function place(v, p) result(i)
+      !< The index of the value `p` in the increasing `v`, which holds it.
+      real(R8P), intent(in) :: v(:) !< Values.
+      real(R8P), intent(in) :: p    !< Value.
+      integer(I4P)          :: i    !< Index.
+      integer(I4P)          :: high !< End of the interval.
+      integer(I4P)          :: m    !< Middle.
+
+      i = 1_I4P
+      high = size(v, kind=I4P) + 1_I4P
+      do while (high - i > 1_I4P)
+         m = (i + high) / 2_I4P
+         if (v(m) <= p) then
+            i = m
+         else
+            high = m
+         endif
+      enddo
+      endfunction place
 
       pure function even(v) result(yes)
       !< Whether the increasing `v` are evenly spaced.

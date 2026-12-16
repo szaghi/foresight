@@ -63,6 +63,11 @@ source-dir = "src/tests"
 main = "foresight_mesh_test.F90"
 
 [[test]]
+name = "foresight_mesh_script_test"
+source-dir = "src/tests"
+main = "foresight_mesh_script_test.F90"
+
+[[test]]
 name = "foresight_multiplot_test"
 source-dir = "src/tests"
 main = "foresight_multiplot_test.F90"

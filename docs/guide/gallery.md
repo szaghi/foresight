@@ -289,6 +289,7 @@ The fields of a simulation on its blocks, refined or not: see [CFD Fields](mesh)
 <div class="fs-gallery">
   <Plot name="cb_mesh" svg :width="620" :height="520" caption="a derived field on four levels of blocks, contours and body" />
   <Plot name="cb_mesh_line" svg :width="560" :height="320" caption="values along a line across the levels" />
+  <Plot name="../mesh/wedge" svg :width="720" :height="640" caption="from the files of a run: the shock of a wedge, against theory" />
 </div>
 
 ## 3D plots
