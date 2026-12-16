@@ -7,7 +7,8 @@ use foresight_figure, only : figure_info, figure_object
 use foresight_fit, only : fit, fit_report, fit_result, fit_settings, model_function
 use foresight_fingerprint, only : file_fingerprint
 use foresight_mesh, only : mesh_block, mesh_field, mesh_object
-use foresight_mesh_slice, only : mesh_plane, slice_field
+use foresight_mesh_fields, only : slice_field
+use foresight_mesh_slice, only : mesh_plane
 use foresight_mesh_xh5f, only : xh5f_object
 use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result

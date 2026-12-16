@@ -9,7 +9,9 @@ program foresight_mesh_test
 use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight_mesh, only : mesh_object
-use foresight_mesh_slice, only : mesh_plane, slice_field
+use foresight_expression, only : symbols_object
+use foresight_mesh_fields, only : field_expression, slice_field
+use foresight_mesh_slice, only : mesh_plane
 use foresight_mesh_xh5f, only : rank_file, xh5f_object
 use penf, only : I4P, I8P, R8P
 use vtk_fortran_hdf5, only : is_hdf5_enabled
@@ -24,11 +26,16 @@ logical, allocatable          :: wanted(:)      !< Blocks wanted.
 type(mesh_plane)              :: plane          !< A slice.
 real(R8P)                     :: worst          !< Largest error.
 real(R8P)                     :: errors(2)      !< Errors at two resolutions.
+type(field_expression)        :: field          !< A derived field.
+type(symbols_object)          :: symbols        !< User variables and functions.
+real(R8P), allocatable        :: v(:,:,:)       !< Its values on a block.
+integer(I4P)                  :: layers(2, 3)   !< Their ghost layers.
+integer(I4P)                  :: window(2, 3)   !< Cells computed.
 type(mesh_object)             :: mesh           !< Mesh.
 type(mesh_object)             :: bad            !< A mesh with a fault.
 integer(I4P)                  :: iostat         !< Status.
 character(len=:), allocatable :: iomsg          !< Message.
-logical                       :: test_passed(32) !< Per-check outcome.
+logical                       :: test_passed(40) !< Per-check outcome.
 real(R8P)                     :: q(8, 8, 8)     !< A field.
 real(R8P)                     :: lo(3), hi(3)   !< Corners.
 integer(I4P)                  :: g(2, 3)        !< Ghosts.
@@ -236,7 +243,83 @@ test_passed(32) = iostat /= 0_I4P .and. index(iomsg, 'outside the mesh along z')
 call slice_field(bad, 'h', plane, iostat=iostat, iomsg=iomsg)
 test_passed(32) = test_passed(32) .and. iostat /= 0_I4P .and. index(iomsg, 'a position') > 0
 call slice_field(bad, 'w', plane, 3_I4P, 4.0_R8P, iostat=iostat, iomsg=iomsg)
-test_passed(32) = test_passed(32) .and. iostat /= 0_I4P .and. index(iomsg, 'no field w') > 0
+test_passed(32) = test_passed(32) .and. iostat /= 0_I4P .and. index(iomsg, 'its fields are h') > 0
+
+! derived fields: the pressure and the Mach number of a uniform stream (rho 1.4, u 1.96, p 1, gamma 1.4: a = 1)
+call bad%init(1_I4P, ['r ', 'ru', 'rv', 'rE'])
+call bad%set_constant('gamma', 1.4_R8P)
+g = 0_I4P
+call bad%set_block(1_I4P, 'a', [0.0_R8P, 0.0_R8P, 0.0_R8P], [0.5_R8P, 0.5_R8P, 0.5_R8P], [8_I4P, 8_I4P, 8_I4P], g, &
+                   iostat=iostat, iomsg=iomsg)
+q = 1.4_R8P
+call bad%set_field(1_I4P, 'r', q, iostat, iomsg)
+q = 1.4_R8P * 1.96_R8P
+call bad%set_field(1_I4P, 'ru', q, iostat, iomsg)
+q = 0.0_R8P
+call bad%set_field(1_I4P, 'rv', q, iostat, iomsg)
+q = 1.0_R8P / 0.4_R8P + 0.5_R8P * 1.4_R8P * 1.96_R8P**2
+call bad%set_field(1_I4P, 'rE', q, iostat, iomsg)
+window(1, :) = 1_I4P
+window(2, :) = 8_I4P
+call field%compile('(gamma-1)*(rE-0.5*(ru**2+rv**2)/r)', bad, iostat, iomsg)
+if (iostat /= 0_I4P) write(output_unit, '(A)') iomsg
+test_passed(33) = iostat == 0_I4P .and. size(field%needs()) == 4
+call field%on_block(bad, 1_I4P, window, v, layers, iostat, iomsg)
+test_passed(33) = test_passed(33) .and. iostat == 0_I4P .and. all(abs(v - 1.0_R8P) <= 1.0e-14_R8P)
+! with the user's variables and functions
+call symbols%assign('half', '0.5', iostat, iomsg)
+call symbols%define('mach', [character(len=2) :: 'a', 'b', 'e'], 'sqrt((a**2)/b**2/(1.4*(gamma-1)*(e-half*a**2/b)/b))', &
+                    iostat, iomsg)
+if (iostat /= 0_I4P) write(output_unit, '(A)') iomsg
+call field%compile('mach(ru, r, rE)', bad, iostat, iomsg, symbols)
+if (iostat /= 0_I4P) write(output_unit, '(A)') iomsg
+test_passed(34) = iostat == 0_I4P
+call field%on_block(bad, 1_I4P, window, v, layers, iostat, iomsg)
+test_passed(34) = test_passed(34) .and. all(abs(v - 1.96_R8P) <= 1.0e-14_R8P)
+! an unknown field
+call field%compile('rho*2', bad, iostat, iomsg)
+test_passed(35) = iostat /= 0_I4P .and. index(iomsg, 'rho') > 0 .and. index(iomsg, 'its fields are r, ru, rv, rE') > 0
+call field%compile('grad(r', bad, iostat, iomsg)
+test_passed(35) = test_passed(35) .and. iostat /= 0_I4P .and. index(iomsg, 'unbalanced') > 0
+call field%compile('grad(rho)', bad, iostat, iomsg)
+test_passed(35) = test_passed(35) .and. iostat /= 0_I4P .and. index(iomsg, 'its fields are') > 0
+! derivatives of a quadratic field, across the levels, with ghosts: central
+test_passed(36) = operator_error(mesh, 'ddx(quad)', NG) <= 1.0e-10_R8P
+test_passed(36) = test_passed(36) .and. .not. field%one_sided
+test_passed(36) = test_passed(36) .and. operator_error(mesh, 'ddy(quad)', NG) <= 1.0e-10_R8P .and. &
+                  operator_error(mesh, 'ddz(quad)', NG) <= 1.0e-10_R8P .and. &
+                  operator_error(mesh, 'grad(quad)', NG) <= 1.0e-10_R8P .and. &
+                  operator_error(mesh, 'laplacian(quad)', NG) <= 1.0e-10_R8P
+! nested, two layers used; without ghosts: one-sided at the faces, exact for a quadratic field too
+test_passed(37) = operator_error(mesh, 'ddx(2*ddy(quad))', NG) <= 1.0e-10_R8P
+test_passed(37) = test_passed(37) .and. .not. field%one_sided
+test_passed(38) = operator_error(mesh, 'grad(quad)', 0_I4P) <= 1.0e-10_R8P
+test_passed(38) = test_passed(38) .and. field%one_sided
+test_passed(38) = test_passed(38) .and. operator_error(mesh, 'laplacian(quad)', 0_I4P) <= 1.0e-10_R8P
+! a slice of a derived field: the gradient of the linear field, sqrt(2**2 + 3**2 + 0.5**2)
+call two_levels(mesh, NG, NC)
+call slice_field(mesh, 'grad(f)/sqrt(13.25)', plane, 2_I4P, 0.27_R8P, iostat=iostat, iomsg=iomsg)
+if (iostat /= 0_I4P) write(output_unit, '(A)') iomsg
+test_passed(39) = iostat == 0_I4P
+if (test_passed(39)) test_passed(39) = all(abs(plane%values - 1.0_R8P) <= 1.0e-12_R8P)
+! a 2D run: nothing along its null axis; a field whose name is no name in an expression
+call bad%init(1_I4P, ['rho-u'], null_axis=[.false., .false., .true.])
+g = 1_I4P
+call bad%set_block(1_I4P, 'a', [0.0_R8P, 0.0_R8P, 0.0_R8P], [1.0_R8P, 1.0_R8P, 1.0_R8P], [6_I4P, 6_I4P, 1_I4P], g, &
+                   iostat=iostat, iomsg=iomsg)
+do k = 1_I4P, 3_I4P
+   do j = 1_I4P, 8_I4P
+      do i = 1_I4P, 8_I4P
+         q(i, j, k) = 3.0_R8P * i + 4.0_R8P * j + 100.0_R8P * k
+      enddo
+   enddo
+enddo
+call bad%set_field(1_I4P, 'rho-u', q(:, :, 1:3), iostat, iomsg)
+call slice_field(bad, 'grad(mesh_field_1)', plane, iostat=iostat, iomsg=iomsg)
+test_passed(40) = iostat == 0_I4P
+if (test_passed(40)) test_passed(40) = all(abs(plane%values - 5.0_R8P) <= 1.0e-12_R8P)
+call slice_field(bad, 'rho-u', plane, iostat=iostat, iomsg=iomsg)
+test_passed(40) = test_passed(40) .and. iostat == 0_I4P .and. same(plane%values(1, 1), 214.0_R8P)
 
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'
@@ -419,6 +502,80 @@ contains
    enddo
    if (present(norm)) error = sqrt(total / real(s%n(1) * s%n(2), R8P))
    endfunction slice_error
+   function operator_error(m, text, ghosts) result(error)
+   !< The largest error in the interiors of an operator on the quadratic field `quad` = x**2 - 2 y**2 + 3 x y + z**2 + y z
+   !< of the two-level mesh, compiled in `field`; 1 if a value is missing.
+   type(mesh_object), intent(inout) :: m            !< Mesh, built here.
+   character(len=*),  intent(in)    :: text         !< Field.
+   integer(I4P),      intent(in)    :: ghosts       !< Ghost layers.
+   real(R8P)                        :: error        !< Error.
+   real(R8P), allocatable           :: w(:,:,:)     !< Values.
+   integer(I4P)                     :: deep(2, 3)   !< Ghost layers left.
+   integer(I4P)                     :: cells(2, 3)  !< Cells wanted.
+   real(R8P)                        :: x, y, z, e, dx, dy, dz !< Point, exact values.
+   integer(I4P)                     :: ios          !< Status.
+   character(len=:), allocatable    :: msg          !< Message.
+   integer(I4P)                     :: b, i, j, k, l !< Counters.
+
+   error = 1.0_R8P
+   call two_levels(m, ghosts, NC)
+   m%field_names(3) = 'quad'
+   do b = 1_I4P, size(m%blocks, kind=I4P)
+      do k = 1_I4P, size(m%blocks(b)%fields(3)%v, 3, kind=I4P)
+         do j = 1_I4P, size(m%blocks(b)%fields(3)%v, 2, kind=I4P)
+            do i = 1_I4P, size(m%blocks(b)%fields(3)%v, 1, kind=I4P)
+               x = m%blocks(b)%center(1_I4P, i)
+               y = m%blocks(b)%center(2_I4P, j)
+               z = m%blocks(b)%center(3_I4P, k)
+               m%blocks(b)%fields(3)%v(i, j, k) = x**2 - 2.0_R8P * y**2 + 3.0_R8P * x * y + z**2 + y * z
+            enddo
+         enddo
+      enddo
+   enddo
+   call field%compile(text, m, ios, msg)
+   if (ios /= 0_I4P) then
+      write(output_unit, '(A)') 'operator_error: '//msg
+      return
+   endif
+   error = 0.0_R8P
+   l = ghosts
+   do b = 1_I4P, size(m%blocks, kind=I4P)
+      cells(1, :) = 1_I4P
+      cells(2, :) = m%blocks(b)%stored()
+      call field%on_block(m, b, cells, w, deep, ios, msg)
+      if (ios /= 0_I4P) error stop 'operator_error: on_block'
+      do k = l + 1_I4P, l + NC
+         do j = l + 1_I4P, l + NC
+            do i = l + 1_I4P, l + NC
+               x = m%blocks(b)%center(1_I4P, i)
+               y = m%blocks(b)%center(2_I4P, j)
+               z = m%blocks(b)%center(3_I4P, k)
+               dx = 2.0_R8P * x + 3.0_R8P * y
+               dy = -4.0_R8P * y + 3.0_R8P * x + z
+               dz = 2.0_R8P * z + y
+               select case (text(1:4))
+               case ('ddx(')
+                  e = merge(6.0_R8P, dx, index(text, 'ddy') > 0)
+               case ('ddy(')
+                  e = dy
+               case ('ddz(')
+                  e = dz
+               case ('grad')
+                  e = sqrt(dx**2 + dy**2 + dz**2)
+               case default
+                  e = 0.0_R8P
+               endselect
+               if (ieee_is_nan(w(i, j, k))) then
+                  error = 1.0_R8P
+               else
+                  error = max(error, abs(w(i, j, k) - e))
+               endif
+            enddo
+         enddo
+      enddo
+   enddo
+   endfunction operator_error
+
    function same_mesh(a, b) result(yes)
    !< Whether the blocks of `a` are those of `b`, found by their corners.
    type(mesh_object), intent(in) :: a, b  !< Meshes.

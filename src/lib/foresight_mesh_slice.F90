@@ -13,19 +13,18 @@ module foresight_mesh_slice
 !< - a 2D run's plane is its middle layer of cells, as they are;
 !< - a point in no block is NaN.
 !<
-!< The work is done block by block: `plan` finds the blocks cut and sizes the grid, `paint` adds the values of one block,
-!< so that a caller reads and computes only what the plane needs. `slice_field` does all of it for a field in memory.
+!< The work is done block by block: `plan` finds the blocks cut and sizes the grid, `window` tells the cells of a block
+!< needed, `paint` adds its values, so that a caller reads and computes only what the plane needs (foresight_mesh_fields'
+!< `slice_field` does all of it for fields in memory).
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_quiet_nan, ieee_value
-use foresight_format, only : int_str
 use foresight_mesh, only : BLOCK_CURVILINEAR, BLOCK_RECTILINEAR, mesh_block, mesh_object
-use penf, only : I4P, I8P, R8P
+use penf, only : I4P, R8P
 
 implicit none
 private
 public :: find_cell
 public :: MAX_POINTS
 public :: mesh_plane
-public :: slice_field
 
 integer(I4P),     parameter :: MAX_POINTS = 2048_I4P        !< Points of a slice along an axis, by default.
 real(R8P),        parameter :: ROUND_OFF = 1.0e-9_R8P       !< Round-off of a position, in cells.
@@ -46,6 +45,7 @@ type :: mesh_plane
    contains
       procedure, pass(self) :: plan  !< Find the blocks cut and size the grid.
       procedure, pass(self) :: paint !< Add the values of a block.
+      procedure, pass(self) :: window !< Cells of a block the plane needs.
       procedure, pass(self) :: x     !< Coordinates of the points along one of the plane's axes.
 endtype mesh_plane
 
@@ -228,6 +228,26 @@ contains
    enddo
    endsubroutine paint
 
+   pure function window(self, block) result(w)
+   !< The first and last cell stored of a block that the plane needs along each axis: all of them along its own axes, the
+   !< one it is in and its neighbours along its normal.
+   class(mesh_plane), intent(in) :: self   !< Plane.
+   type(mesh_block),  intent(in) :: block  !< Block.
+   integer(I4P)                  :: w(2,3) !< First and last cell.
+   integer(I4P)                  :: c, o   !< Cell, neighbour.
+   real(R8P)                     :: t      !< Weight.
+
+   w(1, :) = 1_I4P
+   w(2, :) = block%stored()
+   if (self%flat) then
+      w(:, self%normal) = w(2, self%normal) / 2_I4P + 1_I4P
+   else
+      call find_cell(block, self%normal, self%position, [0_I4P, 0_I4P], c, o, t)
+      w(1, self%normal) = max(1_I4P, c - 1_I4P)
+      w(2, self%normal) = min(w(2, self%normal), c + 1_I4P)
+   endif
+   endfunction window
+
    pure function x(self, axis) result(p)
    !< The coordinates of the points along the first or second axis of the plane.
    class(mesh_plane), intent(in) :: self !< Plane.
@@ -289,38 +309,6 @@ contains
       o = c
    endif
    endsubroutine find_cell
-
-   subroutine slice_field(mesh, field, plane, normal, position, points, iostat, iomsg)
-   !< The values of a field in memory on a plane.
-   type(mesh_object),             intent(in)           :: mesh     !< Mesh.
-   character(len=*),              intent(in)           :: field    !< Field.
-   type(mesh_plane),              intent(inout)        :: plane    !< Plane, its values.
-   integer(I4P),                  intent(in), optional :: normal   !< Axis normal to it.
-   real(R8P),                     intent(in), optional :: position !< Position along it.
-   integer(I4P),                  intent(in), optional :: points   !< Most points along an axis.
-   integer(I4P),                  intent(out)          :: iostat   !< 0 on success.
-   character(len=:), allocatable, intent(out)          :: iomsg    !< What is wrong.
-   integer(I4P)                                        :: b, f     !< Counters.
-   integer(I4P)                                        :: pass     !< Blocks only touched first.
-
-   call plane%plan(mesh, normal, position, points, iostat, iomsg)
-   if (iostat /= 0_I4P) return
-   f = mesh%field_index(field)
-   if (f == 0_I4P) then
-      call fail('no field '//trim(field)//' in the mesh: '//mesh%names_list(), iostat, iomsg)
-      return
-   endif
-   do pass = 1_I4P, 2_I4P
-      do b = 1_I4P, size(mesh%blocks, kind=I4P)
-         if (.not. plane%cut(b) .or. (plane%below(b) .neqv. pass == 1_I4P)) cycle
-         if (.not. allocated(mesh%blocks(b)%fields(f)%v)) then
-            call fail('the field '//trim(field)//' of the block '//int_str(int(b, I8P))//' is not in memory', iostat, iomsg)
-            return
-         endif
-         call plane%paint(mesh%blocks(b), mesh%blocks(b)%fields(f)%v, mesh%blocks(b)%ghosts)
-      enddo
-   enddo
-   endsubroutine slice_field
 
    pure subroutine fail(message, iostat, iomsg)
    !< Set an error.

@@ -70,6 +70,30 @@ call slice_field(mesh, 'r', plane, normal=3_I4P, position=0.25_R8P, iostat=iosta
 - A 2D run has one slice, its middle layer of cells, taken as they are: no `normal` nor `position` needed.
 - A point in no block is NaN, a hole in the plot.
 
+## Derived fields
+
+What is drawn is rarely what the solver stores. Wherever a field is asked for, an expression of
+[gnuplot's language](gnuplot/data) may be given, its variables the fields of the mesh and its constants:
+
+```fortran
+call slice_field(mesh, '(gamma-1)*(rE-0.5*(ru**2+rv**2+rw**2)/r)', plane, iostat=iostat, iomsg=iomsg)   ! pressure
+call slice_field(mesh, 'grad(r)', plane, iostat=iostat, iomsg=iomsg)                                    ! schlieren
+call slice_field(mesh, 'ddx(rv/r) - ddy(ru/r)', plane, iostat=iostat, iomsg=iomsg)                      ! vorticity
+```
+
+| Operator | |
+|---|---|
+| `ddx(f)`, `ddy(f)`, `ddz(f)` | the derivative along an axis, 0 along a null one |
+| `grad(f)` | the magnitude of the gradient |
+| `laplacian(f)` | the sum of the second derivatives |
+
+`f` is any expression, operators included. Derivatives are centred differences, second order, taken on each block at its
+own spacing. They read the ghost layers: each operator around another uses one more. On a block without ghosts left the
+differences at its faces are one-sided, second order for the first derivatives and first order for the laplacian.
+
+foresight knows no solver's names: `p` is not a field unless the mesh has one. An unknown name is an error that lists the
+fields there are. A field whose name is not one in an expression, `rho-u`, can be asked for alone.
+
 ## Files of MOTIOn
 
 [MOTIOn](https://github.com/szaghi/MOTIOn) writes the output of MPI solvers in HDF5, one file per rank and an XDMF file
