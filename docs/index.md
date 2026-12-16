@@ -88,6 +88,15 @@ features:
     link: /guide/gnuplot/3d#_3d-views
     linkText: 3D views
   - icon:
+      light: /icons/cfd.svg
+      dark: /icons/cfd-dark.svg
+      width: 44
+      height: 44
+    title: CFD fields, on their blocks
+    details: Slices, lines and contours of a block-structured simulation, refined or not (AMR), from the solver's arrays or the HDF5 files it writes, redrawn at each checkpoint while it runs. Pressure, Mach number, a density gradient or a shadowgraph are expressions of the fields, with grad and laplacian across the levels.
+    link: /guide/mesh
+    linkText: CFD fields
+  - icon:
       light: /icons/dashboards.svg
       dark: /icons/dashboards-dark.svg
       width: 44
@@ -97,14 +106,23 @@ features:
     link: /guide/gnuplot/styles#themes-and-segmented-fills
     linkText: Themes
   - icon:
+      light: /icons/library.svg
+      dark: /icons/library-dark.svg
+      width: 44
+      height: 44
+    title: Fortran library
+    details: Call fig%plot from your solver with its arrays and fig%save the page; the methods mirror gnuplot's commands, from one line to a multiplot. The interpreter is an object of the library too, so a program runs gnuplot scripts on its own.
+    link: /guide/library
+    linkText: Fortran library
+  - icon:
       light: /icons/cli.svg
       dark: /icons/cli-dark.svg
       width: 44
       height: 44
-    title: Library and command line
-    details: Call fig%plot from your solver, or run scripts from the shell. The command line is a thin shell over the interpreter the library exposes, so a program runs a script too. Slices, lines and contours of the fields of a block-structured simulation (AMR too), from its arrays or its HDF5 files.
-    link: /guide/library
-    linkText: Fortran library
+    title: Command line
+    details: Run the gnuplot scripts you have from the shell, with their arguments, or a plot typed on the command line with no script at all; -o picks HTML, SVG, PDF or text, -t the theme, --watch redraws when the data change.
+    link: /guide/cli
+    linkText: Command line
   - icon:
       light: /icons/exact.svg
       dark: /icons/exact-dark.svg
