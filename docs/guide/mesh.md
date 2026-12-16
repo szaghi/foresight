@@ -49,6 +49,27 @@ Every call returns `iostat`, 0 or 1 with the reason in `iomsg`: a field of the w
 that is not positive. `check` looks at the mesh as a whole: a block not given, two blocks of one name, two interiors that
 overlap.
 
+## Slices
+
+A slice is the field on a plane normal to an axis, or the plane of a 2D run, on one grid of evenly spaced points
+whatever the refinement levels it crosses:
+
+```fortran
+use foresight, only : mesh_plane, slice_field
+type(mesh_plane) :: plane
+
+call slice_field(mesh, 'r', plane, normal=3_I4P, position=0.25_R8P, iostat=iostat, iomsg=iomsg)
+! plane%values(i, j) at the points plane%x(1), plane%x(2); plane%axes, plane%spacing, plane%n
+```
+
+- The grid has the finest spacing of the blocks the plane cuts. `points` bounds the points along an axis (2048 by
+  default): a larger slice gets a coarser grid.
+- In a coarse cell, and along the normal, the value is interpolated linearly between the centres of the cell and of its
+  neighbours, ghosts included: second order, and continuous across blocks of one level. Where the neighbour is missing
+  (no ghosts at a block's face) the cell keeps its own value up to the face.
+- A 2D run has one slice, its middle layer of cells, taken as they are: no `normal` nor `position` needed.
+- A point in no block is NaN, a hole in the plot.
+
 ## Files of MOTIOn
 
 [MOTIOn](https://github.com/szaghi/MOTIOn) writes the output of MPI solvers in HDF5, one file per rank and an XDMF file

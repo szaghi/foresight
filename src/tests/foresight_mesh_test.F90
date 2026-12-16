@@ -9,6 +9,7 @@ program foresight_mesh_test
 use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight_mesh, only : mesh_object
+use foresight_mesh_slice, only : mesh_plane, slice_field
 use foresight_mesh_xh5f, only : rank_file, xh5f_object
 use penf, only : I4P, I8P, R8P
 use vtk_fortran_hdf5, only : is_hdf5_enabled
@@ -20,11 +21,14 @@ character(len=*), parameter   :: FIXTURE = 'src/tests/mesh/two-000000007-proc000
 type(xh5f_object)             :: files          !< A checkpoint.
 type(mesh_object)             :: read_mesh      !< The mesh read from it.
 logical, allocatable          :: wanted(:)      !< Blocks wanted.
+type(mesh_plane)              :: plane          !< A slice.
+real(R8P)                     :: worst          !< Largest error.
+real(R8P)                     :: errors(2)      !< Errors at two resolutions.
 type(mesh_object)             :: mesh           !< Mesh.
 type(mesh_object)             :: bad            !< A mesh with a fault.
 integer(I4P)                  :: iostat         !< Status.
 character(len=:), allocatable :: iomsg          !< Message.
-logical                       :: test_passed(24) !< Per-check outcome.
+logical                       :: test_passed(32) !< Per-check outcome.
 real(R8P)                     :: q(8, 8, 8)     !< A field.
 real(R8P)                     :: lo(3), hi(3)   !< Corners.
 integer(I4P)                  :: g(2, 3)        !< Ghosts.
@@ -32,7 +36,7 @@ logical                       :: exact          !< Every value as given.
 integer(I4P)                  :: b, i, j, k, n  !< Counters.
 
 ! a 2-level mesh filled from arrays: centres and values, the ghosts apart
-call two_levels(mesh, NG)
+call two_levels(mesh, NG, NC)
 call mesh%check(iostat, iomsg)
 test_passed(1) = iostat == 0_I4P .and. size(mesh%blocks) == 15
 exact = .true.
@@ -113,7 +117,7 @@ test_passed(16) = test_passed(16) .and. iostat /= 0_I4P .and. index(iomsg, 'no b
 
 ! MOTIOn's files: the same mesh on two ranks
 g = NG
-test_passed(17:24) = .true.
+test_passed(17:24) = .true. ! without HDF5 the checks 19 to 24 do not run
 test_passed(17) = rank_file('a/b-000000007-proc000000.h5', 12_I4P) == 'a/b-000000007-proc000012.h5' .and. &
                   rank_file('a/b.h5', 1_I4P) == ''
 call files%open(FIXTURE, read_mesh, g, iostat=iostat, iomsg=iomsg)
@@ -166,6 +170,74 @@ else
    test_passed(24) = test_passed(24) .and. iostat /= 0_I4P .and. index(iomsg, 'no such file') > 0
 endif
 
+! slices: a linear field exact on every point, across the levels and on the faces between the blocks
+worst = 0.0_R8P
+do k = 1_I4P, 3_I4P
+   worst = max(worst, slice_error(mesh, 'f', k, 0.0_R8P), slice_error(mesh, 'f', k, 0.3_R8P), &
+                      slice_error(mesh, 'f', k, 0.5_R8P), slice_error(mesh, 'f', k, 0.71_R8P), &
+                      slice_error(mesh, 'f', k, 1.0_R8P))
+enddo
+test_passed(25) = worst <= 1.0e-12_R8P
+! the grid: the finest spacing of the blocks cut, or a multiple of it within the points asked for
+call slice_field(mesh, 'f', plane, 3_I4P, 0.3_R8P, iostat=iostat, iomsg=iomsg)
+test_passed(26) = iostat == 0_I4P .and. all(plane%n == 16_I4P) .and. all(same(plane%spacing, 0.0625_R8P)) .and. &
+                  count(plane%cut) == 7
+call slice_field(mesh, 'f', plane, 3_I4P, 0.6_R8P, iostat=iostat, iomsg=iomsg)
+test_passed(26) = test_passed(26) .and. iostat == 0_I4P .and. all(plane%n == 8_I4P) .and. count(plane%cut) == 4
+call slice_field(mesh, 'f', plane, 3_I4P, 0.3_R8P, 6_I4P, iostat, iomsg)
+test_passed(26) = test_passed(26) .and. iostat == 0_I4P .and. all(plane%n == 6_I4P) .and. &
+                  slice_error(mesh, 'f', 3_I4P, 0.3_R8P, 6_I4P) <= 1.0e-12_R8P
+! second order: the error of a Gaussian when the spacing halves
+do k = 1_I4P, 2_I4P
+   call two_levels(bad, NG, 8_I4P * k)
+   errors(k) = slice_error(bad, 'g', 3_I4P, 0.3_R8P, norm=.true.)
+enddo
+test_passed(27) = errors(1) / errors(2) >= 3.6_R8P .and. errors(2) > 0.0_R8P
+write(output_unit, '(A,F6.3)') 'slice of a Gaussian, error at h over error at h/2: ', errors(1) / errors(2)
+! without ghosts: the cell's value up to the faces of the blocks, linear inside
+call two_levels(bad, 0_I4P, NC)
+worst = slice_error(bad, 'f', 3_I4P, 0.3_R8P)
+test_passed(28) = worst > 1.0e-3_R8P .and. worst <= 0.5_R8P * 5.5_R8P * 0.125_R8P
+! a stretched rectilinear block
+call stretched(bad)
+test_passed(29) = slice_error(bad, 'f', 1_I4P, 0.4_R8P) <= 1.0e-12_R8P .and. &
+                  slice_error(bad, 'f', 2_I4P, 0.9_R8P) <= 1.0e-12_R8P
+! a 2D run: its plane as it is, the only one
+call bad%init(1_I4P, ['h'], null_axis=[.false., .false., .true.])
+g = 1_I4P
+call bad%set_block(1_I4P, 'a', [0.0_R8P, 0.0_R8P, 0.0_R8P], [1.0_R8P, 2.0_R8P, 1.0_R8P], [6_I4P, 6_I4P, 1_I4P], g, &
+                   iostat=iostat, iomsg=iomsg)
+do k = 1_I4P, 3_I4P
+   do j = 1_I4P, 8_I4P
+      do i = 1_I4P, 8_I4P
+         q(i, j, k) = 100.0_R8P * k + 10.0_R8P * j + i
+      enddo
+   enddo
+enddo
+call bad%set_field(1_I4P, 'h', q(:, :, 1:3), iostat, iomsg)
+call slice_field(bad, 'h', plane, iostat=iostat, iomsg=iomsg)
+test_passed(30) = iostat == 0_I4P .and. all(plane%n == 6_I4P)
+if (test_passed(30)) test_passed(30) = all(same(plane%values, q(2:7, 2:7, 2)))
+call slice_field(bad, 'h', plane, 1_I4P, 0.5_R8P, iostat=iostat, iomsg=iomsg)
+test_passed(30) = test_passed(30) .and. iostat /= 0_I4P .and. index(iomsg, 'does not vary along z') > 0
+! points in no block; what is refused
+call bad%init(2_I4P, ['h'])
+call bad%set_block(1_I4P, 'a', [0.0_R8P, 0.0_R8P, 0.0_R8P], [1.0_R8P, 1.0_R8P, 1.0_R8P], [8_I4P, 8_I4P, 8_I4P], &
+                   iostat=iostat, iomsg=iomsg)
+call bad%set_block(2_I4P, 'b', [8.0_R8P, 8.0_R8P, 0.0_R8P], [1.0_R8P, 1.0_R8P, 1.0_R8P], [8_I4P, 8_I4P, 8_I4P], &
+                   iostat=iostat, iomsg=iomsg)
+q = 2.0_R8P
+call bad%set_field(1_I4P, 'h', q, iostat, iomsg)
+call bad%set_field(2_I4P, 'h', q, iostat, iomsg)
+call slice_field(bad, 'h', plane, 3_I4P, 4.0_R8P, iostat=iostat, iomsg=iomsg)
+test_passed(31) = iostat == 0_I4P .and. count(ieee_is_nan(plane%values)) == 128
+call slice_field(bad, 'h', plane, 3_I4P, 9.0_R8P, iostat=iostat, iomsg=iomsg)
+test_passed(32) = iostat /= 0_I4P .and. index(iomsg, 'outside the mesh along z') > 0
+call slice_field(bad, 'h', plane, iostat=iostat, iomsg=iomsg)
+test_passed(32) = test_passed(32) .and. iostat /= 0_I4P .and. index(iomsg, 'a position') > 0
+call slice_field(bad, 'w', plane, 3_I4P, 4.0_R8P, iostat=iostat, iomsg=iomsg)
+test_passed(32) = test_passed(32) .and. iostat /= 0_I4P .and. index(iomsg, 'no field w') > 0
+
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'
 enddo
@@ -188,10 +260,11 @@ contains
    f = 1.0_R8P + 2.0_R8P * x - 3.0_R8P * y + 0.5_R8P * z
    endfunction linear
 
-   subroutine two_levels(m, ghosts)
-   !< The two-level mesh, its field `f` linear and its field `h` the block number.
+   subroutine two_levels(m, ghosts, nc)
+   !< The two-level mesh: its field `f` linear, `h` the block number, `g` a Gaussian.
    type(mesh_object), intent(inout) :: m            !< Mesh.
    integer(I4P),      intent(in)    :: ghosts       !< Ghost layers on every side.
+   integer(I4P),      intent(in)    :: nc           !< Cells of a block along an axis.
    integer(I4P)                     :: layers(2, 3) !< Ghosts.
    integer(I4P)                     :: ib, jb, kb, n !< Counters.
    real(R8P)                        :: d            !< Spacing.
@@ -199,34 +272,35 @@ contains
    integer(I4P)                     :: c            !< Child.
 
    layers = ghosts
-   call m%init(15_I4P, ['f', 'h'], time=0.5_R8P, iteration=7_I8P)
+   call m%init(15_I4P, ['f', 'h', 'g'], time=0.5_R8P, iteration=7_I8P)
    n = 0_I4P
    do kb = 0_I4P, 1_I4P
       do jb = 0_I4P, 1_I4P
          do ib = 0_I4P, 1_I4P
             corner = 0.5_R8P * [ib, jb, kb]
             if (ib + jb + kb == 0_I4P) then
-               d = 0.5_R8P / (2 * NC)
+               d = 0.5_R8P / (2 * nc)
                do c = 0_I4P, 7_I4P
                   n = n + 1_I4P
-                  call one_block(m, n, 0.25_R8P * [iand(c, 1_I4P), iand(c / 2_I4P, 1_I4P), c / 4_I4P], d, layers, 1_I4P)
+                  call one_block(m, n, 0.25_R8P * [iand(c, 1_I4P), iand(c / 2_I4P, 1_I4P), c / 4_I4P], d, nc, layers, 1_I4P)
                enddo
             else
                n = n + 1_I4P
-               d = 0.5_R8P / NC
-               call one_block(m, n, corner, d, layers, 0_I4P)
+               d = 0.5_R8P / nc
+               call one_block(m, n, corner, d, nc, layers, 0_I4P)
             endif
          enddo
       enddo
    enddo
    endsubroutine two_levels
 
-   subroutine one_block(m, n, corner, d, layers, level)
+   subroutine one_block(m, n, corner, d, nc, layers, level)
    !< Give the block `n` and its fields.
    type(mesh_object), intent(inout) :: m            !< Mesh.
    integer(I4P),      intent(in)    :: n            !< Block.
    real(R8P),         intent(in)    :: corner(3)    !< Corner.
    real(R8P),         intent(in)    :: d            !< Spacing.
+   integer(I4P),      intent(in)    :: nc           !< Cells along an axis.
    integer(I4P),      intent(in)    :: layers(2, 3) !< Ghosts.
    integer(I4P),      intent(in)    :: level        !< Level.
    real(R8P), allocatable           :: v(:,:,:)     !< Values.
@@ -237,7 +311,7 @@ contains
    character(len=:), allocatable    :: msg          !< Message.
 
    write(name, '(A,I0)') 'block', n
-   call m%set_block(n, name, corner, [d, d, d], [NC, NC, NC], layers, level, 0_I4P, ios, msg)
+   call m%set_block(n, name, corner, [d, d, d], [nc, nc, nc], layers, level, 0_I4P, ios, msg)
    if (ios /= 0_I4P) error stop 'one_block: set_block'
    s = m%blocks(n)%stored()
    allocate(v(s(1), s(2), s(3)))
@@ -253,7 +327,98 @@ contains
    v = n
    call m%set_field(n, 'h', v, ios, msg)
    if (ios /= 0_I4P) error stop 'one_block: set_field'
+   do k = 1_I4P, s(3)
+      do j = 1_I4P, s(2)
+         do i = 1_I4P, s(1)
+            v(i, j, k) = gaussian(m%blocks(n)%center(1_I4P, i), m%blocks(n)%center(2_I4P, j), m%blocks(n)%center(3_I4P, k))
+         enddo
+      enddo
+   enddo
+   call m%set_field(n, 'g', v, ios, msg)
+   if (ios /= 0_I4P) error stop 'one_block: set_field'
    endsubroutine one_block
+
+   elemental function gaussian(x, y, z) result(f)
+   !< A Gaussian.
+   real(R8P), intent(in) :: x, y, z !< Point.
+   real(R8P)             :: f       !< Value.
+
+   f = exp(-((x - 0.3_R8P)**2 + (y - 0.35_R8P)**2 + (z - 0.3_R8P)**2) / 0.0625_R8P)
+   endfunction gaussian
+
+   subroutine stretched(m)
+   !< A rectilinear block of faces x = (i / 8)**2, its field `f` linear, 1 ghost layer.
+   type(mesh_object), intent(inout) :: m          !< Mesh.
+   real(R8P)                        :: x(0:10)    !< Faces.
+   real(R8P)                        :: v(10, 10, 10) !< Values.
+   integer(I4P)                     :: layers(2, 3) !< Ghosts.
+   integer(I4P)                     :: i, j, k    !< Counters.
+   integer(I4P)                     :: ios        !< Status.
+   character(len=:), allocatable    :: msg        !< Message.
+
+   do i = 0_I4P, 10_I4P
+      x(i) = sign((real(i - 1_I4P, R8P) / 8.0_R8P)**2, real(i - 1_I4P, R8P))
+   enddo
+   layers = 1_I4P
+   call m%init(1_I4P, ['f'])
+   call m%set_rectilinear(1_I4P, 's', x, x, x, layers, iostat=ios, iomsg=msg)
+   if (ios /= 0_I4P) error stop 'stretched: set_rectilinear'
+   do k = 1_I4P, 10_I4P
+      do j = 1_I4P, 10_I4P
+         do i = 1_I4P, 10_I4P
+            v(i, j, k) = linear(m%blocks(1)%center(1_I4P, i), m%blocks(1)%center(2_I4P, j), m%blocks(1)%center(3_I4P, k))
+         enddo
+      enddo
+   enddo
+   call m%set_field(1_I4P, 'f', v, ios, msg)
+   if (ios /= 0_I4P) error stop 'stretched: set_field'
+   endsubroutine stretched
+
+   function slice_error(m, field, normal, position, points, norm) result(error)
+   !< The largest error of a slice of `f` (linear) or `g` (a Gaussian), 1 if a point has no value; the mean square root
+   !< one with `norm`.
+   type(mesh_object), intent(in)           :: m        !< Mesh.
+   character(len=*),  intent(in)           :: field    !< Field.
+   integer(I4P),      intent(in)           :: normal   !< Axis normal to the slice.
+   real(R8P),         intent(in)           :: position !< Position.
+   integer(I4P),      intent(in), optional :: points   !< Most points.
+   logical,           intent(in), optional :: norm     !< Root mean square.
+   real(R8P)                               :: error    !< Error.
+   type(mesh_plane)                        :: s        !< Slice.
+   real(R8P), allocatable                  :: a(:), b(:) !< Coordinates.
+   real(R8P)                               :: p(3)     !< A point.
+   real(R8P)                               :: e, total !< Errors.
+   integer(I4P)                            :: ios      !< Status.
+   character(len=:), allocatable           :: msg      !< Message.
+   integer(I4P)                            :: i, j     !< Counters.
+
+   error = 1.0_R8P
+   call slice_field(m, field, s, normal, position, points, ios, msg)
+   if (ios /= 0_I4P) then
+      write(output_unit, '(A)') 'slice_error: '//msg
+      return
+   endif
+   if (any(ieee_is_nan(s%values))) return
+   a = s%x(1_I4P)
+   b = s%x(2_I4P)
+   error = 0.0_R8P
+   total = 0.0_R8P
+   p(normal) = position
+   do j = 1_I4P, s%n(2)
+      do i = 1_I4P, s%n(1)
+         p(s%axes(1)) = a(i)
+         p(s%axes(2)) = b(j)
+         if (field == 'f') then
+            e = abs(s%values(i, j) - linear(p(1), p(2), p(3)))
+         else
+            e = abs(s%values(i, j) - gaussian(p(1), p(2), p(3)))
+         endif
+         error = max(error, e)
+         total = total + e**2
+      enddo
+   enddo
+   if (present(norm)) error = sqrt(total / real(s%n(1) * s%n(2), R8P))
+   endfunction slice_error
    function same_mesh(a, b) result(yes)
    !< Whether the blocks of `a` are those of `b`, found by their corners.
    type(mesh_object), intent(in) :: a, b  !< Meshes.
