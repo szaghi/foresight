@@ -20,6 +20,7 @@ module foresight_mesh_source
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_is_nan, ieee_quiet_nan, ieee_value
 use foresight_contour, only : contour_object, LEVELS_AUTO, LEVELS_DISCRETE
 use foresight_expression, only : expression_host, symbols_object, value_object
+use foresight_format, only : int_str
 use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : field_expression, paint_plane, sample_line
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
@@ -31,6 +32,8 @@ implicit none
 private
 public :: mesh_item
 
+integer(I4P), parameter :: MOST_PLANE   = 16384_I4P !< Most points of a plane along an axis: its rows are counted in
+                                                     !< 32 bits.
 integer(I4P), parameter :: SHOW_SLICE   = 1_I4P !< The item is a slice.
 integer(I4P), parameter :: SHOW_LINE    = 2_I4P !< The item is a line.
 integer(I4P), parameter :: SHOW_CONTOUR = 3_I4P !< The item is the contours of a slice.
@@ -243,10 +246,12 @@ contains
    character(len=:), allocatable                :: file       !< File of the checkpoint found.
    integer(I8P)                                 :: found      !< Its iteration.
 
+   self%iteration = -1_I8P
    if (self%has_step) then
       call find_step(self%file, self%step, file, found, iostat, iomsg)
       if (iostat /= 0_I4P) return
       self%file = file
+      self%iteration = found ! known even if the reading fails: a watch then waits for the next one
    endif
    if (self%has_ghosts .and. self%has_null) then
       call self%checkpoint%open(self%file, mesh, self%ghosts, self%null_axis, iostat, iomsg)
@@ -277,6 +282,10 @@ contains
       self%block = 0_I4P
    else
       if (points == 0_I4P) points = 2048_I4P
+      if (points > MOST_PLANE) then
+         call fail('mesh: points: at most '//int_str(int(MOST_PLANE, I8P))//' along an axis of a plane', iostat, iomsg)
+         return
+      endif
       if (self%normal > 0_I4P) then
          call plane%plan(mesh, self%normal, self%position, points, iostat, iomsg)
       else

@@ -377,6 +377,8 @@ type, extends(expression_host) :: script_object
       procedure, pass(self), private :: binary_items  !< Binary files of `plot` items as datablocks.
       procedure, pass(self), private :: register_run  !< Remember a run shown by its newest checkpoint.
       procedure, pass(self), private :: mesh_warning  !< A derivative without ghosts, said once.
+      procedure, pass(self), private :: unroll_meshes !< Iterated `mesh` items written out.
+      procedure, pass(self), private :: unroll_item   !< One of them.
       procedure, pass(self), private :: mesh_items    !< `mesh` items of `plot` and `stats` as data in memory.
       procedure, pass(self), private :: sparse_items  !< Sparse matrices of `plot` items as datablocks.
       procedure, pass(self), private :: matrix_header_items !< Matrices with headers of `plot` items as datablocks.
@@ -5188,6 +5190,7 @@ contains
    logical,             optional, intent(in)    :: three_d   !< A splot.
    logical                                      :: splot_mode !< A splot.
    type(token_object), allocatable              :: items(:)  !< Tokens, binary files as datablocks.
+   type(token_object), allocatable              :: unrolled(:) !< Tokens, the iterations of mesh items written out.
    type(token_object), allocatable              :: sparse(:) !< Tokens, sparse matrices as datablocks.
    integer(I4P)                                 :: k         !< Token counter.
    logical                                      :: binary    !< A binary file among the items.
@@ -5197,7 +5200,9 @@ contains
    if (present(three_d)) splot_mode = three_d
    ! fields of a simulation (`'file' mesh ...`): data in memory first, the items then as any others
    if (has_mesh(tokens)) then
-      call self%mesh_items(tokens, .false., items, iostat, iomsg)
+      call self%unroll_meshes(tokens, unrolled, iostat, iomsg)
+      if (iostat == 0_I4P .and. size(unrolled) == 0) return ! iterations over nothing
+      if (iostat == 0_I4P) call self%mesh_items(unrolled, .false., items, iostat, iomsg)
       if (iostat /= 0_I4P) then
          iomsg = 'plot: '//iomsg
          return
@@ -5282,6 +5287,124 @@ contains
    yes = tokens(k - 2_I4P)%kind == TOKEN_COMMA .or. tokens(k - 2_I4P)%kind == TOKEN_RANGE
    endfunction is_mesh
 
+   pure function is_for(tokens, k) result(yes)
+   !< Whether the tokens `k` and `k + 1` are an iteration, `for [...]`.
+   type(token_object), intent(in) :: tokens(:) !< Tokens.
+   integer(I4P),       intent(in) :: k         !< Token.
+   logical                        :: yes       !< They are.
+
+   yes = .false.
+   if (k < 1_I4P .or. k + 1_I4P > size(tokens, kind=I4P)) return
+   yes = tokens(k)%kind == TOKEN_WORD .and. tokens(k)%text == 'for' .and. tokens(k + 1_I4P)%kind == TOKEN_RANGE
+   endfunction is_for
+
+   subroutine unroll_meshes(self, tokens, items, iostat, iomsg)
+   !< The items of a plot, each `mesh` one after `for [...]` written once per value of its iterations (`for [i=1:1]`,
+   !< `for [i=2:2]`, ...): its options depend on the variable and are read before the plot's items are.
+   class(script_object),            intent(inout) :: self      !< Interpreter.
+   type(token_object),              intent(in)    :: tokens(:) !< Tokens.
+   type(token_object), allocatable, intent(out)   :: items(:)  !< Tokens, iterations written out.
+   integer(I4P),                    intent(out)   :: iostat    !< 0 on success.
+   character(len=:), allocatable,   intent(out)   :: iomsg     !< Error message.
+   logical                                        :: looped    !< The item is an iterated mesh.
+   integer(I4P)                                   :: first, last !< Tokens of an item.
+   integer(I4P)                                   :: k         !< Counter.
+
+   iostat = 0_I4P
+   iomsg = ''
+   allocate(items(0))
+   first = 1_I4P
+   do while (first <= size(tokens, kind=I4P))
+      last = first
+      do while (last < size(tokens, kind=I4P))
+         if (tokens(last + 1_I4P)%kind == TOKEN_COMMA) exit
+         last = last + 1_I4P
+      enddo
+      looped = .false.
+      do k = first + 1_I4P, last
+         if (is_mesh(tokens, k)) looped = is_for(tokens, k - 3_I4P)
+      enddo
+      if (looped) then
+         ! ranges of the axes may come before the first iteration of the first item
+         k = first
+         do while (.not. is_for(tokens, k))
+            call push(items, tokens(k))
+            k = k + 1_I4P
+         enddo
+         call self%unroll_item(tokens(k:last), 1_I4P, items, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+      else
+         if (size(items) > 0) then
+            if (items(size(items))%kind /= TOKEN_COMMA) call push_comma(items)
+         endif
+         do k = first, last
+            call push(items, tokens(k))
+         enddo
+      endif
+      first = last + 2_I4P
+   enddo
+   endsubroutine unroll_meshes
+
+   subroutine push_comma(items)
+   !< Append a comma to tokens.
+   type(token_object), allocatable, intent(inout) :: items(:) !< Tokens.
+   type(token_object)                             :: t        !< Comma.
+
+   t%kind = TOKEN_COMMA
+   t%text = ','
+   call push(items, t)
+   endsubroutine push_comma
+
+   recursive subroutine unroll_item(self, item, k, items, iostat, iomsg)
+   !< Append to `items` the item `item` once per value of its iterations from the token `k` on, those before of one value.
+   class(script_object),            intent(inout) :: self      !< Interpreter.
+   type(token_object),              intent(in)    :: item(:)   !< Tokens of the item.
+   integer(I4P),                    intent(in)    :: k         !< Token after the iterations done.
+   type(token_object), allocatable, intent(inout) :: items(:)  !< Tokens.
+   integer(I4P),                    intent(out)   :: iostat    !< 0 on success.
+   character(len=:), allocatable,   intent(out)   :: iomsg     !< Error message.
+   type(token_object), allocatable                :: values(:) !< Values of an iteration.
+   type(token_object), allocatable                :: one(:)    !< The item for one of them.
+   type(saved_variable)                           :: saved     !< The variable as it was.
+   character(len=:), allocatable                  :: name      !< Variable.
+   logical                                        :: words     !< Its values are strings.
+   integer(I4P)                                   :: j, m      !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   if (.not. is_for(item, k)) then
+      if (size(items) > 0) then
+         if (items(size(items))%kind /= TOKEN_COMMA .and. items(size(items))%kind /= TOKEN_RANGE) call push_comma(items)
+      endif
+      do j = 1_I4P, size(item, kind=I4P)
+         call push(items, item(j))
+      enddo
+      return
+   endif
+   call for_values(self, item(k + 1_I4P)%text, name, values, words, iostat, iomsg)
+   if (iostat /= 0_I4P) then
+      iomsg = 'for ['//item(k + 1_I4P)%text//']: '//iomsg
+      return
+   endif
+   call self%symbols%save_variable(name, saved)
+   do j = 1_I4P, size(values, kind=I4P)
+      call set_loop_variable(self, name, values(j)%text, words) ! the next iterations may depend on it
+      if (allocated(one)) deallocate(one)
+      allocate(one(size(item)))
+      do m = 1_I4P, size(item, kind=I4P)
+         one(m) = item(m)
+      enddo
+      if (words) then
+         one(k + 1_I4P)%text = name//' in "'//values(j)%text//'"'
+      else
+         one(k + 1_I4P)%text = name//'='//values(j)%text//':'//values(j)%text
+      endif
+      call self%unroll_item(one, k + 2_I4P, items, iostat, iomsg)
+      if (iostat /= 0_I4P) exit
+   enddo
+   call self%symbols%restore(saved)
+   endsubroutine unroll_item
+
    subroutine mesh_items(self, tokens, values_only, items, iostat, iomsg)
    !< The `mesh` items of a command (foresight_mesh_source) as data in memory, `$__mesh1`, ...: each with its default
    !< `using`, style and title where the item gives none (`values_only`, for `stats`: its values alone). The variables
@@ -5301,6 +5424,10 @@ contains
    real(R8P)                                      :: low, high   !< Extent of the values.
    integer(I4P)                                   :: column      !< Column of the values.
    integer(I4P)                                   :: n           !< Meshes.
+   type(saved_variable), allocatable              :: loops(:)    !< Loop variables of the item as they were.
+   type(token_object), allocatable                :: values(:)   !< The value of a loop variable.
+   character(len=:), allocatable                  :: name        !< A loop variable.
+   logical                                        :: words       !< Its value is a string.
    integer(I4P)                                   :: r           !< Run whose newest checkpoint is shown, 0 for none.
    integer(I4P)                                   :: k, j, f     !< Counters.
 
@@ -5339,10 +5466,30 @@ contains
          sources(n)%null_axis = sources(n - 1_I4P)%null_axis
          sources(n)%has_null = sources(n - 1_I4P)%has_null
       endif
+      ! the iterations it is in, each of one value (unroll_item): their variables while the options are read
+      j = 0_I4P
+      do while (k - 2_I4P * (j + 1_I4P) >= 1_I4P)
+         if (.not. is_for(tokens, k - 2_I4P * (j + 1_I4P))) exit
+         j = j + 1_I4P
+      enddo
+      if (allocated(loops)) deallocate(loops)
+      allocate(loops(j))
+      do f = 1_I4P, size(loops, kind=I4P)
+         call for_values(self, tokens(k - 2_I4P * (size(loops, kind=I4P) - f + 1_I4P) + 1_I4P)%text, name, values, words, &
+                              iostat, iomsg)
+         if (iostat /= 0_I4P) return
+         call self%symbols%save_variable(name, loops(f))
+         call set_loop_variable(self, name, values(1)%text, words)
+      enddo
       t = tokens(k)
       k = k + 1_I4P
       call sources(n)%parse(tokens, k, self%symbols, self, iostat, iomsg)
-      if (iostat /= 0_I4P) return
+      if (iostat /= 0_I4P) then
+         do j = size(loops, kind=I4P), 1_I4P, -1_I4P
+            call self%symbols%restore(loops(j))
+         enddo
+         return
+      endif
       r = 0_I4P
       if (.not. sources(n)%has_step) then
          call self%register_file(sources(n)%file)
@@ -5350,8 +5497,12 @@ contains
          call self%register_run(sources(n)%file, r)
       endif
       call sources(n)%read(self%symbols, self, self%figure%panels(self%figure%current)%degrees, iostat, iomsg)
-      if (iostat /= 0_I4P) return
+      ! the checkpoint is shown, or was found and cannot be: a watch waits for the next one
       if (r > 0_I4P) self%mesh_steps(r) = sources(n)%iteration
+      do j = size(loops, kind=I4P), 1_I4P, -1_I4P
+         call self%symbols%restore(loops(j))
+      enddo
+      if (iostat /= 0_I4P) return
       do f = 1_I4P, size(sources(n)%checkpoint%files, kind=I4P)
          call self%register_file(trim(sources(n)%checkpoint%files(f)))
       enddo

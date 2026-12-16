@@ -58,6 +58,7 @@ type :: mesh_block
    type(mesh_field), allocatable :: fields(:)            !< Fields, as the mesh's `field_names`.
    contains
       procedure, pass(self) :: center !< Coordinate of a cell centre.
+      procedure, pass(self) :: middle !< Middle layer of the interior.
       procedure, pass(self) :: stored !< Cells stored, ghosts included.
 endtype mesh_block
 
@@ -98,6 +99,15 @@ contains
       x = self%lo(axis) + (real(i - self%ghosts(1, axis), R8P) - 0.5_R8P) * self%spacing(axis)
    endif
    endfunction center
+
+   pure function middle(self, axis) result(i)
+   !< The stored cell of the middle layer of the interior along `axis`: what stands for the block along a null axis.
+   class(mesh_block), intent(in) :: self !< Block.
+   integer(I4P),      intent(in) :: axis !< Axis, 1 to 3.
+   integer(I4P)                  :: i    !< Stored cell.
+
+   i = self%ghosts(1, axis) + self%cells(axis) / 2_I4P + 1_I4P
+   endfunction middle
 
    pure function stored(self) result(n)
    !< The cells stored along each axis, ghosts included.

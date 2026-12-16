@@ -20,7 +20,7 @@ type(xh5f_object)             :: checkpoint      !< The same files.
 type(mesh_object)             :: mesh            !< Their mesh.
 integer(I4P)                  :: iostat          !< Status.
 character(len=:), allocatable :: iomsg           !< Message.
-logical                       :: test_passed(23) !< Per-check outcome.
+logical                       :: test_passed(27) !< Per-check outcome.
 integer(I4P)                  :: ghosts(2, 3)    !< Ghosts.
 logical, allocatable          :: wanted(:)       !< Every block.
 real(R8P)                     :: v(5)            !< Values.
@@ -109,6 +109,20 @@ else
    test_passed(22) = iostat == 0_I4P .and. refused("mesh step 8 ghosts 2 field 'f' slice z 0.3", 'no checkpoint of the')
    call s%run_text('plot "src/tests/mesh/none" mesh step last ghosts 2 field "f" slice z 0.3', iostat, iomsg)
    test_passed(23) = iostat /= 0_I4P .and. index(iomsg, 'no complete checkpoint') > 0 .and. size(s%mesh_runs) == 2
+   ! iterations: the options follow the variable, whatever it was before
+   call run('i = 9; set table "'//TABLE//'"; plot for [i=1:2] "'//FILE//'" mesh ghosts 2 field "f" '// &
+            'line (0,0.1*i,0.3) to (1,0.1*i,0.3) points 3 using 1:2:3:4:5 with table; unset table')
+   test_passed(24) = iostat == 0_I4P .and. rows_of(TABLE, 0.1_R8P) == 3_I4P .and. rows_of(TABLE, 0.2_R8P) == 3_I4P .and. &
+                     rows_of(TABLE, 0.9_R8P) == 0_I4P .and. nint(value('i')) == 9
+   call run('plot [0:1] for [w in "f h"] for [j=1:2] "'//FILE//'" mesh ghosts 2 field w '// &
+            'line (0,0.1*j,0.3) to (1,0.1*j,0.3) title w, 0.5, for [k=1:0] "'//FILE//'" mesh ghosts 2 field "f" slice z k')
+   test_passed(25) = iostat == 0_I4P .and. size(s%figure%panels(1)%series) == 5
+   ! numbers have no header to lose
+   call run('set key autotitle columnhead; set table "'//TABLE//'"; plot "'//FILE//'" mesh ghosts 2 field "f" '// &
+            'line (0,0.1,0.3) to (1,0.1,0.3) points 5 using 1:2:3:4:5 with table; unset table; set key noautotitle')
+   test_passed(26) = iostat == 0_I4P .and. rows_of(TABLE, 0.1_R8P) == 5_I4P
+   ! a plane of too many points
+   test_passed(27) = refused("mesh ghosts 2 field 'f' slice z 0.3 points 100000", 'at most 16384')
 endif
 
 do i = 1_I4P, size(test_passed, kind=I4P)
@@ -172,6 +186,30 @@ contains
    enddo
    close(unit)
    endfunction last_row
+
+   function rows_of(file, y) result(n)
+   !< The rows of a table of five numbers whose second is `y`.
+   character(len=*), intent(in) :: file   !< Table.
+   real(R8P),        intent(in) :: y      !< Value.
+   integer(I4P)                 :: n      !< Rows.
+   real(R8P)                    :: r(5)   !< Numbers read.
+   character(len=256)           :: line   !< A line.
+   integer(I4P)                 :: unit   !< Unit.
+   integer(I4P)                 :: ios    !< Status.
+
+   n = 0_I4P
+   open(newunit=unit, file=file, action='read', status='old', iostat=ios)
+   if (ios /= 0_I4P) return
+   do
+      read(unit, '(A)', iostat=ios) line
+      if (ios /= 0_I4P) exit
+      if (len_trim(line) == 0 .or. index(line, '#') > 0) cycle
+      read(line, *, iostat=ios) r
+      if (ios /= 0_I4P) cycle
+      if (abs(r(2) - y) < 1.0e-6_R8P) n = n + 1_I4P
+   enddo
+   close(unit)
+   endfunction rows_of
 
    function text_of(file) result(text)
    !< The content of a file.

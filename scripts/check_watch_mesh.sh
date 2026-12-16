@@ -49,6 +49,11 @@ expect 'the second checkpoint complete' 2 200
 full 000000150 -proc000000.h5; full 000000150 -proc000001.h5; full 000000150 .xdmf
 expect 'an older checkpoint arriving late' 2 200
 wait $watcher
+# a script that fails on a complete checkpoint (the ghosts forgotten) tells it once, not at every poll
+echo "plot 'run/two' mesh step last field 'f' slice z 0.3" > bad.gp
+"${foresight[@]}" --watch 0.1 --max-cycles 10 bad.gp > bad.log 2>&1
+n=$(grep -c 'how many ghost layers' bad.log)
+if [ "$n" = 1 ]; then echo 'ok   a failing script tells its error once'; else echo "FAIL a failing script tells its error $n times"; status=1; fi
 if [ -d "$root/src/js/node_modules" ]; then node "$root/src/js/reload_test.js" first.html t.html || status=1
 else echo 'FAIL the zoom is not checked: npm ci --prefix src/js first'; status=1; fi
 [ $status = 0 ] || { echo '--- watch.log'; head -20 watch.log; }

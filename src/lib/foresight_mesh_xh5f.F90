@@ -67,6 +67,7 @@ contains
    character(len=:), allocatable, intent(out)          :: iomsg        !< Error message.
    integer(hid_kind)                                   :: h5           !< File identifier.
    integer(I4P)                                        :: nblocks      !< Blocks.
+   integer(I4P)                                        :: closed       !< Status of a file's closing.
    integer(I4P)                                        :: b, f         !< Counters.
 
    iostat = 0_I4P
@@ -94,8 +95,8 @@ contains
          return
       endif
       call count_blocks(h5, trim(self%files(f)), f == 1_I4P, mesh, nblocks, iostat, iomsg)
-      if (h5_file_close(h5) /= 0_I4P .and. iostat == 0_I4P) call fail(trim(self%files(f))//': cannot be closed', iostat, &
-                                                                     iomsg)
+      closed = h5_file_close(h5) ! closed whatever happened
+      if (closed /= 0_I4P .and. iostat == 0_I4P) call fail(trim(self%files(f))//': cannot be closed', iostat, iomsg)
       if (iostat /= 0_I4P) return
    enddo
    call size_mesh(mesh, nblocks)
@@ -106,8 +107,8 @@ contains
          return
       endif
       call read_blocks(h5, trim(self%files(f)), f, ghosts, mesh, b, iostat, iomsg)
-      if (h5_file_close(h5) /= 0_I4P .and. iostat == 0_I4P) call fail(trim(self%files(f))//': cannot be closed', iostat, &
-                                                                     iomsg)
+      closed = h5_file_close(h5) ! closed whatever happened
+      if (closed /= 0_I4P .and. iostat == 0_I4P) call fail(trim(self%files(f))//': cannot be closed', iostat, iomsg)
       if (iostat /= 0_I4P) return
    enddo
    if (present(null_axis)) then
@@ -499,13 +500,21 @@ contains
    endsubroutine rank_digits
 
    subroutine find_files(file, files, iostat, iomsg)
-   !< The files of the checkpoint of `file`: those of all the ranks, from 0 to the last found, or the file alone.
+   !< The files of the checkpoint of `file`: those of all the ranks, or the file alone if its name has no rank. Every rank
+   !< must have its file: the ranks are those the XDMF file names (files of more ranks are left from an older run); without
+   !< it, those from 0 on, up to the one given at least and with no gap before the next ones.
    character(len=*),                          intent(in)  :: file     !< A file.
    character(len=FILE_NAME_LEN), allocatable, intent(out) :: files(:) !< Files.
    integer(I4P),                              intent(out) :: iostat   !< 0 on success.
    character(len=:), allocatable,             intent(out) :: iomsg    !< Error message.
+   integer(I4P), parameter                                :: BEYOND = 64_I4P !< Ranks looked for after a missing one.
    logical                                                :: exists   !< The file exists.
+   logical                                                :: whole    !< The XDMF file ends.
    integer(I4P)                                           :: n        !< Files.
+   integer(I4P)                                           :: named    !< Ranks the XDMF file names, 0 for none.
+   integer(I4P)                                           :: first, last !< Digits of the rank given.
+   integer(I4P)                                           :: given    !< Rank given.
+   integer(I4P)                                           :: ios      !< Status.
    integer(I4P)                                           :: k        !< Counter.
 
    iostat = 0_I4P
@@ -521,14 +530,30 @@ contains
       return
    endif
    n = 0_I4P
-   if (len(rank_file(trim(file), 0_I4P)) > 0) then
+   call rank_digits(trim(file), first, last)
+   if (first > 0_I4P) then
+      given = 0_I4P
+      read(file(first:last), *, iostat=ios) given
+      if (ios /= 0_I4P) given = 0_I4P
       do
          inquire(file=rank_file(trim(file), n), exist=exists)
          if (.not. exists) exit
          n = n + 1_I4P
       enddo
-      if (n == 0_I4P) then
-         call fail(rank_file(trim(file), 0_I4P)//': no such file (the first rank of '//trim(file)//')', iostat, iomsg)
+      call xdmf_ranks(xdmf_of(trim(file)), named, whole)
+      if (named > 0_I4P .and. whole) then
+         exists = n < named
+         n = min(n, named)
+      else
+         ! a file after the first rank missing: the one given, or one of the next
+         exists = given >= n
+         do k = n + 1_I4P, n + BEYOND
+            if (exists) exit
+            inquire(file=rank_file(trim(file), k), exist=exists)
+         enddo
+      endif
+      if (exists) then
+         call fail(rank_file(trim(file), n)//': no such file: the checkpoint is incomplete', iostat, iomsg)
          return
       endif
    endif

@@ -124,7 +124,7 @@ plot 'wedge-000006553-proc000000.h5' mesh ghosts 3 null z field p line (0,0.25) 
 | `slice AXIS P` | the plane normal to `x`, `y` or `z` at `P`; a 2D run needs none, and is shown on its own plane |
 | `line (X,Y[,Z]) to (X,Y[,Z])` | the values along a line, instead of a plane |
 | `contour (L1, L2, ...)`, `contour N` | the contour lines of the plane at these levels, or at about `N` of them |
-| `points N` | the most points of a plane along an axis (2048 by default), or those of a line (by default one per cell crossed) |
+| `points N` | the most points of a plane along an axis (2048 by default, 16384 at most), or those of a line (by default one per cell crossed) |
 
 | Data | Columns | Without `using` and `with` |
 |---|---|---|
@@ -132,7 +132,8 @@ plot 'wedge-000006553-proc000000.h5' mesh ghosts 3 null z field p line (0,0.25) 
 | a line | x, y, z, distance from its start, value | `using 4:5 with lines`, the field as title |
 | contours | x, y, level; a blank line after each line | `using 1:2 with lines` |
 
-The file is that of any rank: the others are found. An empty name goes on with the file, the ghosts and the null axes of
+The file is that of any rank: the others are found, and must all be there. After `for [...]` the options may use its
+variable: `plot for [i=1:4] f mesh ... line (0,i/10.) to (1,i/10.)`. An empty name goes on with the file, the ghosts and the null axes of
 the `mesh` item before. Numbers are expressions: `slice z H/2`. `stats 'FILE' mesh ...` gives the statistics of the
 values. After either, `MESH_time`, `MESH_iteration`, `MESH_min` and `MESH_max` hold the time and the iteration of the
 checkpoint and the extent of the values: `set title sprintf('t = %.3f', MESH_time)`.

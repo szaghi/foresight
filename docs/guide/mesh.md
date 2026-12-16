@@ -162,7 +162,8 @@ call checkpoint%open('wedge-000006553-proc000000.h5', mesh, ghosts, [.false., .f
 call checkpoint%load(mesh, [mesh%field_index('r')], wanted, iostat, iomsg)   ! wanted(b): the blocks to read
 ```
 
-- Any rank's file names the checkpoint: the files of the other ranks are found by their names.
+- Any rank's file names the checkpoint: the files of the other ranks are found by their names. All of them must be there:
+  a missing one, by the XDMF file's list or by a gap in the numbers, is an error, never a hole in the picture.
 - `open` reads the blocks; the values are read by `load`, of the fields and the blocks asked for only.
 - **The files do not say how many ghost layers they hold**, nor which axes the run does not vary along. Both are yours
   to give, and a missing one is an error. A wrong number of layers is refused when it shows: too few make the blocks

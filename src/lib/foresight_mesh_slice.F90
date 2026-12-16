@@ -209,8 +209,7 @@ contains
    enddo
    if (any(first > last)) return
    if (self%flat) then
-      ! the middle layer stored: the one of a run with one cell along its null axis
-      c = (block%cells(self%normal) + sum(block%ghosts(:, self%normal))) / 2_I4P + 1_I4P
+      c = block%middle(self%normal)
       o = c
       t = 0.0_R8P
    else
@@ -261,7 +260,7 @@ contains
    w(1, :) = 1_I4P
    w(2, :) = block%stored()
    if (self%flat) then
-      w(:, self%normal) = w(2, self%normal) / 2_I4P + 1_I4P
+      w(:, self%normal) = block%middle(self%normal)
    else
       call find_cell(block, self%normal, self%position, [0_I4P, 0_I4P], c, o, t)
       w(1, self%normal) = max(1_I4P, c - 1_I4P)
@@ -422,7 +421,7 @@ contains
    w(2, :) = 1_I4P
    do a = 1_I4P, 3_I4P
       if (self%null_axis(a)) then
-         w(:, a) = n(a) / 2_I4P + 1_I4P
+         w(:, a) = block%middle(a)
          cycle
       endif
       do k = 1_I4P, self%n
@@ -445,15 +444,13 @@ contains
    real(R8P)                       :: t(2,3)      !< Their weights.
    real(R8P)                       :: weight      !< Weight of a corner.
    real(R8P)                       :: total       !< Value.
-   integer(I4P)                    :: n(3)        !< Cells stored.
    integer(I4P)                    :: i, j, k, a, q !< Counters.
 
-   n = block%stored()
    do q = 1_I4P, self%n
       if (self%owner(q) /= b) cycle
       do a = 1_I4P, 3_I4P
          if (self%null_axis(a)) then
-            c(:, a) = n(a) / 2_I4P + 1_I4P
+            c(:, a) = block%middle(a)
             t(2, a) = 0.0_R8P
          else
             call find_cell(block, a, self%p(a, q), layers(:, a), c(1, a), c(2, a), t(2, a))

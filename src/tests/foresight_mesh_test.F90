@@ -36,7 +36,7 @@ type(mesh_object)             :: mesh           !< Mesh.
 type(mesh_object)             :: bad            !< A mesh with a fault.
 integer(I4P)                  :: iostat         !< Status.
 character(len=:), allocatable :: iomsg          !< Message.
-logical                       :: test_passed(45) !< Per-check outcome.
+logical                       :: test_passed(48) !< Per-check outcome.
 real(R8P)                     :: q(8, 8, 8)     !< A field.
 real(R8P)                     :: lo(3), hi(3)   !< Corners.
 integer(I4P)                  :: g(2, 3)        !< Ghosts.
@@ -125,7 +125,8 @@ test_passed(16) = test_passed(16) .and. iostat /= 0_I4P .and. index(iomsg, 'no b
 
 ! MOTIOn's files: the same mesh on two ranks
 g = NG
-test_passed(17:24) = .true. ! without HDF5 the checks 19 to 24 do not run
+test_passed(17:24) = .true. ! without HDF5 the checks 19 to 24, 46 and 47 do not run
+test_passed(46:47) = .true.
 test_passed(17) = rank_file('a/b-000000007-proc000000.h5', 12_I4P) == 'a/b-000000007-proc000012.h5' .and. &
                   rank_file('a/b.h5', 1_I4P) == ''
 call files%open(FIXTURE, read_mesh, g, iostat=iostat, iomsg=iomsg)
@@ -176,6 +177,23 @@ else
    test_passed(24) = iostat /= 0_I4P .and. index(iomsg, 'not an HDF5 file') > 0
    call files%open('src/tests/mesh/none.h5', bad, g, iostat=iostat, iomsg=iomsg)
    test_passed(24) = test_passed(24) .and. iostat /= 0_I4P .and. index(iomsg, 'no such file') > 0
+   ! a rank's file missing is an error, never a mesh with a hole: ranks 0 and 2 without 1, whichever is given
+   g = NG
+   call copy_file(FIXTURE, 'foresight_mesh_hole-000000007-proc000000.h5')
+   call copy_file(FIXTURE, 'foresight_mesh_hole-000000007-proc000002.h5')
+   call files%open('foresight_mesh_hole-000000007-proc000000.h5', bad, g, iostat=iostat, iomsg=iomsg)
+   test_passed(46) = iostat /= 0_I4P .and. index(iomsg, 'proc000001.h5: no such file: the checkpoint is incomplete') > 0
+   call files%open('foresight_mesh_hole-000000007-proc000002.h5', bad, g, iostat=iostat, iomsg=iomsg)
+   test_passed(46) = test_passed(46) .and. iostat /= 0_I4P .and. index(iomsg, 'incomplete') > 0
+   ! the last rank missing: only the XDMF file tells
+   call delete('foresight_mesh_hole-000000007-proc000002.h5')
+   call files%open('foresight_mesh_hole-000000007-proc000000.h5', bad, g, iostat=iostat, iomsg=iomsg)
+   test_passed(47) = iostat == 0_I4P
+   call copy_file('src/tests/mesh/two-000000007.xdmf', 'foresight_mesh_hole-000000007.xdmf')
+   call files%open('foresight_mesh_hole-000000007-proc000000.h5', bad, g, iostat=iostat, iomsg=iomsg)
+   test_passed(47) = test_passed(47) .and. iostat /= 0_I4P .and. index(iomsg, 'incomplete') > 0
+   call delete('foresight_mesh_hole-000000007-proc000000.h5')
+   call delete('foresight_mesh_hole-000000007.xdmf')
 endif
 
 ! slices: a linear field exact on every point, across the levels and on the faces between the blocks
@@ -345,6 +363,23 @@ call line_field(bad, 'grad(mesh_field_1)', line, [0.5_R8P, 3.0_R8P, 77.0_R8P], [
 test_passed(45) = iostat == 0_I4P
 if (test_passed(45)) test_passed(45) = all(abs(line%values - 5.0_R8P) <= 1.0e-12_R8P) .and. same(line%s(11), 5.0_R8P)
 
+! a null axis with ghosts at one side only: the interior, not a ghost layer
+call bad%init(1_I4P, ['h'], null_axis=[.false., .false., .true.])
+g = 0_I4P
+g(2, 3) = 2_I4P
+call bad%set_block(1_I4P, 'a', [0.0_R8P, 0.0_R8P, 0.0_R8P], [1.0_R8P, 1.0_R8P, 1.0_R8P], [8_I4P, 8_I4P, 1_I4P], g, &
+                   iostat=iostat, iomsg=iomsg)
+q = -999.0_R8P
+q(:, :, 1) = 5.0_R8P
+call bad%set_field(1_I4P, 'h', q(:, :, 1:3), iostat, iomsg)
+call slice_field(bad, 'h', plane, iostat=iostat, iomsg=iomsg)
+test_passed(48) = iostat == 0_I4P
+if (test_passed(48)) test_passed(48) = all(same(plane%values, 5.0_R8P))
+call slice_field(bad, '2*h', plane, iostat=iostat, iomsg=iomsg)
+if (test_passed(48)) test_passed(48) = iostat == 0_I4P .and. all(same(plane%values, 10.0_R8P))
+call line_field(bad, 'h', line, [0.5_R8P, 0.5_R8P, 0.0_R8P], [7.5_R8P, 7.5_R8P, 0.0_R8P], iostat=iostat, iomsg=iomsg)
+if (test_passed(48)) test_passed(48) = iostat == 0_I4P .and. all(abs(line%values - 5.0_R8P) <= 1.0e-14_R8P)
+
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'
 enddo
@@ -366,6 +401,33 @@ contains
 
    f = 1.0_R8P + 2.0_R8P * x - 3.0_R8P * y + 0.5_R8P * z
    endfunction linear
+
+   subroutine copy_file(from, to)
+   !< Copy a file.
+   character(len=*), intent(in)  :: from  !< File.
+   character(len=*), intent(in)  :: to    !< Copy.
+   character(len=:), allocatable :: text  !< Content.
+   integer(I4P)                  :: unit  !< Unit.
+   integer(I4P)                  :: bytes !< Size.
+
+   open(newunit=unit, file=from, access='stream', form='unformatted', action='read', status='old')
+   inquire(unit=unit, size=bytes)
+   allocate(character(len=bytes) :: text)
+   read(unit) text
+   close(unit)
+   open(newunit=unit, file=to, access='stream', form='unformatted', action='write', status='replace')
+   write(unit) text
+   close(unit)
+   endsubroutine copy_file
+
+   subroutine delete(file)
+   !< Delete a file.
+   character(len=*), intent(in) :: file !< File.
+   integer(I4P)                 :: unit !< Unit.
+
+   open(newunit=unit, file=file, status='old')
+   close(unit, status='delete')
+   endsubroutine delete
 
    subroutine two_levels(m, ghosts, nc)
    !< The two-level mesh: its field `f` linear, `h` the block number, `g` a Gaussian.

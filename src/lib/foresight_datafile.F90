@@ -65,6 +65,7 @@ type :: datafile_object
    integer(I4P)                  :: nvalues = 0_I4P   !< Number of stored values.
    integer(I4P), allocatable     :: missing_cells(:)  !< Indexes in `values` of the cells holding the missing data
                                                       !< string (gnuplot `set datafile missing`), ascending.
+   logical                       :: no_header = .false. !< Rows of numbers in memory (`load_rows`): none is a header.
    logical                       :: header_row = .false. !< The first row of each dataset names the columns whatever
                                                          !< `set datafile columnheaders` says (a Markdown table's).
    integer(I4P), allocatable     :: invalid_cells(:)  !< Indexes in `values` of the cells holding no number (empty,
@@ -162,6 +163,7 @@ contains
    integer(I4P)                                        :: at        !< Next character of `content`.
 
    self%file = file
+   self%no_header = .false.
    sep = ''
    if (present(separator)) sep = separator
    miss = ''
@@ -413,6 +415,7 @@ contains
 
    self%file = name
    self%header_row = .false.
+   self%no_header = .true.
    if (allocated(self%missing_cells)) deallocate(self%missing_cells)
    if (allocated(self%invalid_cells)) deallocate(self%invalid_cells)
    if (allocated(self%values)) deallocate(self%values)
@@ -538,7 +541,7 @@ contains
    integer(I4P)                         :: k           !< Point counter.
 
    headed = .false.
-   if (present(header)) headed = header
+   if (present(header)) headed = header .and. .not. self%no_header
    allocate(values(count_points(), size(fields)))
    allocate(row_sets(size(values, 1)))
    if (present(label)) allocate(words(size(values, 1)))
@@ -854,7 +857,7 @@ contains
          in_set_block = in_set_block + 1_I4P
       endif
       in_block = in_block + 1_I4P
-      if (header .and. (r == 1_I4P .or. self%dataset(r) /= self%dataset(max(1_I4P, r - 1_I4P)))) then
+      if (header .and. .not. self%no_header .and. (r == 1_I4P .or. self%dataset(r) /= self%dataset(max(1_I4P, r - 1_I4P)))) then
          in_block = -1_I4P
          call self%header_names(self%dataset(r), names)
          do f = 1_I4P, size(fields, kind=I4P)
