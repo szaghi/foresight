@@ -1,22 +1,30 @@
-!< foresight_mesh test: block-structured data in memory, what is refused.
+!< foresight_mesh test: block-structured data in memory, MOTIOn's XH5F files, what is refused.
 program foresight_mesh_test
-!< foresight_mesh test: block-structured data in memory, what is refused.
+!< foresight_mesh test: block-structured data in memory, MOTIOn's XH5F files, what is refused.
 !<
 !< The mesh of the tests: the box [0, 1] x [0, 1] x [0, 1] as 2 x 2 x 2 blocks of 4 x 4 x 4 cells, the one at the origin
-!< refined into 8 (15 blocks, two levels), 2 ghost layers on every side.
+!< refined into 8 (15 blocks, two levels), 2 ghost layers on every side. The same mesh is in the files of
+!< src/tests/mesh (make_fixtures.py), written by h5py as MOTIOn does, on two ranks: they are read when foresight is built
+!< with HDF5, refused with the reason otherwise. Run from the repository root.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight_mesh, only : mesh_object
+use foresight_mesh_xh5f, only : rank_file, xh5f_object
 use penf, only : I4P, I8P, R8P
+use vtk_fortran_hdf5, only : is_hdf5_enabled
 
 implicit none
 integer(I4P), parameter       :: NG = 2_I4P     !< Ghost layers.
 integer(I4P), parameter       :: NC = 4_I4P     !< Cells of a block along an axis.
+character(len=*), parameter   :: FIXTURE = 'src/tests/mesh/two-000000007-proc000000.h5' !< Its file of rank 0.
+type(xh5f_object)             :: files          !< A checkpoint.
+type(mesh_object)             :: read_mesh      !< The mesh read from it.
+logical, allocatable          :: wanted(:)      !< Blocks wanted.
 type(mesh_object)             :: mesh           !< Mesh.
 type(mesh_object)             :: bad            !< A mesh with a fault.
 integer(I4P)                  :: iostat         !< Status.
 character(len=:), allocatable :: iomsg          !< Message.
-logical                       :: test_passed(16) !< Per-check outcome.
+logical                       :: test_passed(24) !< Per-check outcome.
 real(R8P)                     :: q(8, 8, 8)     !< A field.
 real(R8P)                     :: lo(3), hi(3)   !< Corners.
 integer(I4P)                  :: g(2, 3)        !< Ghosts.
@@ -102,6 +110,61 @@ test_passed(16) = iostat == 0_I4P
 call bad%set_block(3_I4P, 'c', [4.0_R8P, 0.0_R8P, 0.0_R8P], [1.0_R8P, 1.0_R8P, 1.0_R8P], [4_I4P, 4_I4P, 4_I4P], &
                    iostat=iostat, iomsg=iomsg)
 test_passed(16) = test_passed(16) .and. iostat /= 0_I4P .and. index(iomsg, 'no block 3 in a mesh of 2') > 0
+
+! MOTIOn's files: the same mesh on two ranks
+g = NG
+test_passed(17:24) = .true.
+test_passed(17) = rank_file('a/b-000000007-proc000000.h5', 12_I4P) == 'a/b-000000007-proc000012.h5' .and. &
+                  rank_file('a/b.h5', 1_I4P) == ''
+call files%open(FIXTURE, read_mesh, g, iostat=iostat, iomsg=iomsg)
+if (.not. is_hdf5_enabled) then
+   test_passed(18) = iostat /= 0_I4P .and. index(iomsg, 'foresight-gnu-hdf5') > 0
+   write(output_unit, '(A)') 'built without HDF5: the files are not read'
+else
+   test_passed(18) = iostat == 0_I4P .and. size(files%files) == 2
+   if (iostat /= 0_I4P) then
+      write(output_unit, '(A)') iomsg
+      error stop 'foresight_mesh_test: the fixture cannot be read'
+   endif
+   test_passed(19) = same_mesh(read_mesh, mesh) .and. read_mesh%iteration == 7_I8P .and. same(read_mesh%time, 0.125_R8P)
+   ! only what is asked for is loaded
+   allocate(wanted(size(read_mesh%blocks)))
+   wanted = .false.
+   wanted(3) = .true.
+   i = read_mesh%field_index('f')
+   j = read_mesh%field_index('h')
+   call files%load(read_mesh, [i], wanted, iostat, iomsg)
+   test_passed(20) = iostat == 0_I4P .and. allocated(read_mesh%blocks(3)%fields(i)%v) .and. &
+                     .not. allocated(read_mesh%blocks(3)%fields(j)%v) .and. .not. allocated(read_mesh%blocks(4)%fields(i)%v)
+   wanted = .true.
+   call files%load(read_mesh, [1_I4P, 2_I4P], wanted, iostat, iomsg)
+   test_passed(21) = iostat == 0_I4P .and. fixture_values(read_mesh)
+   ! what the file does not say, missing or wrong
+   call files%open(FIXTURE, bad, iostat=iostat, iomsg=iomsg)
+   test_passed(22) = iostat /= 0_I4P .and. index(iomsg, 'how many ghost layers') > 0
+   g = 1_I4P
+   call files%open(FIXTURE, bad, g, iostat=iostat, iomsg=iomsg)
+   test_passed(22) = test_passed(22) .and. iostat /= 0_I4P .and. index(iomsg, 'overlap') > 0
+   g = 3_I4P
+   call files%open(FIXTURE, bad, g, iostat=iostat, iomsg=iomsg)
+   test_passed(22) = test_passed(22) .and. iostat /= 0_I4P .and. index(iomsg, 'no two blocks touch') > 0
+   g = 4_I4P
+   call files%open(FIXTURE, bad, g, iostat=iostat, iomsg=iomsg)
+   test_passed(22) = test_passed(22) .and. iostat /= 0_I4P .and. index(iomsg, 'no interior') > 0
+   ! a 2D run on rectilinear blocks: its null axis must be given
+   g = 1_I4P
+   call files%open('src/tests/mesh/plane.h5', bad, g, iostat=iostat, iomsg=iomsg)
+   test_passed(23) = iostat /= 0_I4P .and. index(iomsg, 'one cell along z') > 0
+   call files%open('src/tests/mesh/plane.h5', bad, g, [.false., .false., .true.], iostat, iomsg)
+   test_passed(23) = test_passed(23) .and. iostat == 0_I4P .and. size(bad%blocks) == 1 .and. &
+                     all(bad%blocks(1)%cells == [3_I4P, 2_I4P, 1_I4P]) .and. same(bad%blocks(1)%hi(1), 6.0_R8P) .and. &
+                     bad%field_index('rho-u') == 1_I4P .and. ieee_is_nan(bad%time)
+   ! not a checkpoint
+   call files%open('src/tests/mesh/make_fixtures.py', bad, g, iostat=iostat, iomsg=iomsg)
+   test_passed(24) = iostat /= 0_I4P .and. index(iomsg, 'not an HDF5 file') > 0
+   call files%open('src/tests/mesh/none.h5', bad, g, iostat=iostat, iomsg=iomsg)
+   test_passed(24) = test_passed(24) .and. iostat /= 0_I4P .and. index(iomsg, 'no such file') > 0
+endif
 
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'
@@ -191,4 +254,50 @@ contains
    call m%set_field(n, 'h', v, ios, msg)
    if (ios /= 0_I4P) error stop 'one_block: set_field'
    endsubroutine one_block
+   function same_mesh(a, b) result(yes)
+   !< Whether the blocks of `a` are those of `b`, found by their corners.
+   type(mesh_object), intent(in) :: a, b  !< Meshes.
+   logical                       :: yes   !< Same.
+   integer(I4P)                  :: p, q  !< Counters.
+   logical                       :: found !< The block is there.
+
+   yes = size(a%blocks) == size(b%blocks)
+   if (.not. yes) return
+   do p = 1_I4P, size(a%blocks, kind=I4P)
+      found = .false.
+      do q = 1_I4P, size(b%blocks, kind=I4P)
+         if (.not. all(same(a%blocks(p)%lo, b%blocks(q)%lo))) cycle
+         found = all(same(a%blocks(p)%spacing, b%blocks(q)%spacing)) .and. all(same(a%blocks(p)%hi, b%blocks(q)%hi)) &
+                 .and. all(a%blocks(p)%cells == b%blocks(q)%cells) .and. all(a%blocks(p)%ghosts == b%blocks(q)%ghosts)
+      enddo
+      yes = yes .and. found
+   enddo
+   endfunction same_mesh
+
+   function fixture_values(m) result(yes)
+   !< Whether the fields read are those make_fixtures.py wrote: `f` the linear field, `h` a hash of the block and the
+   !< cell, ghosts included.
+   type(mesh_object), intent(in) :: m       !< Mesh.
+   logical                       :: yes     !< They are.
+   integer(I4P)                  :: n       !< Number of a block, from its name.
+   integer(I4P)                  :: b, i, j, k, f, h !< Counters.
+   real(R8P)                     :: v       !< Value.
+
+   yes = .true.
+   f = m%field_index('f')
+   h = m%field_index('h')
+   do b = 1_I4P, size(m%blocks, kind=I4P)
+      read(m%blocks(b)%name(7:15), *) n
+      do k = 1_I4P, 8_I4P
+         do j = 1_I4P, 8_I4P
+            do i = 1_I4P, 8_I4P
+               v = linear(m%blocks(b)%center(1_I4P, i), m%blocks(b)%center(2_I4P, j), m%blocks(b)%center(3_I4P, k))
+               yes = yes .and. same(m%blocks(b)%fields(f)%v(i, j, k), v)
+               v = real(modulo(n * 7919_I4P + i * 31_I4P + j * 17_I4P + k * 13_I4P, 1009_I4P), R8P) * 0.1_R8P
+               yes = yes .and. same(m%blocks(b)%fields(h)%v(i, j, k), v)
+            enddo
+         enddo
+      enddo
+   enddo
+   endfunction fixture_values
 endprogram foresight_mesh_test

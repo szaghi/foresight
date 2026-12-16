@@ -52,6 +52,17 @@ jobs:
       brew-packages: ''
       msys2-packages: ''
 
+  # the tests that read MOTIOn's HDF5 files (szaghi/foresight#14), with the images' HDF5; ifx's are in its job below
+  hdf5:
+    uses: szaghi/fortran-toolchains/.github/workflows/matrix.yml@v1
+    with:
+      toolchains: 'linux-gnu linux-nvhpc'
+      script: 'scripts/ci/matrix-hdf5.sh'
+      display: false
+      apt-packages: ''
+      brew-packages: ''
+      msys2-packages: ''
+
   oneapi:
     uses: szaghi/fortran-toolchains/.github/workflows/matrix.yml@v1
     with:

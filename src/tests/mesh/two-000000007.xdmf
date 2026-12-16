@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Xdmf Version="3.0">
+  <Domain>
+    <Grid Name="adam" GridType="Collection">
+      <Geometry Type="ORIGIN_DXDYDZ">
+        <Time Value="+0.125000000000000E+000"/>
+      </Geometry>
+    </Grid>
+  </Domain>
+</Xdmf>

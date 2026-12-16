@@ -48,3 +48,26 @@ included. `set_curvilinear` declares a curvilinear block: it can be counted, not
 Every call returns `iostat`, 0 or 1 with the reason in `iomsg`: a field of the wrong shape, negative ghosts, a spacing
 that is not positive. `check` looks at the mesh as a whole: a block not given, two blocks of one name, two interiors that
 overlap.
+
+## Files of MOTIOn
+
+[MOTIOn](https://github.com/szaghi/MOTIOn) writes the output of MPI solvers in HDF5, one file per rank and an XDMF file
+beside them: `wedge-000006553-proc000000.h5`, `...-proc000001.h5`, ..., `wedge-000006553.xdmf`. A foresight
+[built with HDF5](install#with-hdf5) reads them:
+
+```fortran
+use foresight, only : mesh_object, xh5f_object, I4P
+type(xh5f_object) :: checkpoint
+type(mesh_object) :: mesh
+
+call checkpoint%open('wedge-000006553-proc000000.h5', mesh, ghosts, [.false., .false., .true.], iostat, iomsg)
+call checkpoint%load(mesh, [mesh%field_index('r')], wanted, iostat, iomsg)   ! wanted(b): the blocks to read
+```
+
+- Any rank's file names the checkpoint: the files of the other ranks are found by their names.
+- `open` reads the blocks; the values are read by `load`, of the fields and the blocks asked for only.
+- **The files do not say how many ghost layers they hold**, nor which axes the run does not vary along. Both are yours
+  to give, and a missing one is an error. A wrong number of layers is refused when it shows: too few make the blocks
+  overlap, too many leave no two of them touching. With a single block nothing can show it.
+- The time is read from the XDMF file, NaN if there is none; the iteration from the HDF5 files.
+- One value per cell: a vector saved as one dataset of four dimensions is refused.

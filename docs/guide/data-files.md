@@ -107,6 +107,11 @@ plot 'raw.bin' binary skip=64 record=1000 endian=big format='%float' using 1
 The records read as the columns of a text file: `using 1:2` takes the first two fields, `using 1` puts them against the
 record number (column 0), expressions and `every` work as on text. `set table` writes them as gnuplot does.
 
+## HDF5 files of a simulation
+
+The blocks and fields that [MOTIOn](https://github.com/szaghi/MOTIOn) writes in HDF5 are read by a foresight built with
+HDF5: see [CFD Fields](mesh#files-of-motion). Other HDF5 files are not.
+
 ## Monitoring logs
 
 A solver that appends one line per iteration and flushes it is all `--watch` needs:

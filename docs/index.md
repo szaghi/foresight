@@ -195,6 +195,7 @@ BeFoR64    = https://github.com/szaghi/BeFoR64 :: branch=master    # is not tran
 FACE       = https://github.com/szaghi/FACE :: branch=master
 StringiFor = https://github.com/szaghi/StringiFor :: branch=master
 BARUCH     = https://github.com/szaghi/BARUCH :: branch=main
+VTKFortran = https://github.com/szaghi/VTKFortran :: branch=master
 foresight  = https://github.com/szaghi/foresight :: branch=master
 ```
 

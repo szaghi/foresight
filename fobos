@@ -28,6 +28,9 @@ FACE       = https://github.com/szaghi/FACE :: branch=master
 StringiFor = https://github.com/szaghi/StringiFor :: branch=master
 # the Markdown parser and writer (szaghi/foresight#8); its default branch is main
 BARUCH     = https://github.com/szaghi/BARUCH :: branch=main
+# the bindings of the HDF5 C library (vtk_fortran_hdf5) which read MOTIOn's files: stubs returning an error unless
+# VTKFORTRAN_USE_HDF5 is defined (the modes *-hdf5)
+VTKFortran = https://github.com/szaghi/VTKFortran :: branch=master
 
 [modes]
 modes = tests-gnu tests-gnu-debug
@@ -37,6 +40,26 @@ modes = tests-gnu tests-gnu-debug
         tests-lfortran
         foresight-gnu foresight-intel
         foresight-static-gnu foresight-static-intel
+        tests-gnu-hdf5 tests-intel-hdf5 tests-nvf-hdf5
+        foresight-gnu-hdf5 foresight-intel-hdf5
+        foresight-static-gnu-hdf5 foresight-static-intel-hdf5
+
+# The *-hdf5 modes link the HDF5 C library (nothing of HDF5's Fortran interface, no .mod file): $HDF5_LIB is its
+# directory, $HDF5_EXT the libraries to link. The default varset is Ubuntu's libhdf5-dev (serial). Another HDF5 is a
+# varset more, or two options of the command line:
+#   fobis build --mode foresight-gnu-hdf5 --varset toolchain-image --fc mpifort
+# (a parallel HDF5 needs the MPI libraries, which the compiler wrapper gives: foresight itself makes no MPI call).
+[varsets]
+default = ubuntu
+
+[varset:ubuntu]
+$HDF5_LIB = /usr/lib/x86_64-linux-gnu/hdf5/serial
+$HDF5_EXT = hdf5 z
+
+# the fortran-toolchains images of the CI: HDF5 2.3.0, parallel, static
+[varset:toolchain-image]
+$HDF5_LIB = /opt/hdf5/lib
+$HDF5_EXT = hdf5 z dl m
 
 [common-variables]
 $CSTATIC_GNU = -c -frealloc-lhs -std=f2018 -fall-intrinsics
@@ -57,7 +80,8 @@ $NOFMA_NVF   = -Mnofma
 # LFortran does not preprocess .F90 by itself (--cpp) and reallocates on assignment only with --realloc-lhs-arrays
 $CSTATIC_LF  = -c --cpp --realloc-lhs-arrays
 $OPTIMIZE    = -O2
-$EXDIRS      = PENF/src/tests/ PENF/src/third_party/ PENF/scripts/ PENF/docs/ BeFoR64/src/tests/ BeFoR64/src/third_party/ BeFoR64/scripts/ BeFoR64/docs/ FACE/src/tests/ FACE/src/third_party/ FACE/scripts/ FACE/docs/ StringiFor/src/tests/ StringiFor/src/third_party/ StringiFor/scripts/ StringiFor/docs/ BARUCH/src/tests/ BARUCH/src/third_party/ BARUCH/scripts/ BARUCH/docs/ BARUCH/notes/
+$USE_HDF5    = -DVTKFORTRAN_USE_HDF5
+$EXDIRS      = PENF/src/tests/ PENF/src/third_party/ PENF/scripts/ PENF/docs/ BeFoR64/src/tests/ BeFoR64/src/third_party/ BeFoR64/scripts/ BeFoR64/docs/ FACE/src/tests/ FACE/src/third_party/ FACE/scripts/ FACE/docs/ StringiFor/src/tests/ StringiFor/src/third_party/ StringiFor/scripts/ StringiFor/docs/ BARUCH/src/tests/ BARUCH/src/third_party/ BARUCH/scripts/ BARUCH/docs/ BARUCH/notes/ VTKFortran/src/pre-lib/ VTKFortran/src/tests/ VTKFortran/src/mpi/ VTKFortran/src/third_party/ VTKFortran/scripts/ VTKFortran/docs/ VTKFortran/references/
 
 # main modes
 [tests-gnu]
@@ -138,6 +162,66 @@ build_dir = lib
 target    = src/lib/foresight.F90
 output    = libforesight.a
 mklib     = static
+
+# with HDF5 (szaghi/foresight#14): MOTIOn's XH5F files
+[tests-gnu-hdf5]
+template  = template-static-gnu
+build_dir = exe
+src       = src/lib/ src/tests/
+cflags    = $CSTATIC_GNU $OPTIMIZE $USE_HDF5
+lib_dir   = $HDF5_LIB
+ext_libs  = $HDF5_EXT
+
+[tests-intel-hdf5]
+template  = template-static-intel
+build_dir = exe
+src       = src/lib/ src/tests/
+cflags    = $CSTATIC_INT $OPTIMIZE $USE_HDF5
+lib_dir   = $HDF5_LIB
+ext_libs  = $HDF5_EXT
+
+[tests-nvf-hdf5]
+template  = template-static-nvf
+build_dir = exe
+src       = src/lib/ src/tests/
+cflags    = $CSTATIC_NVF $NOFMA_NVF $OPTIMIZE $USE_HDF5
+lib_dir   = $HDF5_LIB
+ext_libs  = $HDF5_EXT
+
+[foresight-gnu-hdf5]
+template  = template-static-gnu
+build_dir = bin
+target    = src/app/foresight_cli.F90
+output    = foresight
+cflags    = $CSTATIC_GNU $OPTIMIZE $USE_HDF5
+lib_dir   = $HDF5_LIB
+ext_libs  = $HDF5_EXT
+
+[foresight-intel-hdf5]
+template  = template-static-intel
+build_dir = bin
+target    = src/app/foresight_cli.F90
+output    = foresight
+cflags    = $CSTATIC_INT $OPTIMIZE $USE_HDF5
+lib_dir   = $HDF5_LIB
+ext_libs  = $HDF5_EXT
+
+# a program linking these libraries links HDF5 too
+[foresight-static-gnu-hdf5]
+template  = template-static-gnu
+build_dir = lib
+target    = src/lib/foresight.F90
+output    = libforesight.a
+mklib     = static
+cflags    = $CSTATIC_GNU $OPTIMIZE $USE_HDF5
+
+[foresight-static-intel-hdf5]
+template  = template-static-intel
+build_dir = lib
+target    = src/lib/foresight.F90
+output    = libforesight.a
+mklib     = static
+cflags    = $CSTATIC_INT $OPTIMIZE $USE_HDF5
 
 # templates
 [template-static-gnu]

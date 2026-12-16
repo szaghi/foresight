@@ -29,6 +29,8 @@ FACE = { git = "https://github.com/szaghi/FACE", branch = "master" }
 PENF = { git = "https://github.com/szaghi/PENF", branch = "master" }
 StringiFor = { git = "https://github.com/szaghi/StringiFor", branch = "master" }
 BARUCH = { git = "https://github.com/szaghi/BARUCH", branch = "main" }
+# the HDF5 bindings: stubs here, see docs/guide/install.md to enable them
+VTKFortran = { git = "https://github.com/szaghi/VTKFortran", branch = "master" }
 
 [[test]]
 name = "foresight_datafile_test"

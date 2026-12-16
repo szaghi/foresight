@@ -68,7 +68,7 @@
 
 ```bash
 git clone https://github.com/szaghi/foresight && cd foresight
-fobis fetch                                                   # PENF, BeFoR64, FACE, StringiFor, BARUCH, into src/third_party/
+fobis fetch                                                   # the dependencies, into src/third_party/
 fobis build --mode foresight-static-gnu                       # the library: lib/libforesight.a, modules in lib/mod
 fobis build --mode foresight-gnu                              # the command line tool: bin/foresight
 fobis build --mode tests-gnu && bash scripts/run_tests.sh     # the 26 test programs, golden files included
@@ -90,6 +90,7 @@ BeFoR64    = https://github.com/szaghi/BeFoR64 :: branch=master    # is not tran
 FACE       = https://github.com/szaghi/FACE :: branch=master
 StringiFor = https://github.com/szaghi/StringiFor :: branch=master
 BARUCH     = https://github.com/szaghi/BARUCH :: branch=main
+VTKFortran = https://github.com/szaghi/VTKFortran :: branch=master
 foresight  = https://github.com/szaghi/foresight :: branch=master
 ```
 
