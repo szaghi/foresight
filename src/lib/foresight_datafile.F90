@@ -824,10 +824,15 @@ contains
    integer(I4P)                  :: set                       !< Dataset of the last selected point.
    integer(I4P)                  :: place(2)                  !< Block within the dataset and dataset of the row.
    integer(I4P)                  :: n                         !< Fields of the row.
+   character(len=:), allocatable :: buffer                    !< Lines, valid up to `used`.
+   character(len=:), allocatable :: bigger                    !< Grown buffer.
+   integer(I4P)                  :: used                      !< Characters of the lines.
    logical                       :: is_string                 !< A string field.
    real(R8P)                     :: v                         !< Condition value.
 
    text = ''
+   buffer = repeat(' ', 4096)
+   used = 0_I4P
    md = .false.
    if (present(markdown)) md = markdown
    rows = 0_I4P
@@ -955,8 +960,17 @@ contains
          cycle
       endif
       rows = rows + 1_I4P
-      text = text//line//new_line('a')
+      ! the lines in a buffer doubled when full: a slice of a mesh is a table of many rows
+      if (used + len(line, kind=I4P) + 1_I4P > len(buffer, kind=I4P)) then
+         bigger = repeat(' ', 2 * (used + len(line) + 1))
+         bigger(1:used) = buffer(1:used)
+         buffer = bigger
+      endif
+      buffer(used + 1:used + len(line)) = line
+      used = used + len(line, kind=I4P) + 1_I4P
+      buffer(used:used) = new_line('a')
    enddo
+   text = buffer(1:used)
    ! the table ends with a blank line (BARUCH's writer, then foresight_markdown's)
    if (md .and. rows > 0_I4P) text = mdt%markdown()
    contains
