@@ -10,8 +10,8 @@ use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight_mesh, only : mesh_object
 use foresight_expression, only : symbols_object
-use foresight_mesh_fields, only : field_expression, slice_field
-use foresight_mesh_slice, only : mesh_plane
+use foresight_mesh_fields, only : field_expression, line_field, slice_field
+use foresight_mesh_slice, only : mesh_line, mesh_plane
 use foresight_mesh_xh5f, only : rank_file, xh5f_object
 use penf, only : I4P, I8P, R8P
 use vtk_fortran_hdf5, only : is_hdf5_enabled
@@ -24,6 +24,7 @@ type(xh5f_object)             :: files          !< A checkpoint.
 type(mesh_object)             :: read_mesh      !< The mesh read from it.
 logical, allocatable          :: wanted(:)      !< Blocks wanted.
 type(mesh_plane)              :: plane          !< A slice.
+type(mesh_line)               :: line           !< A line.
 real(R8P)                     :: worst          !< Largest error.
 real(R8P)                     :: errors(2)      !< Errors at two resolutions.
 type(field_expression)        :: field          !< A derived field.
@@ -35,7 +36,7 @@ type(mesh_object)             :: mesh           !< Mesh.
 type(mesh_object)             :: bad            !< A mesh with a fault.
 integer(I4P)                  :: iostat         !< Status.
 character(len=:), allocatable :: iomsg          !< Message.
-logical                       :: test_passed(40) !< Per-check outcome.
+logical                       :: test_passed(45) !< Per-check outcome.
 real(R8P)                     :: q(8, 8, 8)     !< A field.
 real(R8P)                     :: lo(3), hi(3)   !< Corners.
 integer(I4P)                  :: g(2, 3)        !< Ghosts.
@@ -320,6 +321,29 @@ test_passed(40) = iostat == 0_I4P
 if (test_passed(40)) test_passed(40) = all(abs(plane%values - 5.0_R8P) <= 1.0e-12_R8P)
 call slice_field(bad, 'rho-u', plane, iostat=iostat, iomsg=iomsg)
 test_passed(40) = test_passed(40) .and. iostat == 0_I4P .and. same(plane%values(1, 1), 214.0_R8P)
+
+! lines: a linear field exact across the levels, undefined outside
+call two_levels(mesh, NG, NC)
+call line_field(mesh, 'f', line, [0.0_R8P, 0.1_R8P, 0.2_R8P], [1.0_R8P, 0.9_R8P, 0.45_R8P], 101_I4P, iostat, iomsg)
+test_passed(41) = iostat == 0_I4P .and. line%n == 101_I4P .and. count(line%cut) >= 3
+if (test_passed(41)) test_passed(41) = all(abs(line%values - linear(line%p(1, :), line%p(2, :), line%p(3, :))) <= 1.0e-12_R8P)
+test_passed(42) = same(line%s(1), 0.0_R8P) .and. abs(line%s(101) - sqrt(1.0_R8P + 0.64_R8P + 0.0625_R8P)) <= 1.0e-14_R8P
+! along the faces between blocks, the points one per finest cell by default
+call line_field(mesh, 'f', line, [0.0_R8P, 0.5_R8P, 0.5_R8P], [1.0_R8P, 0.5_R8P, 0.5_R8P], iostat=iostat, iomsg=iomsg)
+test_passed(43) = iostat == 0_I4P .and. line%n == 17_I4P
+if (test_passed(43)) test_passed(43) = all(abs(line%values - linear(line%p(1, :), line%p(2, :), line%p(3, :))) <= 1.0e-12_R8P)
+! outside the domain: undefined, not 0
+call line_field(mesh, 'f', line, [-0.5_R8P, 0.3_R8P, 0.3_R8P], [1.5_R8P, 0.3_R8P, 0.3_R8P], 41_I4P, iostat, iomsg)
+test_passed(44) = iostat == 0_I4P
+if (test_passed(44)) test_passed(44) = all(ieee_is_nan(line%values(1:10))) .and. all(ieee_is_nan(line%values(32:41))) .and. &
+                                       .not. any(ieee_is_nan(line%values(11:31)))
+call line_field(mesh, 'f', line, [2.0_R8P, 0.3_R8P, 0.3_R8P], [3.0_R8P, 0.3_R8P, 0.3_R8P], iostat=iostat, iomsg=iomsg)
+test_passed(44) = test_passed(44) .and. iostat /= 0_I4P .and. index(iomsg, 'outside the mesh') > 0
+! a 2D run: the coordinate along its null axis does not count; a derived field along a line
+call line_field(bad, 'grad(mesh_field_1)', line, [0.5_R8P, 3.0_R8P, 77.0_R8P], [5.5_R8P, 3.0_R8P, -1.0_R8P], 11_I4P, &
+                iostat, iomsg)
+test_passed(45) = iostat == 0_I4P
+if (test_passed(45)) test_passed(45) = all(abs(line%values - 5.0_R8P) <= 1.0e-12_R8P) .and. same(line%s(11), 5.0_R8P)
 
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'

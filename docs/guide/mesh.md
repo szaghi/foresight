@@ -70,6 +70,19 @@ call slice_field(mesh, 'r', plane, normal=3_I4P, position=0.25_R8P, iostat=iosta
 - A 2D run has one slice, its middle layer of cells, taken as they are: no `normal` nor `position` needed.
 - A point in no block is NaN, a hole in the plot.
 
+## Along a line
+
+```fortran
+use foresight, only : mesh_line, line_field
+type(mesh_line) :: line
+
+call line_field(mesh, 'r', line, from=[0._R8P, .25_R8P, 0._R8P], to=[1._R8P, .25_R8P, 0._R8P], iostat=iostat, iomsg=iomsg)
+call fig%plot(line%p(1,:), line%values, title='density at y = 0.25')      ! or against line%s, the distance
+```
+
+The values are interpolated as in a slice, along the three axes. `points` is their number, by default one per finest cell
+crossed. A point outside the mesh is NaN, a gap in the curve. The coordinate along a null axis does not count.
+
 ## Derived fields
 
 What is drawn is rarely what the solver stores. Wherever a field is asked for, an expression of

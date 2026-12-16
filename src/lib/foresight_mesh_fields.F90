@@ -12,18 +12,20 @@ module foresight_mesh_fields
 !< operator leaves one layer less with a value. On a block without ghosts left the differences at its faces are one-sided
 !< (`one_sided` then tells): second order for the first derivatives, first order for the laplacian.
 !<
-!< `slice_field` gives such a field on a plane.
+!< `slice_field` gives such a field on a plane, `line_field` along a line.
 use, intrinsic :: ieee_arithmetic, only : ieee_quiet_nan, ieee_value
 use foresight_expression, only : expression_host, expression_object, symbols_object
 use foresight_format, only : int_str
 use foresight_mesh, only : BLOCK_RECTILINEAR, MESH_NAME_LEN, mesh_block, mesh_object
-use foresight_mesh_slice, only : mesh_plane
+use foresight_mesh_slice, only : mesh_line, mesh_plane
 use penf, only : I4P, I8P, R8P
 
 implicit none
 private
 public :: field_expression
+public :: line_field
 public :: paint_plane
+public :: sample_line
 public :: slice_field
 
 integer(I4P),     parameter :: OP_GRAD = 1_I4P      !< `grad`.
@@ -404,6 +406,47 @@ contains
    if (iostat /= 0_I4P) return
    call paint_plane(mesh, expression, plane, iostat, iomsg)
    endsubroutine slice_field
+
+   subroutine line_field(mesh, field, line, from, to, points, iostat, iomsg)
+   !< The values along a line of a field in memory, or of an expression of fields.
+   type(mesh_object),             intent(in)           :: mesh       !< Mesh.
+   character(len=*),              intent(in)           :: field      !< Field or expression.
+   type(mesh_line),               intent(inout)        :: line       !< Line, its values.
+   real(R8P),                     intent(in)           :: from(3)    !< First point.
+   real(R8P),                     intent(in)           :: to(3)      !< Last point.
+   integer(I4P),                  intent(in), optional :: points     !< Points.
+   integer(I4P),                  intent(out)          :: iostat     !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg      !< What is wrong.
+   type(field_expression)                              :: expression !< Compiled field.
+
+   call line%plan(mesh, from, to, points, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   call expression%compile(field, mesh, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   call sample_line(mesh, expression, line, iostat, iomsg)
+   endsubroutine line_field
+
+   subroutine sample_line(mesh, expression, line, iostat, iomsg, host)
+   !< The values of a compiled field along a line already planned, the fields it needs in memory on the blocks crossed.
+   type(mesh_object),             intent(in)              :: mesh       !< Mesh.
+   type(field_expression),        intent(inout)           :: expression !< Field.
+   type(mesh_line),               intent(inout)           :: line       !< Line.
+   integer(I4P),                  intent(out)             :: iostat     !< 0 on success.
+   character(len=:), allocatable, intent(out)             :: iomsg      !< Error message.
+   class(expression_host),        intent(inout), optional :: host       !< Interpreter, for function blocks.
+   real(R8P), allocatable                                 :: v(:,:,:)   !< Values on a block.
+   integer(I4P)                                           :: layers(2,3) !< Their ghost layers.
+   integer(I4P)                                           :: b          !< Counter.
+
+   iostat = 0_I4P
+   iomsg = ''
+   do b = 1_I4P, size(mesh%blocks, kind=I4P)
+      if (.not. line%cut(b)) cycle
+      call expression%on_block(mesh, b, line%window(mesh%blocks(b), b), v, layers, iostat, iomsg, host)
+      if (iostat /= 0_I4P) return
+      call line%paint(mesh%blocks(b), b, v, layers)
+   enddo
+   endsubroutine sample_line
 
    subroutine paint_plane(mesh, expression, plane, iostat, iomsg, host)
    !< The values of a compiled field on a plane already planned, the fields it needs in memory on the blocks cut.

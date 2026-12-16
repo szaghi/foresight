@@ -1,6 +1,6 @@
-!< foresight_mesh_slice, the values of a mesh on a plane.
+!< foresight_mesh_slice, the values of a mesh on a plane and along a line.
 module foresight_mesh_slice
-!< foresight_mesh_slice, the values of a mesh on a plane.
+!< foresight_mesh_slice, the values of a mesh on a plane and along a line.
 !<
 !< A plane normal to an axis (or the plane of a 2D run, its null axis the normal) cuts some blocks, of different spacings
 !< with refinement. Their values are composed on one uniform grid of points, at the finest spacing of the blocks cut (or
@@ -16,6 +16,9 @@ module foresight_mesh_slice
 !< The work is done block by block: `plan` finds the blocks cut and sizes the grid, `window` tells the cells of a block
 !< needed, `paint` adds its values, so that a caller reads and computes only what the plane needs (foresight_mesh_fields'
 !< `slice_field` does all of it for fields in memory).
+!<
+!< A line between two points is sampled in the same way (`mesh_line`): the values are interpolated linearly along the three
+!< axes, a point outside the mesh is NaN. The null axes of the run do not count, whatever the points' coordinates there.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_quiet_nan, ieee_value
 use foresight_mesh, only : BLOCK_CURVILINEAR, BLOCK_RECTILINEAR, mesh_block, mesh_object
 use penf, only : I4P, R8P
@@ -24,6 +27,7 @@ implicit none
 private
 public :: find_cell
 public :: MAX_POINTS
+public :: mesh_line
 public :: mesh_plane
 
 integer(I4P),     parameter :: MAX_POINTS = 2048_I4P        !< Points of a slice along an axis, by default.
@@ -48,6 +52,21 @@ type :: mesh_plane
       procedure, pass(self) :: window !< Cells of a block the plane needs.
       procedure, pass(self) :: x     !< Coordinates of the points along one of the plane's axes.
 endtype mesh_plane
+
+type :: mesh_line
+   !< The values along a line.
+   integer(I4P)              :: n = 0_I4P !< Points.
+   real(R8P),    allocatable :: p(:,:)    !< Coordinates (axis, point).
+   real(R8P),    allocatable :: s(:)      !< Distance from the first point.
+   integer(I4P), allocatable :: owner(:)  !< Block each point is in, 0 for none.
+   logical                   :: null_axis(3) = .false. !< Axes the run does not vary along.
+   logical,      allocatable :: cut(:)    !< Blocks the line goes through.
+   real(R8P),    allocatable :: values(:) !< Values, NaN in no block.
+   contains
+      procedure, pass(self) :: plan   => plan_line   !< Place the points and find their blocks.
+      procedure, pass(self) :: paint  => paint_line  !< Set the values of the points in a block.
+      procedure, pass(self) :: window => window_line !< Cells of a block the line needs.
+endtype mesh_line
 
 contains
    pure subroutine plan(self, mesh, normal, position, points, iostat, iomsg)
@@ -309,6 +328,148 @@ contains
       o = c
    endif
    endsubroutine find_cell
+
+   pure subroutine plan_line(self, mesh, from, to, points, iostat, iomsg)
+   !< Place the points of the line and find the blocks they are in, their values NaN.
+   class(mesh_line),              intent(inout)        :: self    !< Line.
+   type(mesh_object),             intent(in)           :: mesh    !< Mesh.
+   real(R8P),                     intent(in)           :: from(3) !< First point.
+   real(R8P),                     intent(in)           :: to(3)   !< Last point.
+   integer(I4P),                  intent(in), optional :: points  !< Points; one per finest cell crossed if absent, at
+                                                                  !< most MAX_POINTS.
+   integer(I4P),                  intent(out)          :: iostat  !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg   !< What is wrong.
+   real(R8P)                                           :: h(3)    !< Finest spacing.
+   real(R8P)                                           :: tol(3)  !< Round-off.
+   real(R8P)                                           :: cells   !< Finest cells crossed.
+   logical                                             :: high    !< The point is on a high face of the block.
+   integer(I4P)                                        :: a, b, k !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   if (.not. (all(ieee_is_finite(from)) .and. all(ieee_is_finite(to)))) then
+      call fail('the ends of the line are not numbers', iostat, iomsg)
+      return
+   endif
+   h = huge(1.0_R8P)
+   do b = 1_I4P, size(mesh%blocks, kind=I4P)
+      if (mesh%blocks(b)%kind == BLOCK_CURVILINEAR) then
+         call fail('the block '//trim(mesh%blocks(b)%name)//' is curvilinear: not sampled yet', iostat, iomsg)
+         return
+      endif
+      h = min(h, mesh%blocks(b)%spacing)
+   enddo
+   self%null_axis = mesh%null_axis
+   cells = 0.0_R8P
+   do a = 1_I4P, 3_I4P
+      if (.not. mesh%null_axis(a)) cells = max(cells, abs(to(a) - from(a)) / h(a))
+   enddo
+   if (cells <= 0.0_R8P) then
+      call fail('the ends of the line are one point', iostat, iomsg)
+      return
+   endif
+   self%n = ceiling(min(cells, real(MAX_POINTS - 1_I4P, R8P)) - 1.0e-6_R8P, I4P) + 1_I4P
+   self%n = max(self%n, 2_I4P)
+   if (present(points)) self%n = points
+   if (self%n < 2_I4P) then
+      call fail('a line needs two points at least', iostat, iomsg)
+      return
+   endif
+   if (allocated(self%p)) deallocate(self%p)
+   if (allocated(self%s)) deallocate(self%s)
+   if (allocated(self%owner)) deallocate(self%owner)
+   if (allocated(self%cut)) deallocate(self%cut)
+   if (allocated(self%values)) deallocate(self%values)
+   allocate(self%p(3, self%n), self%s(self%n), self%owner(self%n), self%values(self%n), self%cut(size(mesh%blocks)))
+   self%owner = 0_I4P
+   self%values = ieee_value(1.0_R8P, ieee_quiet_nan)
+   do k = 1_I4P, self%n
+      self%p(:, k) = from + (to - from) * (real(k - 1_I4P, R8P) / real(self%n - 1_I4P, R8P))
+      self%s(k) = sqrt(sum((self%p(:, k) - from)**2, mask=.not. mesh%null_axis))
+   enddo
+   do b = 1_I4P, size(mesh%blocks, kind=I4P)
+      tol = ROUND_OFF * mesh%blocks(b)%spacing
+      do k = 1_I4P, self%n
+         if (.not. all(mesh%null_axis .or. (self%p(:, k) >= mesh%blocks(b)%lo - tol .and. &
+                                            self%p(:, k) <= mesh%blocks(b)%hi + tol))) cycle
+         ! a point on a face belongs to the block above it, to the one below where nothing lies above
+         high = any(.not. mesh%null_axis .and. self%p(:, k) >= mesh%blocks(b)%hi - tol)
+         if (high .and. self%owner(k) > 0_I4P) cycle
+         self%owner(k) = b
+      enddo
+   enddo
+   do b = 1_I4P, size(mesh%blocks, kind=I4P)
+      self%cut(b) = any(self%owner == b)
+   enddo
+   if (.not. any(self%cut)) call fail('the line is outside the mesh', iostat, iomsg)
+   endsubroutine plan_line
+
+   pure function window_line(self, block, b) result(w)
+   !< The first and last cell stored of the block `b` that the line needs along each axis.
+   class(mesh_line), intent(in) :: self   !< Line.
+   type(mesh_block), intent(in) :: block  !< Block.
+   integer(I4P),     intent(in) :: b      !< Its index.
+   integer(I4P)                 :: w(2,3) !< First and last cell.
+   integer(I4P)                 :: c, o   !< Cell, neighbour.
+   real(R8P)                    :: t      !< Weight.
+   integer(I4P)                 :: n(3)   !< Cells stored.
+   integer(I4P)                 :: a, k   !< Counters.
+
+   n = block%stored()
+   w(1, :) = n
+   w(2, :) = 1_I4P
+   do a = 1_I4P, 3_I4P
+      if (self%null_axis(a)) then
+         w(:, a) = n(a) / 2_I4P + 1_I4P
+         cycle
+      endif
+      do k = 1_I4P, self%n
+         if (self%owner(k) /= b) cycle
+         call find_cell(block, a, self%p(a, k), [0_I4P, 0_I4P], c, o, t)
+         w(1, a) = max(1_I4P, min(w(1, a), c - 1_I4P))
+         w(2, a) = min(n(a), max(w(2, a), c + 1_I4P))
+      enddo
+   enddo
+   endfunction window_line
+
+   pure subroutine paint_line(self, block, b, v, layers)
+   !< Set the values of the points in the block `b` from its values `v`, of which `layers` ghost layers can be used.
+   class(mesh_line), intent(inout) :: self        !< Line.
+   type(mesh_block), intent(in)    :: block       !< Block.
+   integer(I4P),     intent(in)    :: b           !< Its index.
+   real(R8P),        intent(in)    :: v(:,:,:)    !< Values at the cell centres, ghosts included.
+   integer(I4P),     intent(in)    :: layers(2,3) !< Ghost layers with values.
+   integer(I4P)                    :: c(2,3)      !< Cell along each axis, its neighbour.
+   real(R8P)                       :: t(2,3)      !< Their weights.
+   real(R8P)                       :: weight      !< Weight of a corner.
+   real(R8P)                       :: total       !< Value.
+   integer(I4P)                    :: n(3)        !< Cells stored.
+   integer(I4P)                    :: i, j, k, a, q !< Counters.
+
+   n = block%stored()
+   do q = 1_I4P, self%n
+      if (self%owner(q) /= b) cycle
+      do a = 1_I4P, 3_I4P
+         if (self%null_axis(a)) then
+            c(:, a) = n(a) / 2_I4P + 1_I4P
+            t(2, a) = 0.0_R8P
+         else
+            call find_cell(block, a, self%p(a, q), layers(:, a), c(1, a), c(2, a), t(2, a))
+         endif
+         t(1, a) = 1.0_R8P - t(2, a)
+      enddo
+      total = 0.0_R8P
+      do k = 1_I4P, 2_I4P
+         do j = 1_I4P, 2_I4P
+            do i = 1_I4P, 2_I4P
+               weight = t(i, 1) * t(j, 2) * t(k, 3)
+               if (weight > 0.0_R8P) total = total + weight * v(c(i, 1), c(j, 2), c(k, 3))
+            enddo
+         enddo
+      enddo
+      self%values(q) = total
+   enddo
+   endsubroutine paint_line
 
    pure subroutine fail(message, iostat, iomsg)
    !< Set an error.
