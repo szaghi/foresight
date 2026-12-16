@@ -71,6 +71,7 @@ A fresh `figure_object` needs no initialisation. `init` resets it to the gnuplot
 | `set_style_fill(words)` | `set style fill solid 0.5 noborder`, `solid segments 10` |
 | `rgbimage(red, green, blue, [x], [y], [title], [alpha])` | `plot ... with rgbimage` / `rgbalpha`: colors 0 to 255 per pixel (column, row) |
 | `image(z, [x], [y], [title])` | `plot ... with image`: the values `z(column, row)` at the pixel centres `x`, `y` (evenly spaced; 0, 1, ... if absent) |
+| `mesh_slice(mesh, field, [normal], [position], [points], [title], [levels], [contour_lc], [contour_lw], [body], [body_lc], [equal], [iostat], [iomsg])` | a foresight extension: a field of a `mesh_object`, or an expression of its fields, on a plane, as an image with the contours `levels` and the solid outline `body(2, :)`; see [CFD Fields](mesh) |
 | `set_colorsequence(name, [colors])` | `set colorsequence podo`, `set colorsequence batlowS 6` (`colors=6`) |
 | `set_palette_gradient(positions, colors)` | `set palette defined (...)` / `set palette file 'f'` from arrays: `colors(:, k)` (red, green, blue, 0 to 1) at increasing `positions(k)`; `set_palette` words can follow (`'negative'`) |
 | `set_palette(words)` | `set palette viridis maxcolors 8`, `set palette defined (0 "blue", 1 "white", 2 "red")`, `set palette cubehelix cycles 1`, `set palette vik negative` (named palettes, see [Images and palettes](/guide/gnuplot/3d#images-and-palettes)) |

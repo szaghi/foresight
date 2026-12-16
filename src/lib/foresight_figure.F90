@@ -14,7 +14,7 @@ module foresight_figure
 !< call fig%plot(x, y, title='x^2', with='linespoints')
 !< call fig%save('parabola.svg')
 !<```
-use, intrinsic :: ieee_arithmetic, only : ieee_quiet_nan, ieee_value
+use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_quiet_nan, ieee_value
 use foresight_axes, only : axes_names, axes_object, boxplot_words, colorbox_object, key_position, paxis_object, &
                            polar_series, push, readout_position, spider_words, POLAR_STYLES
 use foresight_axis, only : axis_object, paxis_default
@@ -34,8 +34,11 @@ use foresight_theme, only : theme_named, theme_object, THEMES
 use foresight_palette, only : palette_gradient, palette_words
 use foresight_ticks, only : MINOR_AUTO, tic_item, tics_object, TICS_NONE
 use foresight_font, only : font_object, font_of
-use foresight_contour, only : CONTOUR_BSPLINE, CONTOUR_CUBIC, CONTOUR_LINEAR, LEVELS_AUTO, LEVELS_DISCRETE, &
-                              LEVELS_INCREMENTAL
+use foresight_contour, only : contour_lines, contour_object, CONTOUR_BSPLINE, CONTOUR_CUBIC, CONTOUR_LINEAR, LEVELS_AUTO, &
+                              LEVELS_DISCRETE, LEVELS_INCREMENTAL
+use foresight_mesh, only : mesh_object
+use foresight_mesh_fields, only : slice_field
+use foresight_mesh_slice, only : mesh_plane
 use foresight_enhanced, only : markup_plain
 use foresight_expression, only : expression_host
 use foresight_math, only : has_math
@@ -139,6 +142,7 @@ type :: figure_object
       procedure, pass(self) :: clear           !< Remove the series of the current panel, keeping the settings.
       procedure, pass(self) :: image           !< gnuplot `plot ... with image`, a grid of values.
       procedure, pass(self) :: rgbimage        !< gnuplot `plot ... with rgbimage|rgbalpha`, a grid of colors.
+      procedure, pass(self) :: mesh_slice      !< A field of a mesh on a plane: image, contours, body.
       procedure, pass(self) :: init            !< Reset the figure, optionally resizing it.
       procedure, pass(self) :: next_panel      !< Move to the next multiplot panel, carrying the settings over.
       procedure, pass(self) :: plot            !< gnuplot `plot`, one series per call.
@@ -278,6 +282,93 @@ contains
       panel%taxis%plot_max_fixed = .false.
    endassociate
    endsubroutine clear
+
+   subroutine mesh_slice(self, mesh, field, normal, position, points, title, levels, contour_lc, contour_lw, body, body_lc, &
+                         equal, iostat, iomsg)
+   !< The field `field` of a mesh, or an expression of its fields, on a plane (a foresight extension): an image of its
+   !< values, colored by `set_palette` over `set_cbrange`; the contour lines of the values `levels`, over it; the outline
+   !< `body(:, k)` (x and y of the plane's axes) of a solid, filled. The plane is normal to the axis `normal` at
+   !< `position`, or that of a 2D run: see foresight_mesh_slice, which composes the blocks on one grid, and
+   !< foresight_mesh_fields for the expressions. The unit of x is as long as that of y, unless `equal` is false.
+   class(figure_object),          intent(inout)         :: self       !< Figure.
+   type(mesh_object),             intent(in)            :: mesh       !< Mesh, the fields in memory.
+   character(len=*),              intent(in)            :: field      !< Field or expression.
+   integer(I4P),                  intent(in),  optional :: normal     !< Axis normal to the plane, 1 to 3.
+   real(R8P),                     intent(in),  optional :: position   !< Position along it.
+   integer(I4P),                  intent(in),  optional :: points     !< Most points along an axis.
+   character(len=*),              intent(in),  optional :: title      !< Key title.
+   real(R8P),                     intent(in),  optional :: levels(:)  !< Contour levels.
+   character(len=*),              intent(in),  optional :: contour_lc !< Contour color, black if absent.
+   real(R8P),                     intent(in),  optional :: contour_lw !< Contour width, 1 if absent.
+   real(R8P),                     intent(in),  optional :: body(:,:)  !< Outline of a solid (2, point), closed.
+   character(len=*),              intent(in),  optional :: body_lc    !< Its color, dark gray if absent.
+   logical,                       intent(in),  optional :: equal      !< Equal units along x and y.
+   integer(I4P),                  intent(out), optional :: iostat     !< 0 on success; absent, a failure stops.
+   character(len=:), allocatable, intent(out), optional :: iomsg      !< Error message, empty on success.
+   type(mesh_plane)                                     :: plane      !< Plane.
+   real(R8P), allocatable                               :: cx(:), cy(:) !< Contour lines.
+   character(len=:), allocatable                        :: message    !< Error message.
+   character(len=:), allocatable                        :: color      !< A color.
+   real(R8P)                                            :: width      !< Contour width.
+   logical                                              :: same_units !< Equal units.
+   integer(I4P)                                         :: ios        !< Status.
+
+   call slice_field(mesh, field, plane, normal, position, points, ios, message)
+   if (present(iostat)) iostat = ios
+   if (present(iomsg)) iomsg = message
+   if (ios /= 0_I4P) then
+      if (.not. present(iostat)) error stop 'foresight: mesh_slice: the field cannot be drawn'
+      return
+   endif
+   call self%image(plane%values, plane%x(1_I4P), plane%x(2_I4P), title=title)
+   if (present(levels)) then
+      color = 'black'
+      if (present(contour_lc)) color = contour_lc
+      width = 1.0_R8P
+      if (present(contour_lw)) width = contour_lw
+      call plane_contours(plane, levels, cx, cy)
+      if (size(cx) > 0) call self%plot(cx, cy, with='lines', lc=color, lw=width)
+   endif
+   if (present(body)) then
+      color = '#4d4d4d'
+      if (present(body_lc)) color = body_lc
+      call self%plot(body(1, :), body(2, :), with='filledcurves', lc=color, fs='solid 1')
+   endif
+   same_units = .true.
+   if (present(equal)) same_units = equal
+   if (same_units) call self%set_size(ratio=-1.0_R8P)
+   endsubroutine mesh_slice
+
+   subroutine plane_contours(plane, levels, cx, cy)
+   !< The contour lines of the values on a plane, NaN between two lines.
+   type(mesh_plane),       intent(in)  :: plane       !< Plane.
+   real(R8P),              intent(in)  :: levels(:)   !< Levels.
+   real(R8P), allocatable, intent(out) :: cx(:)       !< Abscissae.
+   real(R8P), allocatable, intent(out) :: cy(:)       !< Ordinates.
+   type(contour_object)                :: settings    !< Settings.
+   real(R8P), allocatable              :: gx(:,:), gy(:,:) !< Points.
+   real(R8P), allocatable              :: x(:), y(:)  !< Their coordinates.
+   real(R8P), allocatable              :: cz(:)       !< Level of each row.
+   real(R8P), allocatable              :: chunk_level(:) !< Level of each line.
+   logical,   allocatable              :: new_level(:) !< First line of a level.
+   logical,   allocatable              :: defined(:,:) !< Points with a value.
+   integer(I4P)                        :: i, j        !< Counters.
+
+   x = plane%x(1_I4P)
+   y = plane%x(2_I4P)
+   allocate(gx(plane%n(1), plane%n(2)), gy(plane%n(1), plane%n(2)), defined(plane%n(1), plane%n(2)))
+   do j = 1_I4P, plane%n(2)
+      do i = 1_I4P, plane%n(1)
+         gx(i, j) = x(i)
+         gy(i, j) = y(j)
+         defined(i, j) = ieee_is_finite(plane%values(i, j))
+      enddo
+   enddo
+   settings%levels_kind = LEVELS_DISCRETE
+   allocate(settings%list(size(levels)))
+   settings%list = levels
+   call contour_lines(gx, gy, plane%values, defined, defined, settings, .false., cx, cy, cz, chunk_level, new_level)
+   endsubroutine plane_contours
 
    subroutine rgbimage(self, red, green, blue, x, y, title, alpha)
    !< Image of the colors `red`, `green`, `blue` (and `alpha`, opaque if absent) per pixel (column, row), 0 to 255, as

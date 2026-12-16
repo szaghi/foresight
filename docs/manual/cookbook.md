@@ -1701,6 +1701,33 @@ palette](/guide/gnuplot/styles#colors-per-point-and-from-the-palette).
 `rgbimage` (`x:y:r:g:b`) and `rgbalpha` (`x:y:r:g:b:a`) color each pixel directly, components 0 to 255 (`set rgbmax 1`
 for fractions), without palette nor color box.
 
+## CFD fields
+
+### A field of an AMR mesh, from a solver
+
+The blocks of a solver, given to foresight from its arrays, and an expression of its fields on their plane, whatever the
+refinement levels: an image, contours, the body. No file and no library: see [CFD Fields](/guide/mesh).
+
+<<< @/examples/snippets/cb_mesh-mesh.f90{fortran}
+
+Each block with its corner, its spacing, its cells and its fields, ghosts included:
+
+<<< @/examples/snippets/cb_mesh-block.f90{fortran}
+
+The figure:
+
+<<< @/examples/snippets/cb_mesh-figure.f90{fortran}
+
+<Plot name="cb_mesh" svg :width="620" :height="520" />
+
+### Values along a line of a mesh
+
+From the top of the cylinder up, through three changes of level, against the exact solution:
+
+<<< @/examples/snippets/cb_mesh-line.f90{fortran}
+
+<Plot name="cb_mesh_line" svg :width="560" :height="320" />
+
 ## 3D plots
 
 ### A surface in 3D

@@ -70,6 +70,24 @@ call slice_field(mesh, 'r', plane, normal=3_I4P, position=0.25_R8P, iostat=iosta
 - A 2D run has one slice, its middle layer of cells, taken as they are: no `normal` nor `position` needed.
 - A point in no block is NaN, a hole in the plot.
 
+## A figure
+
+`fig%mesh_slice` takes the same arguments and draws the slice: the image of the values, colored by `set_palette` over
+`set_cbrange`, the contour lines of `levels`, and the outline of a solid, filled over its cells.
+
+```fortran
+call fig%set_palette('viridis')
+call fig%set_cbrange(-3._R8P, 1._R8P)
+call fig%mesh_slice(mesh, '1 - (u**2 + v**2)', levels=[-2._R8P, -1._R8P, 0._R8P], body=body, iostat=iostat, iomsg=iomsg)
+call fig%save('cp.html')
+```
+
+<Plot name="cb_mesh" svg :width="620" :height="520" />
+
+The whole program is in the [cookbook](/manual/cookbook#a-field-of-an-amr-mesh-from-a-solver). The cells inside an
+immersed body hold numbers that are no flow: they are under `body`, but they count in the automatic color range, so give
+`set_cbrange`. The units of x and y are equal unless `equal=.false.`.
+
 ## Along a line
 
 ```fortran

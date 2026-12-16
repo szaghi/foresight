@@ -282,6 +282,15 @@ Images, matrices, palettes and named colormaps.
   <Plot name="cb_rgbimage" svg :width="560" :height="400" caption="an RGB image" />
 </div>
 
+## CFD fields
+
+The fields of a simulation on its blocks, refined or not: see [CFD Fields](mesh).
+
+<div class="fs-gallery">
+  <Plot name="cb_mesh" svg :width="620" :height="520" caption="a derived field on four levels of blocks, contours and body" />
+  <Plot name="cb_mesh_line" svg :width="560" :height="320" caption="values along a line across the levels" />
+</div>
+
 ## 3D plots
 
 splot: surfaces, views, hidden lines, pm3d, lighting, contours, voxels, maps.

@@ -6,13 +6,13 @@ program foresight_golden_test
 !< before committing them.
 use, intrinsic :: ieee_arithmetic, only : ieee_negative_inf, ieee_positive_inf, ieee_quiet_nan, ieee_value
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
-use foresight, only : figure_object, I4P, R8P
+use foresight, only : figure_object, I4P, mesh_object, R8P
 
 implicit none
 character(len=*), parameter :: GOLDEN_DIR = 'src/tests/goldens/' !< Reference files directory.
 character(len=8)            :: update_flag                      !< FORESIGHT_UPDATE_GOLDEN value.
 logical                     :: update                           !< Rewrite the references.
-logical                     :: test_passed(182)                  !< Per-figure outcome.
+logical                     :: test_passed(185)                  !< Per-figure outcome.
 
 call get_environment_variable('FORESIGHT_UPDATE_GOLDEN', update_flag)
 update = trim(update_flag) == '1'
@@ -243,7 +243,86 @@ contains
    ! compression on request (#12 2.4): every PDF stream deflated; the PNG of an svg image at the best effort
    test_passed(181) = check('image_compress.pdf', figure_compressed(streams=.true., effort='fast'))
    test_passed(182) = check('image_best.svg', figure_compressed(streams=.false., effort='best'))
+   ! a field of a mesh of two levels (#14 3.1): its image, contours and the body
+   test_passed(183) = check('mesh_slice.svg', figure_mesh())
+   test_passed(184) = check('mesh_slice.html', figure_mesh())
+   test_passed(185) = check('mesh_slice.pdf', figure_mesh())
    endsubroutine later_checks
+
+   function figure_mesh() result(fig)
+   !< The speed of the potential flow past a cylinder on a 2D mesh: 4 x 4 blocks of 8 x 8 cells over [-1, 1], the four
+   !< around the cylinder refined, 1 ghost layer. Rational numbers only: the same on every compiler.
+   type(figure_object)           :: fig          !< Figure.
+   type(mesh_object)             :: mesh         !< Mesh.
+   real(R8P)                     :: body(2, 73)  !< Cylinder.
+   integer(I4P)                  :: iostat       !< Status.
+   character(len=:), allocatable :: iomsg        !< Message.
+   integer(I4P)                  :: i, j, c, n   !< Counters.
+   real(R8P), parameter          :: PI = 3.14159265358979323846_R8P !< Pi.
+
+   call mesh%init(28_I4P, ['u', 'v'], null_axis=[.false., .false., .true.])
+   n = 0_I4P
+   do j = 0_I4P, 3_I4P
+      do i = 0_I4P, 3_I4P
+         if ((i == 1_I4P .or. i == 2_I4P) .and. (j == 1_I4P .or. j == 2_I4P)) then
+            do c = 0_I4P, 3_I4P
+               n = n + 1_I4P
+               call mesh_block_of(mesh, n, -1.0_R8P + 0.5_R8P * i + 0.25_R8P * modulo(c, 2_I4P), &
+                                  -1.0_R8P + 0.5_R8P * j + 0.25_R8P * (c / 2_I4P), 0.03125_R8P)
+            enddo
+         else
+            n = n + 1_I4P
+            call mesh_block_of(mesh, n, -1.0_R8P + 0.5_R8P * i, -1.0_R8P + 0.5_R8P * j, 0.0625_R8P)
+         endif
+      enddo
+   enddo
+   do i = 1_I4P, 73_I4P
+      body(:, i) = 0.25_R8P * [cos((i - 1) * PI / 36.0_R8P), sin((i - 1) * PI / 36.0_R8P)]
+   enddo
+   call fig%init(width=640_I4P, height=520_I4P)
+   call fig%set_title('squared speed past a cylinder')
+   call fig%set_palette('viridis')
+   call fig%set_cbrange(0.0_R8P, 4.0_R8P)
+   call fig%mesh_slice(mesh, 'u**2 + v**2', levels=[0.5_R8P, 1.0_R8P, 1.5_R8P], contour_lc='white', body=body, &
+                       iostat=iostat, iomsg=iomsg)
+   if (iostat /= 0_I4P) then
+      write(error_unit, '(A)') iomsg
+      error stop 'figure_mesh'
+   endif
+   endfunction figure_mesh
+
+   subroutine mesh_block_of(mesh, n, x0, y0, d)
+   !< Give a block of `figure_mesh` and its fields.
+   type(mesh_object), intent(inout) :: mesh     !< Mesh.
+   integer(I4P),      intent(in)    :: n        !< Block.
+   real(R8P),         intent(in)    :: x0, y0   !< Corner.
+   real(R8P),         intent(in)    :: d        !< Spacing.
+   real(R8P)                        :: u(10, 10, 1), v(10, 10, 1) !< Velocity.
+   real(R8P)                        :: x, y, r2 !< Point.
+   integer(I4P)                     :: ghosts(2, 3) !< Ghosts.
+   integer(I4P)                     :: i, j     !< Counters.
+   integer(I4P)                     :: iostat   !< Status.
+   character(len=:), allocatable    :: iomsg    !< Message.
+   character(len=3)                 :: name     !< Name.
+
+   ghosts = 1_I4P
+   ghosts(:, 3) = 0_I4P
+   do j = 1_I4P, 10_I4P
+      do i = 1_I4P, 10_I4P
+         x = x0 + (i - 1.5_R8P) * d
+         y = y0 + (j - 1.5_R8P) * d
+         r2 = max(x * x + y * y, 0.0625_R8P)
+         u(i, j, 1) = 1.0_R8P - 0.0625_R8P * (x * x - y * y) / (r2 * r2)
+         v(i, j, 1) = -0.125_R8P * x * y / (r2 * r2)
+      enddo
+   enddo
+   write(name, '(I0)') n
+   call mesh%set_block(n, name, [x0, y0, 0.0_R8P], [d, d, 1.0_R8P], [8_I4P, 8_I4P, 1_I4P], ghosts, iostat=iostat, &
+                       iomsg=iomsg)
+   call mesh%set_field(n, 'u', u, iostat, iomsg)
+   call mesh%set_field(n, 'v', v, iostat, iomsg)
+   if (iostat /= 0_I4P) error stop 'mesh_block_of'
+   endsubroutine mesh_block_of
 
    function figure_compressed(streams, effort) result(fig)
    !< The heatmap of `figure_image`, compressed as asked (`set_compression`).
