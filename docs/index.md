@@ -102,7 +102,7 @@ features:
       width: 44
       height: 44
     title: Library and command line
-    details: Call fig%plot from your solver, or run scripts from the shell. The command line is a thin shell over the interpreter the library exposes, so a program runs a script too.
+    details: Call fig%plot from your solver, or run scripts from the shell. The command line is a thin shell over the interpreter the library exposes, so a program runs a script too. Slices, lines and contours of the fields of a block-structured simulation (AMR too), from its arrays or its HDF5 files.
     link: /guide/library
     linkText: Fortran library
   - icon:

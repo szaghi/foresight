@@ -13,6 +13,12 @@
                                                 its closed form. MESH_DUMP is the command that runs mesh_dump, WORK a
                                                 directory for the files
 
+  check_mesh.py script ADAM FORESIGHT RUN GHOSTS
+                                                G3: every checkpoint of a 2D run (RUN: its directory and the start of its
+                                                file names), the laplacian of the density by a script of foresight
+                                                (`plot ... mesh step N ... with table`) against shadowgraph.py's. FORESIGHT
+                                                is the command that runs it, built with HDF5
+
 CHECKPOINT is a rank's file of MOTIOn's XH5F format; GHOSTS the ghost layers it holds. DUMP is written by
 scripts/mesh_dump.F90, built with the objects of a tests-*-hdf5 mode:
 
@@ -29,6 +35,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import h5py
@@ -108,12 +115,18 @@ def slice_of(r: Reader):
     return r.take("<f8", int(n.prod())).reshape(n[::-1]).T, lo, d
 
 
-def check_reference(adam: str, command: str, checkpoint: str, g: int, work: str) -> int:
-    """Slices against shadowgraph.py's images and closed form, the pressure against theory."""
-    sys.dont_write_bytecode = True  # nothing is written in ADAM's tree
+def shadowgraph_module(adam: str):
+    """ADAM's iris/scripts/shadowgraph.py; nothing is written in its tree."""
+    sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location("shadowgraph", Path(adam) / "iris/scripts/shadowgraph.py")
     sg = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sg)
+    return sg
+
+
+def check_reference(adam: str, command: str, checkpoint: str, g: int, work: str) -> int:
+    """Slices against shadowgraph.py's images and closed form, the pressure against theory."""
+    sg = shadowgraph_module(adam)
     out, status = Path(work), 0
     run, step = Path(checkpoint).parent, int(re.search(r"-(\d{9})-proc", checkpoint).group(1))
     for kind, field in (("density", "r"), ("schlieren", "grad(r)"), ("shadowgraph", "laplacian(r)")):
@@ -144,8 +157,35 @@ def check_reference(adam: str, command: str, checkpoint: str, g: int, work: str)
     return int(status)
 
 
+def check_script(adam: str, command: str, run: str, g: int) -> int:
+    """The shadowgraphs of a script on every checkpoint of a run, against shadowgraph.py's."""
+    sg = shadowgraph_module(adam)
+    folder, name, worst, status = Path(run).parent, Path(run).name, 0.0, 0
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        script, table = Path(tmp) / "t.gp", Path(tmp) / "t.dat"
+        for step in sg.steps(folder):
+            want, _, _ = sg.image_of_run(folder, step, "shadowgraph", "z", [])
+            script.write_text(
+                f"set table '{table}'\nplot '{folder}/{name}' mesh step {step} ghosts {g} null z field 'laplacian(r)' "
+                "using (sprintf('%.17g', $3)) with table\nunset table\n"
+            )
+            table.unlink(missing_ok=True)
+            subprocess.run([*shlex.split(command), str(script)], check=True, stdout=subprocess.DEVNULL)
+            got = np.array([ln.strip().strip('"') for ln in table.read_text().splitlines() if ln.strip() and ln[0] != "#"], float)
+            err = np.abs(got.reshape(want.shape[::-1]).T - want).max() / np.abs(want).max() if got.size == want.size else np.inf
+            ok = err <= 1e-12
+            status |= not ok
+            worst = max(worst, err)
+            print(f"{'ok  ' if ok else 'FAIL'} iteration {step}: {len(sg.read_blocks(folder, step, g))} blocks, {want.shape[0]} x "
+                  f"{want.shape[1]} points, largest difference {err:.2e} of the largest value")
+    print(f"{'ok  ' if status == 0 else 'FAIL'} laplacian(r) by a script, worst {worst:.2e}")
+    return int(status)
+
+
 def main() -> int:
     """Entry point."""
+    if len(sys.argv) == 6 and sys.argv[1] == "script":
+        return check_script(sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]))
     if len(sys.argv) == 7 and sys.argv[1] == "reference":
         return check_reference(sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6])
     if len(sys.argv) == 5 and sys.argv[1] == "blocks":

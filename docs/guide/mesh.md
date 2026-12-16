@@ -99,6 +99,13 @@ The same on the files of a run, with no program: `mesh` after a file name in `pl
 Its options are in [Fields of a simulation](gnuplot/data#fields-of-a-simulation), the steps in
 [D8. The fields of a simulation](/manual/paths/d-fields-3d/08-simulation-fields).
 
+A shadowgraph is the laplacian of the density. Three moments of a shock passing a wedge, figure 241 of Van Dyke's *An
+Album of Fluid Motion* computed by ADAM, from its files on up to 1708 blocks:
+
+<<< @/examples/mesh/shadowgraph.gp{gnuplot}
+
+<Plot name="../mesh/shadowgraph" svg :width="960" :height="330" caption="a shock of Mach number 1.5 passing a wedge" />
+
 With `step last` in place of a file, the newest complete checkpoint of a run: under `--watch` the figure follows a
 simulation, see [Watching the fields](monitoring#watching-the-fields). From Fortran, `find_step(run, STEP_LAST, file,
 found, iostat, iomsg)` gives the file.
@@ -168,11 +175,12 @@ call checkpoint%load(mesh, [mesh%field_index('r')], wanted, iostat, iomsg)   ! w
 `src/tests/foresight_mesh_test.F90` checks the mesh, the files, the slices, the lines and the derivatives on small meshes
 of two levels, with gfortran, nvfortran and ifx. `scripts/check_mesh.py` compares foresight with other codes on a
 checkpoint of [ADAM](https://github.com/szaghi/adam)'s FLUME solver, the steady shock of a 10° wedge at Mach 1.96 (256
-blocks on 6 ranks):
+blocks on 6 ranks), and on a run of the figure above:
 
 | foresight | against | Difference |
 |---|---|---|
 | the blocks and their values | h5py | none, bitwise |
 | `r`, `grad(r)`, `laplacian(r)` on the plane, 512 x 256 points | ADAM's own Python script for schlieren and shadowgraphs | 0, 0 and 5e-16 of the largest value |
+| `laplacian(r)` by a script, every checkpoint of the shock above (19 of 190 to 1708 blocks, 1024 x 768 points) | the same script | 1.2e-15 of the largest value |
 | the pressure behind the shock | the oblique shock relations, 1.6963 | 1.69654 |
 | a slice of a Gaussian across two levels | its formula | 3.3e-5 (relative, L2) |

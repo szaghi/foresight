@@ -10,11 +10,16 @@ flowchart TD
     SCRIPT["foresight_script<br/>gnuplot subset interpreter"] --> TOKENS["foresight_tokens<br/>lexer"]
     SCRIPT --> DATA["foresight_datafile<br/>data files"]
     DATA --> EXPR["foresight_expression<br/>using expressions"]
+    SCRIPT --> MESH["foresight_mesh_source<br/>CFD fields of a script"]
+    MESH --> XH5F["foresight_mesh_xh5f<br/>MOTIOn's HDF5 files"]
+    MESH --> FIELDS["foresight_mesh_fields / _slice<br/>derived fields, planes, lines"]
+    FIELDS --> EXPR
     SCRIPT --> SMOOTH["foresight_smooth<br/>smooth filters"]
     SCRIPT --> CALC["foresight_fit / _stats<br/>fit, stats"]
     EXPR --> MATH["foresight_mathlib<br/>special functions"]
     SCRIPT --> FIG
     USER["your Fortran code"] --> FIG
+    USER --> FIELDS
     FIG["foresight_figure<br/>panels, gnuplot-like API"] --> AXES
     AXES["foresight_axes<br/>layout, key, series drawing"] --> AXIS["foresight_axis<br/>ranges, autoscale"]
     AXES --> SERIES["foresight_series / _style"]
@@ -52,6 +57,11 @@ flowchart TD
   tick placement and labels, number formatting, the seven-segment cells a readout format makes and the segments a value
   lights, the palettes from a value to a color (gnuplot's formulae, gradients and cubehelix; the tables of the named
   palettes, generated); gnuplot's enhanced text and the font metrics of its layout.
+- **CFD fields** (`foresight_mesh` and its extensions): the blocks of a solver in memory, with their ghosts and fields,
+  given by the solver or read by `foresight_mesh_xh5f`, the only module that uses HDF5, through VTKFortran's bindings
+  (stubs in a build without it); `foresight_mesh_fields` evaluates an expression of the fields block by block, its
+  derivatives included, `foresight_mesh_slice` composes the blocks a plane or a line crosses on one grid. None of them
+  draws: a slice is an image like any other, and in a script `foresight_mesh_source` turns it into rows of numbers.
 - **Devices** (`foresight_backend` and its extensions): an abstract drawing interface with two coordinate spaces —
   page pixels for decorations, the unit square of the plot area for data. Readouts are a semantic primitive
   (`readout`, `readout_extent`), not polygons: each device draws digits its own way, hexagons in SVG, `_` and `|` in
