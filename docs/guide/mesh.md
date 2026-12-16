@@ -129,3 +129,17 @@ call checkpoint%load(mesh, [mesh%field_index('r')], wanted, iostat, iomsg)   ! w
   overlap, too many leave no two of them touching. With a single block nothing can show it.
 - The time is read from the XDMF file, NaN if there is none; the iteration from the HDF5 files.
 - One value per cell: a vector saved as one dataset of four dimensions is refused.
+
+## How it is checked
+
+`src/tests/foresight_mesh_test.F90` checks the mesh, the files, the slices, the lines and the derivatives on small meshes
+of two levels, with gfortran, nvfortran and ifx. `scripts/check_mesh.py` compares foresight with other codes on a
+checkpoint of [ADAM](https://github.com/szaghi/adam)'s FLUME solver, the steady shock of a 10° wedge at Mach 1.96 (256
+blocks on 6 ranks):
+
+| foresight | against | Difference |
+|---|---|---|
+| the blocks and their values | h5py | none, bitwise |
+| `r`, `grad(r)`, `laplacian(r)` on the plane, 512 x 256 points | ADAM's own Python script for schlieren and shadowgraphs | 0, 0 and 5e-16 of the largest value |
+| the pressure behind the shock | the oblique shock relations, 1.6963 | 1.69654 |
+| a slice of a Gaussian across two levels | its formula | 3.3e-5 (relative, L2) |
