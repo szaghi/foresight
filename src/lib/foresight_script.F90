@@ -7971,7 +7971,7 @@ contains
             return
          endif
       elseif (is_word(filter, CURVE_MODES)) then
-         call curve_filter
+         call curve_filter(x, y)
          if (iostat /= 0_I4P) return
       elseif (filter == 'path') then
          call path_filter
@@ -9933,9 +9933,13 @@ contains
       enddo
       endsubroutine variable_colors
 
-      subroutine curve_filter
+      subroutine curve_filter(x, y)
       !< The curve smoothing of the item (csplines, acsplines, bezier, sbezier, kdensity) into (x, y): `set samples`
       !< points, over the x range (fixed, inline, else the data's), acsplines weighted by a third column (1 without).
+      !< `x` and `y` are the host's, passed: by host association, nvfortran 26.9 lost their new size in `plot_items`
+      !< once a plot command has two items (szaghi/foresight#3).
+      real(R8P), allocatable, intent(inout) :: x(:) !< Abscissae: the samples.
+      real(R8P), allocatable, intent(inout) :: y(:) !< Ordinates: the smoothed curve.
       real(R8P), allocatable        :: weights(:) !< acsplines weights.
       character(len=:), allocatable :: problem    !< Smoothing problem.
       real(R8P)                     :: lo         !< Smallest abscissa sampled.
