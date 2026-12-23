@@ -25,7 +25,15 @@ finish() {
 
 fobis fetch # the fobos [dependencies], as scripts/ci/matrix.sh
 
-fobis build --mode "tests-$TOOLCHAIN_FAMILY" 2>&1 | tee build.log
+# the runner's 4 processors, as scripts/ci/matrix.sh: the template's 10 jobs ran 10 LFortran compiles at once, each
+# test program with the whole library (2 to 2.7 GB), and the runner ran out of memory. The submodules first: LFortran
+# compiles a program with the procedures of the submodules it reaches, and FoBiS does not order a program after
+# them (with 4 jobs foresight_golden_test came before foresight_mathfont_lookup: undefined at the link)
+: > build.log
+for submodule in $(grep -l '^submodule' src/lib/*.F90); do
+  fobis build --mode "tests-$TOOLCHAIN_FAMILY" -j 4 --target "$submodule" >> build.log 2>&1
+done
+fobis build --mode "tests-$TOOLCHAIN_FAMILY" -j 4 2>&1 | tee -a build.log
 build_rc=${PIPESTATUS[0]}
 if [[ "$build_rc" -ne 0 ]]; then
   echo "::warning title=$TOOLCHAIN build failed::fobis build --mode tests-$TOOLCHAIN_FAMILY exited $build_rc ($compiler)"

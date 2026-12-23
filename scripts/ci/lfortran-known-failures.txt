@@ -16,9 +16,12 @@
 #   assumed-shape dummy of size 3, its actual allocated; a plain `expression_end(tokens, i)` there works). Not reduced:
 #   copies of the line with the token type, expression_end and its internal function, in one file or split into
 #   modules, with move_alloc, a host-associated internal procedure, the enclosing loop and block, all pass.
+#
+# Not built (fobos [tests-lfortran] exclude): foresight_device_test. LFortran 0.71 leaves foresight_mathfont's procedures
+# undefined at its link, and its run_file aborts on the gallery's cb_hist_groups.gp (corrupted size vs. prev_size,
+# without draw). Neither reduced.
 foresight_script_test     inquire-exist-element  lfortran#18576
 foresight_info_test       false-unallocated      plot_items: tokens(i:expression_end(tokens, i)), not reduced
 foresight_multiplot_test  false-unallocated      the same
 foresight_save_test       false-unallocated      the same
 foresight_golden_test     function-twice         lfortran#20749: add_object, color_op, pair() in concatenations
-foresight_device_test     heap-corruption        cb_hist_groups.gp aborts (corrupted size vs. prev_size) in run_file, without draw; LFortran 0.71, not reduced

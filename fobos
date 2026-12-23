@@ -104,10 +104,14 @@ template  = template-static-intel-debug
 build_dir = exe
 src          = src/lib/ src/tests/
 
+# foresight_device_test is left out: LFortran 0.71 does not link it (foresight_mathfont's procedures undefined in the
+# program, which it compiles with the whole library), and its run_file aborts on cb_hist_groups.gp (heap corruption,
+# without draw); scripts/ci/lfortran-known-failures.txt
 [tests-lfortran]
 template  = template-static-lfortran
 build_dir = exe
 src       = src/lib/ src/tests/
+exclude   = src/tests/foresight_device_test.F90
 
 [tests-nvf]
 template  = template-static-nvf
