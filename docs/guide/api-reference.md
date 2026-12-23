@@ -21,6 +21,7 @@ npm run docs:api      # formal generate --mirror-sources --diagrams --project fo
 | Entity | Module | Purpose |
 |---|---|---|
 | `figure_object` | `foresight_figure` | figure with the gnuplot-like API — see [Fortran Library](library) |
+| `backend_object`, `axes_view` | `foresight_backend` | the abstract output device and the panel it opens, for a device of the program's (`fig%draw(device)`) — see [Your own device](output-formats#your-own-device) |
 | `script_object` | `foresight_script` | gnuplot subset interpreter — see [Scripts from Fortran](library#scripts-from-fortran) |
 | `fit`, `fit_report`, `fit_result`, `fit_settings`, `model_function` | `foresight_fit` | gnuplot's `fit` for Fortran models — see [Fitting a model](library#fitting-a-model) |
 | `stats`, `stats_report`, `stats_result`, `stats_column` | `foresight_stats` | gnuplot's `stats` of arrays — see [Statistics](library#statistics) |

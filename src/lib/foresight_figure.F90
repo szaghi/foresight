@@ -163,6 +163,7 @@ type :: figure_object
       procedure, pass(self) :: set_zrange      !< gnuplot `set zrange`.
       procedure, pass(self) :: set_ztics       !< gnuplot `set ztics`.
       procedure, pass(self) :: save            !< Render to a file; the format follows the extension.
+      procedure, pass(self) :: draw            !< Render on a device given by the caller.
       procedure, pass(self) :: measure         !< Lay out without output: the axes' ranges (gnuplot `unknown`).
       procedure, pass(self) :: information     !< What a document needs of the figure saved to a file.
       procedure, pass(self) :: alt_text        !< The figure's alternative text.
@@ -736,6 +737,26 @@ contains
    if (present(iomsg)) iomsg = trim(message)
    if (status /= 0_I4P .and. .not. present(iostat)) error stop 'foresight: '//trim(message)
    endsubroutine report
+
+   subroutine draw(self, backend, iostat, iomsg)
+   !< Render the figure on `backend`, a device of the caller's: an extension of `backend_object` (exported by
+   !< `foresight`) whose primitives receive the page `save` would write. The device gets the figure's theme and an
+   !< empty file name in `begin_page`: where the page goes is the device's business (a window, a buffer, a count).
+   !<
+   !< A failure the device records (`backend_object`'s `iostat` and `iomsg`) stops the program, or, with `iostat`, is
+   !< returned: not 0, with its message in `iomsg`.
+   class(figure_object),          intent(inout)         :: self    !< Figure.
+   class(backend_object),         intent(inout)         :: backend !< Output device.
+   integer(I4P),                  intent(out), optional :: iostat  !< 0 on success; absent, a failure stops.
+   character(len=:), allocatable, intent(out), optional :: iomsg   !< Error message, empty on success.
+   integer(I4P)                                         :: status  !< Status of the page.
+   character(len=1024)                                  :: message !< Its message.
+
+   call self%ensure_panels
+   backend%theme = self%theme
+   call self%render(backend, '', status, message)
+   call report(status, message, iostat, iomsg)
+   endsubroutine draw
 
    subroutine measure(self)
    !< Lay the figure out as `save` would, keeping nothing: the panels' axes get their ranges and ticks (gnuplot's

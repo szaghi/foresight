@@ -208,3 +208,36 @@ The compression is foresight's own (`foresight_deflate`): the same figure gives 
 
 Every file output is written to `<file>.tmp` and renamed over `<file>` when complete (POSIX `rename`), so a browser,
 an editor or a copy never sees a partial file.
+
+## Your own device
+
+A program can draw a figure on a device of its own, a window or a buffer, instead of a file: `fig%draw(device)` lays
+the page out as `save` does and gives it to `device`, an extension of `backend_object` (exported by `foresight`, with
+`axes_view`, which `begin_axes` receives).
+
+```fortran
+use foresight, only : axes_view, backend_object, figure_object
+type, extends(backend_object) :: my_device
+contains
+  procedure :: begin_page, end_page, begin_axes, end_axes, rect, polyline, text  ! ... every deferred procedure
+endtype my_device
+
+type(figure_object) :: fig
+type(my_device)     :: device
+call fig%plot(x, y)
+call fig%draw(device)               ! a failure the device records stops the program
+call fig%draw(device, iostat=stat)  ! or is returned, with iomsg
+```
+
+The device implements the 24 deferred procedures of `backend_object` (`src/lib/foresight_backend.F90` documents each):
+the page, panel and group brackets; primitives in pixels (`rect`, `polyline`, `dots`, `polygon`, `image`, `text`,
+`readout`), with the origin at the top left; primitives in the plot area's unit square (`data_polyline`, `data_dots`,
+`data_bars`, `data_polygon`, `data_image`, `data_arrows`, `data_label`), between `begin_plot_area` and `end_plot_area`;
+`text_width` and `readout_extent`, which the layout asks. Colours are SVG colour strings and dashes SVG dash arrays.
+The optional hooks (`rotates_text`, `row_height`, `char_cell`, `canvas_inset`, `hover`, `pixmap`, ...) have defaults
+a device may override.
+
+`draw` gives the device the figure's theme, and an empty file name in `begin_page`: where the page goes is the
+device's business. A failure the device records in `iostat` and `iomsg` (components of `backend_object`, the first one
+kept: `failed`) is what `draw` returns. `src/tests/foresight_device_test.F90` is a complete device: the SVG device extended to count
+its primitives, which draws each gallery script and compares the page with `save`'s, byte for byte.

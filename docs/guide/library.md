@@ -41,6 +41,7 @@ A fresh `figure_object` needs no initialisation. `init` resets it to the gnuplot
 | `set_zrange([min], [max])`, `set_zlabel(label)`, `set_ztics([step], [start], [end], [positions], [labels], [minor], [add])` | `set zrange`, `set zlabel`, `set ztics` of the 3D plots |
 | `clear()` | the replacement done by a new `plot` |
 | `save(file[, info][, iostat][, iomsg])` | `set output` + render; `info` returns what a document needs ([below](#what-a-document-needs)), `iostat` whether the file was written ([Errors](#errors)) |
+| `draw(device[, iostat][, iomsg])` | render on a device of the program's, an extension of `backend_object` ([Your own device](output-formats#your-own-device)) |
 | `set_caption(caption)` | `set caption "..."` (a foresight extension): the caption a document gives the figure, not drawn |
 | `set_title(title)`, `set_xlabel(label)`, `set_ylabel(label)`, `set_y2label(label)`, `set_x2label(label)` | `set title`, `set xlabel`, `set ylabel`, `set y2label`, `set x2label` |
 | `set_page_size(width, height[, units])` | the page size in `px` (the default), `in`, `cm` or `pt` (96 px to the inch, as the PDF's 0.75 pt per pixel), as `set terminal pdfcairo size 8.5cm,6cm` |

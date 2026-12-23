@@ -21,3 +21,4 @@ foresight_info_test       false-unallocated      plot_items: tokens(i:expression
 foresight_multiplot_test  false-unallocated      the same
 foresight_save_test       false-unallocated      the same
 foresight_golden_test     function-twice         lfortran#20749: add_object, color_op, pair() in concatenations
+foresight_device_test     heap-corruption        cb_hist_groups.gp aborts (corrupted size vs. prev_size) in run_file, without draw; LFortran 0.71, not reduced

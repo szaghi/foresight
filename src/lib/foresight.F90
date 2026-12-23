@@ -3,6 +3,7 @@ module foresight
 !< foresight, FORtran Easy Svg Interactive Gnuplot-like Html Tool.
 !<
 !< Library entry point: re-exports the public API of all foresight modules.
+use foresight_backend, only : axes_view, backend_object
 use foresight_figure, only : figure_info, figure_object
 use foresight_fit, only : fit, fit_report, fit_result, fit_settings, model_function
 use foresight_fingerprint, only : file_fingerprint
@@ -22,6 +23,9 @@ private
 ! expose foresight figure (gnuplot-like API)
 public :: figure_info
 public :: figure_object
+! expose the abstract output device, for a device of the caller's (figure_object%draw)
+public :: axes_view
+public :: backend_object
 ! expose gnuplot's fit (Marquardt-Levenberg) for Fortran models
 public :: fit
 public :: fit_report
