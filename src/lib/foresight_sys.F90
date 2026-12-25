@@ -9,9 +9,10 @@ module foresight_sys
 !< `publish_file` closes a file written under a temporary name and renames it over the published one, unless writing
 !< it failed: the published one is then left as it was.
 !<
-!< @note POSIX only for now: `rename` replaces an existing destination atomically on POSIX, whereas on Windows the C
-!< runtime `rename` fails if the destination exists; `nanosleep` and `popen` are POSIX. The `timespec` layout assumes an LP64 ABI
-!< (`time_t` and `long` both 64 bit), true on Linux and macOS x86_64/aarch64.
+!< @note `rename_file` replaces an existing destination: atomically on POSIX (`rename`); on Windows (`_WIN32`) by
+!< `MoveFileExA(..., MOVEFILE_REPLACE_EXISTING)`, the C runtime's `rename` failing there when the destination exists.
+!< `nanosleep` and `popen` are POSIX (MinGW provides both). The `timespec` layout assumes an LP64 ABI (`time_t` and
+!< `long` both 64 bit), true on Linux and macOS x86_64/aarch64.
 use, intrinsic :: iso_c_binding, only : c_associated, c_char, c_int, c_long, c_null_char, c_ptr, c_size_t
 use penf, only : I4P, I8P
 
@@ -29,6 +30,17 @@ type, bind(C) :: timespec
 endtype timespec
 
 interface
+#ifdef _WIN32
+   function c_move_file_ex(old, new, flags) result(ok) bind(C, name='MoveFileExA')
+   !< Win32 `BOOL MoveFileExA(LPCSTR old, LPCSTR new, DWORD flags)` (kernel32).
+   import :: c_char, c_int
+   character(kind=c_char), intent(in)        :: old(*) !< Old path, null-terminated.
+   character(kind=c_char), intent(in)        :: new(*) !< New path, null-terminated.
+   integer(c_int),         intent(in), value :: flags  !< MOVEFILE_* flags.
+   integer(c_int)                            :: ok     !< Nonzero on success.
+   endfunction c_move_file_ex
+#endif
+
    function c_rename(old, new) result(ierr) bind(C, name='rename')
    !< C `int rename(const char *old, const char *new)`.
    import :: c_char, c_int
@@ -234,14 +246,23 @@ contains
    subroutine rename_file(old, new, iostat)
    !< Rename (move) file `old` to `new`, replacing `new` if it exists.
    !<
-   !< On POSIX the replacement is atomic: a concurrent reader sees either the old or the new `new`, never a partial file.
-   !< Both paths must be on the same filesystem.
+   !< On POSIX the replacement is atomic: a concurrent reader sees either the old or the new `new`, never a partial file;
+   !< both paths must be on the same filesystem. On Windows (`_WIN32`) `MoveFileExA` replaces `new` (not atomically
+   !< for a reader that has it open, which then makes the move fail).
    character(len=*), intent(in)            :: old    !< Current path.
    character(len=*), intent(in)            :: new    !< Target path.
    integer(I4P),     intent(out), optional :: iostat !< 0 on success, non-zero on failure; if absent, failure stops.
    integer(c_int)                          :: ierr   !< C return code.
+#ifdef _WIN32
+   integer(c_int), parameter               :: MOVEFILE_REPLACE_EXISTING = 1_c_int !< Replace an existing `new`.
+   integer(c_int), parameter               :: MOVEFILE_COPY_ALLOWED = 2_c_int     !< Across volumes: copy, then delete.
 
+   ierr = 0_c_int ! (the C runtime's rename fails on Windows when `new` exists)
+   if (c_move_file_ex(trim(old)//c_null_char, trim(new)//c_null_char, &
+                      ior(MOVEFILE_REPLACE_EXISTING, MOVEFILE_COPY_ALLOWED)) == 0_c_int) ierr = -1_c_int
+#else
    ierr = c_rename(trim(old)//c_null_char, trim(new)//c_null_char)
+#endif
    if (present(iostat)) then
       iostat = int(ierr, I4P)
    elseif (ierr /= 0_c_int) then
