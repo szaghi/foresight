@@ -38,13 +38,19 @@ flowchart TD
 
 ## Layers
 
-- **Interpreter** (`foresight_script`, `foresight_tokens`, `foresight_datafile`, `foresight_expression`,
-  `foresight_smooth`, `foresight_hulls`, `foresight_time`, `foresight_fit`, `foresight_stats`): turns gnuplot
-  statements into calls of the figure API. It lives in the library, so the command line tool is a thin shell and Fortran code can run
-  scripts too. Errors are returned, not stopped on, which lets a watch loop survive a bad cycle.
-- **Model** (`foresight_figure`, `foresight_axes`, `foresight_axis`, `foresight_series`, `foresight_style`,
-  `foresight_theme`, `foresight_annotations`): panels, axes with gnuplot range semantics, series with their style,
-  labels, arrows and objects, the page colors of a theme.
+- **Interpreter** (`foresight_script` facade + sibling modules `foresight_script_state`, `foresight_script_util`,
+  `foresight_script_set_axes`, `foresight_script_set_style`, `foresight_script_annotations`, `foresight_script_binary`,
+  `foresight_script_commands`, `foresight_script_plot`, `foresight_script_plot_helpers`; plus `foresight_tokens`,
+  `foresight_datafile`, `foresight_expression` / `foresight_expression_ops`, `foresight_smooth`, `foresight_hulls`,
+  `foresight_time`, `foresight_fit`, `foresight_stats`): turns gnuplot statements into calls of the figure API. It
+  lives in the library, so the command line tool is a thin shell and Fortran code can run scripts too. Errors are
+  returned, not stopped on, which lets a watch loop survive a bad cycle.
+- **Model** (`foresight_figure`, `foresight_axes` facade + sibling modules `foresight_axes_state`,
+  `foresight_axes_layout`, `foresight_axes_draw`, `foresight_axes_3d`; plus `foresight_axis`, `foresight_series`,
+  `foresight_style`, `foresight_theme`, `foresight_annotations`): panels, axes with gnuplot range semantics, series
+  with their style, labels, arrows and objects, the page colors of a theme. Every non-font-table source module stays
+  under 4,000 LOC using plain sibling modules (no F2008 submodules) so parallel builds scale across cores on all
+  compilers.
 - **3D** (`foresight_view3d`, `foresight_pm3d`, `foresight_contour`, `foresight_dgrid3d`): gnuplot's
   3D transform and layout (graph3d), the pm3d quadrangles in gnuplot's order with its z clipping and lighting
   (pm3d.c), the contour lines (contour.c), the gridding of scattered data (dgrid3d). A 3D view is

@@ -6,7 +6,9 @@ program foresight_golden_test
 !< before committing them.
 use, intrinsic :: ieee_arithmetic, only : ieee_negative_inf, ieee_positive_inf, ieee_quiet_nan, ieee_value
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
-use foresight, only : figure_object, I4P, mesh_object, R8P
+use foresight_figure, only : figure_object
+use foresight_mesh, only : mesh_object
+use penf, only : I4P, R8P
 
 implicit none
 character(len=*), parameter :: GOLDEN_DIR = 'src/tests/goldens/' !< Reference files directory.
@@ -16,7 +18,19 @@ logical                     :: test_passed(185)                  !< Per-figure o
 
 call get_environment_variable('FORESIGHT_UPDATE_GOLDEN', update_flag)
 update = trim(update_flag) == '1'
-test_passed(1) = check('lines.svg', figure_lines())
+! split into batches so nvfortran 26.9 compiles every subprogram at -O2 without hitting F-0007
+call checks_1
+call checks_2
+call checks_3
+call checks_4
+write(output_unit, '(A,177L2)') 'foresight golden checks:', test_passed
+write(output_unit, '(A,L1)') 'Are all tests passed? ', all(test_passed)
+if (.not. all(test_passed)) error stop 1
+
+contains
+   subroutine checks_1
+   !< Golden checks 1 to 50.
+   test_passed(1) = check('lines.svg', figure_lines())
 test_passed(2) = check('semilogy.svg', figure_semilogy())
 test_passed(3) = check('points_reversed.svg', figure_points_reversed())
 test_passed(4) = check('semilogy.html', figure_semilogy())
@@ -71,6 +85,10 @@ test_passed(47) = check('gauges_vfd.svg', figure_gauges(theme='vfd'))
 test_passed(48) = check('radar.svg', figure_radar())
 test_passed(49) = check('rose.svg', figure_rose(.false.))
 test_passed(50) = check('rose_linear.svg', figure_rose(.true.))
+   endsubroutine checks_1
+
+   subroutine checks_2
+   !< Golden checks 51 to 99.
 test_passed(51) = check('polar.svg', figure_polar('plain'))
 test_passed(52) = check('polar_round.svg', figure_polar('round'))
 test_passed(53) = check('polar_round.txt', figure_polar('round'))
@@ -124,15 +142,10 @@ test_passed(96) = check('histogram_layouts.txt', figure_histogram_layouts())
 test_passed(97) = check('annotations.svg', figure_annotations())
 test_passed(98) = check('annotations.txt', figure_annotations())
 test_passed(99) = check('annotations.html', figure_annotations())
-! the later figures in a procedure of their own: nvfortran 26.9 finds the main program too large to compile
-call later_checks
-write(output_unit, '(A,177L2)') 'foresight golden checks:', test_passed
-write(output_unit, '(A,L1)') 'Are all tests passed? ', all(test_passed)
-if (.not. all(test_passed)) error stop 1
+   endsubroutine checks_2
 
-contains
-   subroutine later_checks
-   !< The golden checks from 100 on (nvfortran 26.9: a main program of them all is too large to compile).
+   subroutine checks_3
+   !< Golden checks 100 to 145.
    test_passed(100) = check('annotation_styles.svg', figure_annotation_styles())
    test_passed(101) = check('annotation_styles.txt', figure_annotation_styles())
    test_passed(102) = check('tic_labels_fills.svg', figure_tic_labels_fills())
@@ -195,6 +208,10 @@ contains
    test_passed(143) = check('view3d_polygons.svg', figure_view3d_polygons())
    test_passed(144) = check('view3d_polygons.html', figure_view3d_polygons())
    test_passed(145) = check('view3d_polygons.txt', figure_view3d_polygons())
+   endsubroutine checks_3
+
+   subroutine checks_4
+   !< Golden checks 146 to 185.
    ! PDF (foresight_backend_pdf): uncompressed content, the same bytes on every run (scripts/check_pdf.sh checks them with
    ! qpdf and pdftotext against the SVG goldens of the same figures)
    test_passed(146) = check('lines.pdf', figure_lines())
@@ -247,7 +264,7 @@ contains
    test_passed(183) = check('mesh_slice.svg', figure_mesh())
    test_passed(184) = check('mesh_slice.html', figure_mesh())
    test_passed(185) = check('mesh_slice.pdf', figure_mesh())
-   endsubroutine later_checks
+   endsubroutine checks_4
 
    function figure_mesh() result(fig)
    !< The speed of the potential flow past a cylinder on a 2D mesh: 4 x 4 blocks of 8 x 8 cells over [-1, 1], the four
