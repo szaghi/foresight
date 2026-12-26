@@ -16,7 +16,8 @@ use foresight_dgrid3d, only : dgrid3d_object
 use foresight_font, only : font_object
 use foresight_time, only : now_seconds, strftime
 use foresight_smooth, only : sorted
-use foresight_enhanced, only : has_markup, markup_literal
+use foresight_enhanced, only : has_markup, markup_literal, markup_plain
+use foresight_math, only : has_math
 use foresight_expression, only : expression_host, expression_object
 use foresight_format, only : decimal_of, format_value, int_str, real_str
 use foresight_backend, only : axes_view, backend_object
@@ -43,6 +44,8 @@ use penf, only : I4P, I8P, R4P, R8P
 implicit none
 private
 public :: axes_state
+public :: panels_alt_text
+public :: wall_polygon
 public :: paxis_object
 public :: boxplot_style
 public :: colorbox_object
@@ -508,6 +511,9 @@ type :: axes_state
                                                         !< of the nonlinear x (5, 6) and y (7, 8), of their values.
    logical                          :: nonlinear_x = .false. !< x a nonlinear axis (gnuplot `set nonlinear x`), maps 5, 6.
    logical                          :: nonlinear_y = .false. !< y a nonlinear axis, maps 7, 8.
+   logical                          :: abort_on_error = .true. !< Stop on invalid input; false records status instead.
+   integer(I4P)                     :: err_stat = 0_I4P        !< First recorded error status (0 = ok).
+   character(len=256)               :: err_msg = ''            !< First recorded error message.
    ! last: with a component after it, nvfortran 26.9 -O2 crashed the copies of the panels (multiplot, scripts)
    type(colormap_object), allocatable :: colormaps(:) !< Named colormaps of the series (`colormap` index).
    contains
@@ -3092,5 +3098,152 @@ contains
       right(i) = x(i) + dr
    enddo
    endsubroutine box_edges_of
+
+
+   subroutine wall_polygon(k, fc, fs, lw, obj, err)
+   !< Grid wall `k` (y0, x0, y1, x1, z0) with gnuplot's default style and the options: a module procedure, not an
+   !< internal one of set_wall (nvfortran 26.9 corrupted the figure through one).
+   integer(I4P),                  intent(in)           :: k   !< Wall.
+   character(len=*),              intent(in), optional :: fc  !< Fill color.
+   character(len=*),              intent(in), optional :: fs  !< Fill style words.
+   real(R8P),                     intent(in), optional :: lw  !< Border width [px].
+   type(shape_object),            intent(out)          :: obj !< The wall.
+   character(len=:), allocatable, intent(out)          :: err !< Error message, empty on success.
+   real(R8P), parameter :: CORNERS(3, 4, 5) = reshape([ &
+      0.0_R8P, 0.0_R8P, 0.0_R8P,  0.0_R8P, 0.0_R8P, 1.0_R8P,  1.0_R8P, 0.0_R8P, 1.0_R8P,  1.0_R8P, 0.0_R8P, 0.0_R8P, &
+      0.0_R8P, 0.0_R8P, 0.0_R8P,  0.0_R8P, 1.0_R8P, 0.0_R8P,  0.0_R8P, 1.0_R8P, 1.0_R8P,  0.0_R8P, 0.0_R8P, 1.0_R8P, &
+      0.0_R8P, 1.0_R8P, 0.0_R8P,  1.0_R8P, 1.0_R8P, 0.0_R8P,  1.0_R8P, 1.0_R8P, 1.0_R8P,  0.0_R8P, 1.0_R8P, 1.0_R8P, &
+      1.0_R8P, 0.0_R8P, 0.0_R8P,  1.0_R8P, 0.0_R8P, 1.0_R8P,  1.0_R8P, 1.0_R8P, 1.0_R8P,  1.0_R8P, 1.0_R8P, 0.0_R8P, &
+      0.0_R8P, 0.0_R8P, 0.0_R8P,  1.0_R8P, 0.0_R8P, 0.0_R8P,  1.0_R8P, 1.0_R8P, 0.0_R8P,  0.0_R8P, 1.0_R8P, 0.0_R8P], &
+      [3, 4, 5]) !< Graph corners of each wall, as gnuplot's.
+   character(len=7), parameter :: COLORS(5) = ['#cdb79e', '#228b22', '#cdb79e', '#228b22', '#a0b6cd'] !< gnuplot's
+                                                                                       !< WALL_Y/X/Z_COLOR.
+   character(len=:), allocatable :: bad !< Unknown fill word.
+   integer(I4P)                  :: c   !< Corner.
+   integer(I4P)                  :: m   !< Its column.
+
+   obj%kind = 'polygon'
+   allocate(obj%points(5))
+   do c = 1_I4P, 5_I4P
+      m = 1_I4P + mod(c - 1_I4P, 4_I4P)
+      obj%points(c)%x = CORNERS(1, m, k)
+      obj%points(c)%y = CORNERS(2, m, k)
+      obj%points(c)%z = CORNERS(3, m, k)
+      obj%points(c)%sx = 'graph'
+      obj%points(c)%sy = 'graph'
+      obj%points(c)%sz = 'graph'
+   enddo
+   call fill_style('transparent solid 0.5 border', obj%style, bad)
+   obj%style%color = COLORS(k)
+   if (present(fc)) obj%style%color = fc
+   err = ''
+   if (present(fs)) then
+      call fill_style(fs, obj%style, bad)
+      if (len(bad) > 0) then
+         err = 'foresight: set_wall: unsupported fill style "'//bad//'"'
+         return
+      endif
+   endif
+   obj%style%border_color = 'black'
+   if (present(lw)) obj%style%linewidth = lw
+   obj%layer = 'fb'
+   endsubroutine wall_polygon
+
+   function panels_alt_text(title, enhanced, panels) result(alt)
+   !< Alternative text for `panels` and multiplot `title`.
+   character(len=*),  intent(in)           :: title     !< Multiplot title.
+   logical,           intent(in)           :: enhanced  !< Strip enhanced markup when true.
+   class(axes_state), intent(in), optional :: panels(:) !< Panels.
+   character(len=:), allocatable           :: alt       !< Alternative text.
+   character(len=:), allocatable           :: part      !< A panel's text.
+   character(len=:), allocatable           :: names     !< Key titles.
+   integer(I4P)                            :: n         !< Panels.
+   integer(I4P)                            :: p         !< Panel counter.
+   integer(I4P)                            :: k         !< Series counter.
+
+   alt = ''
+   if (len_trim(title) > 0) alt = 'Figure: '//sentence(title)//' '
+   n = 0_I4P
+   if (present(panels)) n = size(panels, kind=I4P)
+   do p = 1_I4P, n
+      associate(panel => panels(p))
+         if (panel%three_d) then
+            part = 'Surface plot'
+         else
+            part = 'Plot'
+         endif
+         if (n > 1_I4P) part = 'Panel '//trim(str_int(p))//', '//to_lower_first(part)
+         if (allocated(panel%title)) then
+            if (len_trim(panel%title) > 0) part = part//': '//sentence(panel%title)
+         endif
+         if (part(len(part):len(part)) /= '.') part = part//'.'
+         call axis_part(panel%xaxis, 'x')
+         call axis_part(panel%x2axis, 'x2')
+         call axis_part(panel%yaxis, 'y')
+         call axis_part(panel%y2axis, 'y2')
+         if (panel%three_d) call axis_part(panel%zaxis, 'z')
+         call axis_part(panel%cbaxis, 'Color')
+         names = ''
+         if (allocated(panel%series)) then
+            do k = 1_I4P, size(panel%series, kind=I4P)
+               if (.not. allocated(panel%series(k)%title)) cycle
+               if (len_trim(panel%series(k)%title) == 0) cycle
+               if (len(names) > 0) names = names//', '
+               names = names//plain(panel%series(k)%title)
+            enddo
+         endif
+         if (len(names) > 0) part = part//' Series: '//sentence(names)
+      endassociate
+      alt = alt//part//' '
+   enddo
+   alt = trim(alt)
+   if (len(alt) == 0) alt = 'Plot.'
+   contains
+      subroutine axis_part(axis, name)
+      type(axis_object), intent(in) :: axis
+      character(len=*),  intent(in) :: name
+
+      if (.not. allocated(axis%label)) return
+      if (len_trim(axis%label) == 0) return
+      part = part//' '//name//' axis: '//sentence(axis%label)
+      endsubroutine axis_part
+
+      function plain(text) result(out)
+      character(len=*), intent(in)  :: text
+      character(len=:), allocatable :: out
+
+      if (enhanced .and. .not. has_math(text)) then
+         out = trim(adjustl(markup_plain(text)))
+      else
+         out = trim(adjustl(text))
+      endif
+      endfunction plain
+
+      function sentence(text) result(out)
+      character(len=*), intent(in)  :: text
+      character(len=:), allocatable :: out
+
+      out = plain(text)
+      if (len(out) == 0) return
+      if (scan(out(len(out):len(out)), '.!?') == 0) out = out//'.'
+      endfunction sentence
+
+      function to_lower_first(text) result(out)
+      character(len=*), intent(in)  :: text
+      character(len=:), allocatable :: out
+
+      out = text
+      if (len(out) > 0) then
+         if (out(1:1) >= 'A' .and. out(1:1) <= 'Z') out(1:1) = achar(iachar(out(1:1)) + 32)
+      endif
+      endfunction to_lower_first
+
+      function str_int(i) result(out)
+      integer(I4P), intent(in) :: i
+      character(len=12)        :: out
+
+      write(out, '(I0)') i
+      endfunction str_int
+   endfunction panels_alt_text
 
 endmodule foresight_axes_state

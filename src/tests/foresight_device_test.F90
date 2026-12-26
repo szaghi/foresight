@@ -328,6 +328,130 @@ contains
    endsubroutine data_label
 endmodule foresight_device_test_svg
 
+module foresight_device_test_min
+!< Minimal concrete `backend_object` subclass implementing ONLY the 10 deferred core primitives.
+use foresight, only : backend_object, I4P, R8P
+
+implicit none
+private
+public :: minimal_backend
+
+type, extends(backend_object) :: minimal_backend
+   !< Minimal output device overriding only the 10 deferred primitives of `backend_object`.
+   integer(I4P) :: pages = 0_I4P      !< begin_page/end_page balanced count.
+   integer(I4P) :: areas = 0_I4P      !< begin_plot_area/end_plot_area balanced count.
+   integer(I4P) :: polylines = 0_I4P  !< Page polyline calls (including rect/dots/polygon fallbacks).
+   integer(I4P) :: texts = 0_I4P      !< Page text calls.
+   integer(I4P) :: dlines = 0_I4P     !< data_polyline calls (including data_bars/data_arrows fallbacks).
+   integer(I4P) :: ddots = 0_I4P      !< data_dots calls.
+   integer(I4P) :: dpolys = 0_I4P     !< data_polygon calls.
+   contains
+      procedure, pass(self) :: begin_page      => min_begin_page
+      procedure, pass(self) :: end_page        => min_end_page
+      procedure, pass(self) :: polyline        => min_polyline
+      procedure, pass(self) :: text            => min_text
+      procedure, pass(self) :: text_width      => min_text_width
+      procedure, pass(self) :: begin_plot_area => min_begin_plot_area
+      procedure, pass(self) :: end_plot_area   => min_end_plot_area
+      procedure, pass(self) :: data_polyline   => min_data_polyline
+      procedure, pass(self) :: data_dots       => min_data_dots
+      procedure, pass(self) :: data_polygon    => min_data_polygon
+endtype minimal_backend
+
+contains
+   subroutine min_begin_page(self, file, width, height, font_size)
+   class(minimal_backend), intent(inout) :: self
+   character(len=*),       intent(in)    :: file
+   real(R8P),              intent(in)    :: width
+   real(R8P),              intent(in)    :: height
+   real(R8P),              intent(in)    :: font_size
+   self%pages = self%pages + 1_I4P
+   endsubroutine min_begin_page
+
+   subroutine min_end_page(self)
+   class(minimal_backend), intent(inout) :: self
+   self%pages = self%pages + 1_I4P
+   endsubroutine min_end_page
+
+   subroutine min_polyline(self, x, y, color, line_width, dasharray)
+   class(minimal_backend), intent(inout) :: self
+   real(R8P),              intent(in)    :: x(:)
+   real(R8P),              intent(in)    :: y(:)
+   character(len=*),       intent(in)    :: color
+   real(R8P),              intent(in)    :: line_width
+   character(len=*),       intent(in)    :: dasharray
+   self%polylines = self%polylines + 1_I4P
+   endsubroutine min_polyline
+
+   subroutine min_text(self, x, y, string, anchor, sup, rotate, color)
+   class(minimal_backend), intent(inout)        :: self
+   real(R8P),              intent(in)           :: x
+   real(R8P),              intent(in)           :: y
+   character(len=*),       intent(in)           :: string
+   character(len=*),       intent(in)           :: anchor
+   character(len=*),       intent(in), optional :: sup
+   real(R8P),              intent(in), optional :: rotate
+   character(len=*),       intent(in), optional :: color
+   self%texts = self%texts + 1_I4P
+   endsubroutine min_text
+
+   pure function min_text_width(self, string, sup, font_size) result(width)
+   class(minimal_backend), intent(in) :: self
+   character(len=*),       intent(in) :: string
+   character(len=*),       intent(in) :: sup
+   real(R8P),              intent(in) :: font_size
+   real(R8P)                          :: width
+   width = 0.6_R8P * font_size * real(len_trim(string) + len_trim(sup), R8P)
+   endfunction min_text_width
+
+   subroutine min_begin_plot_area(self, x, y, width, height)
+   class(minimal_backend), intent(inout) :: self
+   real(R8P),              intent(in)    :: x
+   real(R8P),              intent(in)    :: y
+   real(R8P),              intent(in)    :: width
+   real(R8P),              intent(in)    :: height
+   self%areas = self%areas + 1_I4P
+   endsubroutine min_begin_plot_area
+
+   subroutine min_end_plot_area(self)
+   class(minimal_backend), intent(inout) :: self
+   self%areas = self%areas + 1_I4P
+   endsubroutine min_end_plot_area
+
+   subroutine min_data_polyline(self, x, y, color, line_width, dasharray)
+   class(minimal_backend), intent(inout) :: self
+   real(R8P),              intent(in)    :: x(:)
+   real(R8P),              intent(in)    :: y(:)
+   character(len=*),       intent(in)    :: color
+   real(R8P),              intent(in)    :: line_width
+   character(len=*),       intent(in)    :: dasharray
+   self%dlines = self%dlines + 1_I4P
+   endsubroutine min_data_polyline
+
+   subroutine min_data_dots(self, x, y, color, diameter, pt, line_width)
+   class(minimal_backend), intent(inout)        :: self
+   real(R8P),              intent(in)           :: x(:)
+   real(R8P),              intent(in)           :: y(:)
+   character(len=*),       intent(in)           :: color
+   real(R8P),              intent(in)           :: diameter
+   integer(I4P),           intent(in), optional :: pt
+   real(R8P),              intent(in), optional :: line_width
+   self%ddots = self%ddots + 1_I4P
+   endsubroutine min_data_dots
+
+   subroutine min_data_polygon(self, x, y, fill, opacity, stroke, line_width, ghost)
+   class(minimal_backend), intent(inout)        :: self
+   real(R8P),              intent(in)           :: x(:)
+   real(R8P),              intent(in)           :: y(:)
+   character(len=*),       intent(in)           :: fill
+   real(R8P),              intent(in)           :: opacity
+   character(len=*),       intent(in)           :: stroke
+   real(R8P),              intent(in)           :: line_width
+   logical,                intent(in), optional :: ghost
+   self%dpolys = self%dpolys + 1_I4P
+   endsubroutine min_data_polygon
+endmodule foresight_device_test_min
+
 !< foresight_device_test, a figure drawn on a device given by the caller (figure_object%draw).
 program foresight_device_test
 !< foresight_device_test, a figure drawn on a device given by the caller (figure_object%draw).
@@ -341,7 +465,8 @@ program foresight_device_test
 !< made by the test, which runs itself there and then removes it; the logs the gallery's pretend solver writes first
 !< (`docs/examples/src/solver.f90`: `run.dat`, `run.csv`) are written by the test. A script that fails is listed and
 !< counted.
-use foresight, only : I4P, R8P, script_object
+use foresight, only : figure_object, I4P, R8P, script_object
+use foresight_device_test_min, only : minimal_backend
 use foresight_device_test_svg, only : counting_svg, NPRIMS, PRIMS
 
 implicit none
@@ -361,6 +486,7 @@ integer(I4P)                  :: checked     !< Scripts whose pages were compare
 integer(I4P)                  :: failed      !< Scripts that did not run.
 integer(I4P)                  :: differ      !< Scripts whose two pages differ.
 integer(I4P)                  :: k           !< Counter.
+logical                       :: min_ok      !< Minimal backend & solver-safe error checks passed.
 
 call get_command_argument(1, argument)
 if (trim(argument) /= '--run') then
@@ -406,12 +532,14 @@ do
 enddo
 close(unit)
 
+call check_minimal_and_errors(min_ok)
 print '(A,I0,A,I0,A,I0)', 'scripts checked ', checked, ', not run ', failed, ', differing ', differ
 do k = 1_I4P, NPRIMS
    print '(A,A,I0)', PRIMS(k), ' ', total(k)
 enddo
-print '(A,L1)', 'Are all tests passed? ', checked > 0_I4P .and. differ == 0_I4P .and. all(total > 0_I4P)
-if (checked == 0_I4P .or. differ > 0_I4P .or. any(total == 0_I4P)) error stop 1
+print '(A,L1)', 'minimal backend and solver-safe errors: ', min_ok
+print '(A,L1)', 'Are all tests passed? ', checked > 0_I4P .and. differ == 0_I4P .and. all(total > 0_I4P) .and. min_ok
+if (checked == 0_I4P .or. differ > 0_I4P .or. any(total == 0_I4P) .or. .not. min_ok) error stop 1
 
 contains
    subroutine solver_logs()
@@ -482,4 +610,85 @@ contains
    read(unit, iostat=iostat) content
    close(unit)
    endfunction bytes
+
+   subroutine check_minimal_and_errors(passed)
+   !< Verify minimal 10-primitive `backend_object` subclassing and solver-safe `set_abort_on_error(.false.)` mode.
+   logical, intent(out)          :: passed !< All checks passed.
+   type(figure_object)           :: fig    !< Figure.
+   type(minimal_backend)         :: mdev   !< 10-primitive minimal backend.
+   real(R8P)                     :: x(3), y(3), y2(2), yl(3), yh(3), dx(3), dy(3), g(2, 2)
+   integer(I4P)                  :: ios    !< Draw status.
+   character(len=:), allocatable :: msg    !< Draw message.
+   character(len=:), allocatable :: err1   !< First sticky error.
+
+   x = [1.0_R8P, 2.0_R8P, 3.0_R8P]
+   y = [1.0_R8P, 4.0_R8P, 9.0_R8P]
+   y2 = [1.0_R8P, 2.0_R8P]
+   yl = y - 0.5_R8P
+   yh = y + 0.5_R8P
+   dx = 0.2_R8P
+   dy = 0.3_R8P
+   g = reshape([1.0_R8P, 2.0_R8P, 3.0_R8P, 4.0_R8P], [2, 2])
+
+   ! 1. Minimal 10-primitive backend renders lines, points, bars, arrows, filled curves, images, readouts and labels
+   call fig%set_title('minimal')
+   call fig%plot(x, y, title='line', with='linespoints')
+   call fig%plot(x, y, title='bars', with='yerrorbars', ylow=yl, yhigh=yh)
+   call fig%plot(x, y, title='vec', with='vectors', dx=dx, dy=dy)
+   call fig%plot(x, y, title='fill', with='filledcurves', base=0.0_R8P)
+   call fig%plot(x, y, title='val', with='readout')
+   call fig%image(g)
+   call fig%draw(mdev, iostat=ios, iomsg=msg)
+   passed = ios == 0_I4P .and. mdev%pages == 2_I4P .and. mdev%areas == 2_I4P .and. mdev%polylines > 0_I4P .and. &
+            mdev%texts > 0_I4P .and. mdev%dlines > 0_I4P .and. mdev%ddots > 0_I4P .and. mdev%dpolys > 0_I4P
+
+   ! 2. Solver-safe error handling: errors are recorded without aborting, first error is sticky until clear_error()
+   call fig%init()
+   call fig%set_abort_on_error(.false.)
+   passed = passed .and. fig%ok() .and. len(fig%last_error()) == 0
+
+   ! Mismatched array sizes inside axes%add_series
+   call fig%plot(x, y2)
+   err1 = fig%last_error()
+   passed = passed .and. (.not. fig%ok()) .and. index(err1, 'different sizes') > 0
+
+   ! Sticky: a second error does not overwrite the first until clear_error()
+   call fig%set_theme('no_such_theme')
+   passed = passed .and. (.not. fig%ok()) .and. fig%last_error() == err1
+
+   ! clear_error resets status; next error (negative pt in axes%add_series) is captured
+   call fig%clear_error()
+   passed = passed .and. fig%ok() .and. len(fig%last_error()) == 0
+   call fig%plot(x, y, pt=-1_I4P)
+   passed = passed .and. (.not. fig%ok()) .and. index(fig%last_error(), 'point type') > 0
+
+   ! Unsupported plotting style (guarded before style_with)
+   call fig%clear_error()
+   call fig%plot(x, y, with='no_such_style')
+   passed = passed .and. (.not. fig%ok()) .and. index(fig%last_error(), 'unsupported plotting style') > 0
+
+   ! Figure-level errors: palette, wall, multiplot, bad save extension without iostat=
+   call fig%clear_error()
+   call fig%set_palette('no_such_palette')
+   passed = passed .and. (.not. fig%ok()) .and. index(fig%last_error(), 'palette') > 0
+
+   call fig%clear_error()
+   call fig%set_wall('bogus')
+   passed = passed .and. (.not. fig%ok()) .and. index(fig%last_error(), 'set_wall') > 0
+
+   call fig%clear_error()
+   call fig%set_multiplot(rows=-1_I4P, cols=2_I4P)
+   passed = passed .and. (.not. fig%ok()) .and. index(fig%last_error(), 'set_multiplot') > 0
+
+   call fig%clear_error()
+   call fig%save('bad_output.unknown_ext')
+   passed = passed .and. (.not. fig%ok()) .and. index(fig%last_error(), 'unknown_ext') > 0
+
+   ! Recovery after clear_error(): valid plot and draw succeed
+   call fig%clear_error()
+   call fig%plot(x, y, title='recovered')
+   mdev = minimal_backend()
+   call fig%draw(mdev)
+   passed = passed .and. fig%ok() .and. mdev%pages == 2_I4P .and. mdev%dlines > 0_I4P
+   endsubroutine check_minimal_and_errors
 endprogram foresight_device_test

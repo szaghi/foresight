@@ -24,7 +24,8 @@ use foresight_palette, only : hex_color, named_color, palette_object, palette_wo
 use foresight_readout, only : DEFAULT_READOUT_FORMAT, last_finite, readout_check, readout_glass
 use foresight_series, only : push, series_object
 use foresight_sort, only : sort_r8
-use foresight_style, only : dash_table, default_color, fill_style, FILL_EMPTY, FILL_PATTERN, FILL_SOLID, style_object, &
+use foresight_style, only : style_name, STYLE_NAMES, dash_table, default_color, fill_style, FILL_EMPTY, FILL_PATTERN, &
+   FILL_SOLID, style_object, &
                             style_with, WITH_BOXES, &
                             WITH_CIRCLES, WITH_DOTS, WITH_FILLEDCURVES, WITH_FSTEPS, WITH_GAUGE, WITH_HISTEPS, &
                             WITH_FILLSTEPS, WITH_XERRORBARS, WITH_YERRORBARS, WITH_XYERRORBARS, WITH_XERRORLINES, &
@@ -61,7 +62,9 @@ public :: head_words
 public :: spider_words
 public :: label_words
 public :: key_position
+public :: panels_alt_text
 public :: polar_series
+public :: wall_polygon
 public :: readout_position
 public :: POLAR_STYLES
 public :: push
@@ -252,10 +255,15 @@ contains
       call add_image
       return
    endif
-   if (size(x) /= size(y)) error stop 'foresight: plot: x and y have different sizes'
+   if (size(x) /= size(y)) then
+      call fail_axes(self, 'foresight: plot: x and y have different sizes')
+      return
+   endif
    if (present(axes)) then
-      if (all(axes /= ['x1y1', 'x1y2', 'x2y1', 'x2y2'])) &
-         error stop 'foresight: plot: axes must be x1y1, x1y2, x2y1 or x2y2, not "'//axes//'"'
+      if (all(axes /= ['x1y1', 'x1y2', 'x2y1', 'x2y2'])) then
+         call fail_axes(self, 'foresight: plot: axes must be x1y1, x1y2, x2y1 or x2y2, not "'//axes//'"')
+         return
+      endif
       series%x2 = axes(1:2) == 'x2'
       series%y2 = axes(3:4) == 'y2'
    endif
@@ -264,7 +272,21 @@ contains
    series%y = y
    series%title = ''
    if (present(title)) series%title = title
-   if (present(with)) series%style%with = style_with(with)
+   if (present(with)) then
+      block
+         character(len=:), allocatable :: cname !< Canonical style name.
+
+         cname = style_name(trim(adjustl(with)))
+         if (cname == 'rgbimage' .or. cname == 'rgbalpha') then
+            call fail_axes(self, 'foresight: plot: RGB images are plotted by figure%rgbimage')
+            return
+         elseif (len(cname) == 0) then
+            call fail_axes(self, 'foresight: unsupported plotting style "'//trim(with)//'" (supported: '//STYLE_NAMES//')')
+            return
+         endif
+         series%style%with = style_with(with)
+      endblock
+   endif
    series%style%color = default_color(size(self%series, kind=I4P) + 1_I4P + self%color_shift, self%linecolors)
    ! gnuplot `set pointsize`: the default point size (an item's own replaces it)
    series%style%pointsize = self%point_scale
@@ -282,33 +304,54 @@ contains
    if (present(dt)) series%style%dashtype = dt
    if (present(ps)) series%style%pointsize = ps
    if (present(pt)) then
-      if (pt < 0_I4P) error stop 'foresight: plot: the point type must not be negative'
+      if (pt < 0_I4P) then
+         call fail_axes(self, 'foresight: plot: the point type must not be negative')
+         return
+      endif
       series%style%pointtype = pt
    endif
    if (series%style%with == WITH_READOUT) then
-      if (present(lw) .or. present(dt) .or. present(ps) .or. present(pt) .or. present(axes)) &
-         error stop 'foresight: plot: a readout takes lc only among the style options (no lw, dt, ps, pt, axes)'
+      if (present(lw) .or. present(dt) .or. present(ps) .or. present(pt) .or. present(axes)) then
+         call fail_axes(self, 'foresight: plot: a readout takes lc only among the style options (no lw, dt, ps, pt, axes)')
+         return
+      endif
       series%format = DEFAULT_READOUT_FORMAT
       if (present(format)) series%format = format
       message = readout_check(series%format)
-      if (len(message) > 0) error stop 'foresight: plot: '//message
+      if (len(message) > 0) then
+         call fail_axes(self, 'foresight: plot: '//message)
+         return
+      endif
    elseif (series%style%with == WITH_GAUGE) then
       series%format = DEFAULT_READOUT_FORMAT
       if (present(format)) series%format = format
       message = readout_check(series%format)
-      if (len(message) > 0) error stop 'foresight: plot: '//message
-      if (.not. present(scale)) error stop 'foresight: plot: a gauge needs its scale, the values of its sweep ends'
-      if (.not. (scale(2) /= scale(1))) error stop 'foresight: plot: the gauge scale ends must differ'
+      if (len(message) > 0) then
+         call fail_axes(self, 'foresight: plot: '//message)
+         return
+      endif
+      if (.not. present(scale)) then
+         call fail_axes(self, 'foresight: plot: a gauge needs its scale, the values of its sweep ends')
+         return
+      endif
+      if (.not. (scale(2) /= scale(1))) then
+         call fail_axes(self, 'foresight: plot: the gauge scale ends must differ')
+         return
+      endif
       series%scale = scale
    elseif (present(format)) then
-      error stop 'foresight: plot: format applies to readouts and gauges only'
+      call fail_axes(self, 'foresight: plot: format applies to readouts and gauges only')
+      return
    endif
    ! the panel charts are alone in their panel: several gauges or radars side by side, one pie or rose
    if (size(self%series) > 0) then
       if (is_panel_chart(self%series(1)%style%with) .or. is_panel_chart(series%style%with)) then
          if (series%style%with /= self%series(1)%style%with .or. series%style%with == WITH_PIE .or. &
-             series%style%with == WITH_ROSE) error stop 'foresight: plot: a pie, gauge, radar, rose, parallel axis or '// &
-                                                        'spider plot is alone in its panel'
+             series%style%with == WITH_ROSE) then
+            call fail_axes(self, 'foresight: plot: a pie, gauge, radar, rose, parallel axis or '// &
+               'spider plot is alone in its panel')
+            return
+         endif
       endif
    endif
    if (series%style%fills()) then
@@ -322,7 +365,10 @@ contains
       if (allocated(self%fill_default%border_color)) series%style%border_color = self%fill_default%border_color
       if (present(fs)) then
          call fill_style(fs, series%style, bad)
-         if (len(bad) > 0) error stop 'foresight: plot: unsupported fill style "'//bad//'"'
+         if (len(bad) > 0) then
+            call fail_axes(self, 'foresight: plot: unsupported fill style "'//bad//'"')
+            return
+         endif
       endif
       if (any(series%style%with == [WITH_PIE, WITH_GAUGE, WITH_ROSE]) .and. series%style%fill == FILL_EMPTY) then
          ! a pie, a gauge, a rose are filled, as a filled curve
@@ -330,13 +376,20 @@ contains
          series%style%density = 1.0_R8P
       endif
    elseif (present(fs) .or. present(width) .or. present(base)) then
-      error stop 'foresight: plot: fs, width and base apply to boxes and filledcurves only'
+      call fail_axes(self, 'foresight: plot: fs, width and base apply to boxes and filledcurves only')
+      return
    endif
    select case (series%style%with)
    case (WITH_BOXES)
-      if (present(base) .or. present(ylow)) error stop 'foresight: plot: boxes stand on y = 0 (no base, no ylow)'
+      if (present(base) .or. present(ylow)) then
+         call fail_axes(self, 'foresight: plot: boxes stand on y = 0 (no base, no ylow)')
+         return
+      endif
       if (present(width)) then
-         if (size(width) /= size(x)) error stop 'foresight: plot: width and x have different sizes'
+         if (size(width) /= size(x)) then
+            call fail_axes(self, 'foresight: plot: width and x have different sizes')
+            return
+         endif
       endif
       call box_edges(series%xlow, series%xhigh)
       allocate(series%ylow(size(x)))
@@ -345,28 +398,45 @@ contains
       allocate(series%radius(size(x)))
       series%radius = ieee_value(1.0_R8P, ieee_quiet_nan)
       if (present(radius)) then
-         if (size(radius) /= size(x)) error stop 'foresight: plot: radius and x have different sizes'
+         if (size(radius) /= size(x)) then
+            call fail_axes(self, 'foresight: plot: radius and x have different sizes')
+            return
+         endif
          series%radius = radius
          ! the circles widen the x autoscale, as gnuplot
          series%xlow = x - radius
          series%xhigh = x + radius
       endif
       if (present(angles)) then
-         if (size(angles, 1) /= 2 .or. size(angles, 2) /= size(x)) &
-            error stop 'foresight: plot: angles must be (2, size(x)): start and end of each wedge'
+         if (size(angles, 1) /= 2 .or. size(angles, 2) /= size(x)) then
+            call fail_axes(self, 'foresight: plot: angles must be (2, size(x)): start and end of each wedge')
+            return
+         endif
          series%arcs = angles
       endif
    case (WITH_PIE)
-      if (size(self%series) > 0) error stop 'foresight: plot: a pie is alone in its panel'
-      if (any(y < 0.0_R8P)) error stop 'foresight: plot: a pie needs non-negative values'
+      if (size(self%series) > 0) then
+         call fail_axes(self, 'foresight: plot: a pie is alone in its panel')
+         return
+      endif
+      if (any(y < 0.0_R8P)) then
+         call fail_axes(self, 'foresight: plot: a pie needs non-negative values')
+         return
+      endif
       series%donut = 0.0_R8P
       if (present(donut)) then
-         if (donut < 0.0_R8P .or. donut >= 1.0_R8P) error stop 'foresight: plot: the donut hole is 0 to below 1'
+         if (donut < 0.0_R8P .or. donut >= 1.0_R8P) then
+            call fail_axes(self, 'foresight: plot: the donut hole is 0 to below 1')
+            return
+         endif
          series%donut = donut
       endif
       series%values = y
    case (WITH_ROSE)
-      if (any(y < 0.0_R8P)) error stop 'foresight: plot: a rose needs non-negative values'
+      if (any(y < 0.0_R8P)) then
+         call fail_axes(self, 'foresight: plot: a rose needs non-negative values')
+         return
+      endif
       series%values = y
       if (present(linear)) series%linear = linear
    case (WITH_IMPULSES)
@@ -381,11 +451,19 @@ contains
    case (WITH_DOTS)
       series%style%pointtype = 0_I4P
    case (WITH_BOXERRORBARS)
-      if (.not. (present(ylow) .and. present(yhigh))) &
-         error stop 'foresight: plot: boxerrorbars need ylow and yhigh, the error bar ends'
-      if (size(ylow) /= size(x) .or. size(yhigh) /= size(x)) error stop 'foresight: plot: ylow/yhigh sizes differ from x'
+      if (.not. (present(ylow) .and. present(yhigh))) then
+         call fail_axes(self, 'foresight: plot: boxerrorbars need ylow and yhigh, the error bar ends')
+         return
+      endif
+      if (size(ylow) /= size(x) .or. size(yhigh) /= size(x)) then
+         call fail_axes(self, 'foresight: plot: ylow/yhigh sizes differ from x')
+         return
+      endif
       if (present(width)) then
-         if (size(width) /= size(x)) error stop 'foresight: plot: width and x have different sizes'
+         if (size(width) /= size(x)) then
+            call fail_axes(self, 'foresight: plot: width and x have different sizes')
+            return
+         endif
       endif
       allocate(series%bounds(2, size(x)))
       series%bounds(1, :) = ylow
@@ -394,19 +472,27 @@ contains
       allocate(series%ylow(size(x)))
       series%ylow = 0.0_R8P
    case (WITH_BOXXYERROR)
-      if (.not. (present(xlow) .and. present(xhigh) .and. present(ylow) .and. present(yhigh))) &
-         error stop 'foresight: plot: boxxyerror needs xlow, xhigh, ylow and yhigh'
-      if (size(xlow) /= size(x) .or. size(xhigh) /= size(x) .or. size(ylow) /= size(x) .or. size(yhigh) /= size(x)) &
-         error stop 'foresight: plot: xlow/xhigh/ylow/yhigh sizes differ from x'
+      if (.not. (present(xlow) .and. present(xhigh) .and. present(ylow) .and. present(yhigh))) then
+         call fail_axes(self, 'foresight: plot: boxxyerror needs xlow, xhigh, ylow and yhigh')
+         return
+      endif
+      if (size(xlow) /= size(x) .or. size(xhigh) /= size(x) .or. size(ylow) /= size(x) .or. size(yhigh) /= size(x)) then
+         call fail_axes(self, 'foresight: plot: xlow/xhigh/ylow/yhigh sizes differ from x')
+         return
+      endif
       series%xlow = xlow
       series%xhigh = xhigh
       series%ylow = ylow
       series%yhigh = yhigh
    case (WITH_CANDLESTICKS, WITH_FINANCEBARS)
-      if (.not. (present(ylow) .and. present(yhigh) .and. present(close))) &
-         error stop 'foresight: plot: candlesticks and financebars need ylow (low), yhigh (high) and close'
-      if (size(ylow) /= size(x) .or. size(yhigh) /= size(x) .or. size(close) /= size(x)) &
-         error stop 'foresight: plot: ylow/yhigh/close sizes differ from x'
+      if (.not. (present(ylow) .and. present(yhigh) .and. present(close))) then
+         call fail_axes(self, 'foresight: plot: candlesticks and financebars need ylow (low), yhigh (high) and close')
+         return
+      endif
+      if (size(ylow) /= size(x) .or. size(yhigh) /= size(x) .or. size(close) /= size(x)) then
+         call fail_axes(self, 'foresight: plot: ylow/yhigh/close sizes differ from x')
+         return
+      endif
       allocate(series%bounds(2, size(x)))
       series%bounds(1, :) = y
       series%bounds(2, :) = close
@@ -414,63 +500,115 @@ contains
       series%yhigh = yhigh
       if (series%style%with == WITH_CANDLESTICKS) then
          if (present(width)) then
-            if (size(width) /= size(x)) error stop 'foresight: plot: width and x have different sizes'
+            if (size(width) /= size(x)) then
+               call fail_axes(self, 'foresight: plot: width and x have different sizes')
+               return
+            endif
          endif
          ! a set width widens the x autoscale, the default one (pixels) does not, as gnuplot
          if (present(width) .or. self%boxwidth > 0.0_R8P) call box_edges(series%xlow, series%xhigh)
          if (present(whiskerbars)) then
-            if (whiskerbars < 0.0_R8P) error stop 'foresight: plot: whiskerbars must not be negative'
+            if (whiskerbars < 0.0_R8P) then
+               call fail_axes(self, 'foresight: plot: whiskerbars must not be negative')
+               return
+            endif
             series%whiskerbars = whiskerbars
          endif
       endif
    case (WITH_BOXPLOT)
       call boxplot_stats
-      if (len(bad) > 0) error stop 'foresight: plot: '//bad
+      if (len(bad) > 0) then
+         call fail_axes(self, 'foresight: plot: '//bad)
+         return
+      endif
    case (WITH_VECTORS)
-      if (.not. (present(dx) .and. present(dy))) error stop 'foresight: plot: vectors need dx and dy'
-      if (size(dx) /= size(x) .or. size(dy) /= size(x)) error stop 'foresight: plot: dx/dy sizes differ from x'
+      if (.not. (present(dx) .and. present(dy))) then
+         call fail_axes(self, 'foresight: plot: vectors need dx and dy')
+         return
+      endif
+      if (size(dx) /= size(x) .or. size(dy) /= size(x)) then
+         call fail_axes(self, 'foresight: plot: dx/dy sizes differ from x')
+         return
+      endif
       allocate(series%tips(2, size(x)))
       series%tips(1, :) = x + dx
       series%tips(2, :) = y + dy
    case (WITH_ARROWS)
-      if (.not. (present(length) .and. present(angle))) error stop 'foresight: plot: arrows need length and angle'
-      if (size(length) /= size(x) .or. size(angle) /= size(x)) error stop 'foresight: plot: length/angle sizes differ from x'
+      if (.not. (present(length) .and. present(angle))) then
+         call fail_axes(self, 'foresight: plot: arrows need length and angle')
+         return
+      endif
+      if (size(length) /= size(x) .or. size(angle) /= size(x)) then
+         call fail_axes(self, 'foresight: plot: length/angle sizes differ from x')
+         return
+      endif
       allocate(series%tips(2, size(x)))
       series%tips(1, :) = length
       series%tips(2, :) = angle
    case (WITH_ELLIPSES)
       call ellipse_shapes(series, x, y, bad, angle, major, minor)
-      if (len(bad) > 0) error stop 'foresight: plot: '//bad
+      if (len(bad) > 0) then
+         call fail_axes(self, 'foresight: plot: '//bad)
+         return
+      endif
    case (WITH_LABELS)
-      if (.not. present(labels)) error stop 'foresight: plot: labels need their texts'
-      if (size(labels) /= size(x)) error stop 'foresight: plot: labels and x have different sizes'
+      if (.not. present(labels)) then
+         call fail_axes(self, 'foresight: plot: labels need their texts')
+         return
+      endif
+      if (size(labels) /= size(x)) then
+         call fail_axes(self, 'foresight: plot: labels and x have different sizes')
+         return
+      endif
       series%texts = labels
       if (present(label)) then
          call label_words(label, series, bad)
-         if (len(bad) > 0) error stop 'foresight: plot: label: '//bad
+         if (len(bad) > 0) then
+            call fail_axes(self, 'foresight: plot: label: '//bad)
+            return
+         endif
       endif
    case (WITH_SECTORS)
       call sector_vertices
-      if (len(bad) > 0) error stop 'foresight: plot: '//bad
+      if (len(bad) > 0) then
+         call fail_axes(self, 'foresight: plot: '//bad)
+         return
+      endif
    case (WITH_PARALLELAXES, WITH_SPIDERPLOT)
       ! an axis of the values of a column; the row names (spider plot key) as labels
       if (present(labels)) then
-         if (size(labels) /= size(x)) error stop 'foresight: plot: labels and x have different sizes'
+         if (size(labels) /= size(x)) then
+            call fail_axes(self, 'foresight: plot: labels and x have different sizes')
+            return
+         endif
          series%texts = labels
       endif
       if (present(at)) then
-         if (series%style%with /= WITH_PARALLELAXES) error stop 'foresight: plot: at applies to parallelaxes only'
+         if (series%style%with /= WITH_PARALLELAXES) then
+            call fail_axes(self, 'foresight: plot: at applies to parallelaxes only')
+            return
+         endif
          series%at = at
          series%at_set = .true.
       endif
    case (WITH_HISTOGRAMS)
-      if (present(base) .or. present(width)) &
-         error stop 'foresight: plot: histograms take no base nor width (set_boxwidth scales the bars)'
-      if (present(ylow) .neqv. present(yhigh)) error stop 'foresight: plot: histogram error bars need ylow and yhigh'
-      if (present(ylow) .and. self%histogram_mode /= HIST_ERRORBARS) &
-         error stop 'foresight: plot: histogram error bars (ylow, yhigh) need set_style_histogram("errorbars")'
+      if (present(base) .or. present(width)) then
+         call fail_axes(self, 'foresight: plot: histograms take no base nor width (set_boxwidth scales the bars)')
+         return
+      endif
+      if (present(ylow) .neqv. present(yhigh)) then
+         call fail_axes(self, 'foresight: plot: histogram error bars need ylow and yhigh')
+         return
+      endif
+      if (present(ylow) .and. self%histogram_mode /= HIST_ERRORBARS) then
+         call fail_axes(self, 'foresight: plot: histogram error bars (ylow, yhigh) need set_style_histogram("errorbars")')
+         return
+      endif
       if (present(ylow)) then
-         if (size(ylow) /= size(y) .or. size(yhigh) /= size(y)) error stop 'foresight: plot: ylow/yhigh sizes differ from y'
+         if (size(ylow) /= size(y) .or. size(yhigh) /= size(y)) then
+            call fail_axes(self, 'foresight: plot: ylow/yhigh sizes differ from y')
+            return
+         endif
          allocate(series%bounds(2, size(x)))
          series%bounds(1, :) = ylow
          series%bounds(2, :) = yhigh
@@ -483,7 +621,10 @@ contains
       if (allocated(self%hist_title)) series%hist_title = self%hist_title
       if (self%histogram_mode == HIST_COLUMNSTACKED .and. present(labels)) then
          ! the row names of a column stack (gnuplot `key(N)`): its key entries
-         if (size(labels) /= size(x)) error stop 'foresight: plot: labels and x have different sizes'
+         if (size(labels) /= size(x)) then
+            call fail_axes(self, 'foresight: plot: labels and x have different sizes')
+            return
+         endif
          series%texts = labels
       endif
    case (WITH_FILLEDCURVES)
@@ -492,83 +633,147 @@ contains
       if (series%style%fill /= FILL_PATTERN) series%style%fill = FILL_SOLID
       series%fill_border = series%style%border
       series%style%border = .false.
-      if (present(base) .and. present(ylow)) error stop 'foresight: plot: a fill takes base or ylow, not both'
+      if (present(base) .and. present(ylow)) then
+         call fail_axes(self, 'foresight: plot: a fill takes base or ylow, not both')
+         return
+      endif
       if (present(base)) then
          allocate(series%ylow(size(x)))
          series%ylow = base
       endif
       if (present(curve)) then
          call curve_words(curve, series, bad)
-         if (len(bad) > 0) error stop 'foresight: plot: filledcurves '//bad
-         if (series%curve_to > 0_I4P .and. (present(base) .or. present(ylow))) &
-            error stop 'foresight: plot: filledcurves x1, x2, xy= take no base nor ylow'
-         if (series%curve_side /= 0_I4P .and. .not. (present(base) .or. present(ylow))) &
-            error stop 'foresight: plot: filledcurves above and below need a line (base) or a band (ylow)'
+         if (len(bad) > 0) then
+            call fail_axes(self, 'foresight: plot: filledcurves '//bad)
+            return
+         endif
+         if (series%curve_to > 0_I4P .and. (present(base) .or. present(ylow))) then
+            call fail_axes(self, 'foresight: plot: filledcurves x1, x2, xy= take no base nor ylow')
+            return
+         endif
+         if (series%curve_side /= 0_I4P .and. .not. (present(base) .or. present(ylow))) then
+            call fail_axes(self, 'foresight: plot: filledcurves above and below need a line (base) or a band (ylow)')
+            return
+         endif
       endif
    endselect
-   if (present(curve) .and. series%style%with /= WITH_FILLEDCURVES) &
-      error stop 'foresight: plot: curve applies to filledcurves only'
-   if (present(head)) then
-      if (.not. any(series%style%with == [WITH_VECTORS, WITH_ARROWS])) error stop 'foresight: plot: head applies to '// &
-                                                                                  'vectors and arrows only'
-      call head_words(head, series%head, series%head_filled, bad)
-      if (len(bad) > 0) error stop 'foresight: plot: head: '//bad
+   if (present(curve) .and. series%style%with /= WITH_FILLEDCURVES) then
+      call fail_axes(self, 'foresight: plot: curve applies to filledcurves only')
+      return
    endif
-   if (present(label) .and. series%style%with /= WITH_LABELS) error stop 'foresight: plot: label applies to labels only'
-   if (present(at) .and. series%style%with /= WITH_PARALLELAXES) error stop 'foresight: plot: at applies to parallelaxes only'
-   if (present(close) .and. .not. any(series%style%with == [WITH_CANDLESTICKS, WITH_FINANCEBARS])) &
-      error stop 'foresight: plot: close applies to candlesticks and financebars only'
-   if (present(factors) .and. series%style%with /= WITH_BOXPLOT) error stop 'foresight: plot: factors apply to boxplots only'
+   if (present(head)) then
+      if (.not. any(series%style%with == [WITH_VECTORS, WITH_ARROWS])) then
+         call fail_axes(self, 'foresight: plot: head applies to '// 'vectors and arrows only')
+         return
+      endif
+      call head_words(head, series%head, series%head_filled, bad)
+      if (len(bad) > 0) then
+         call fail_axes(self, 'foresight: plot: head: '//bad)
+         return
+      endif
+   endif
+   if (present(label) .and. series%style%with /= WITH_LABELS) then
+      call fail_axes(self, 'foresight: plot: label applies to labels only')
+      return
+   endif
+   if (present(at) .and. series%style%with /= WITH_PARALLELAXES) then
+      call fail_axes(self, 'foresight: plot: at applies to parallelaxes only')
+      return
+   endif
+   if (present(close) .and. .not. any(series%style%with == [WITH_CANDLESTICKS, WITH_FINANCEBARS])) then
+      call fail_axes(self, 'foresight: plot: close applies to candlesticks and financebars only')
+      return
+   endif
+   if (present(factors) .and. series%style%with /= WITH_BOXPLOT) then
+      call fail_axes(self, 'foresight: plot: factors apply to boxplots only')
+      return
+   endif
    if (series%style%draws_xbars()) then
-      if (.not. (present(xlow) .and. present(xhigh))) error stop 'foresight: plot: x error bars need xlow and xhigh'
-      if (size(xlow) /= size(x) .or. size(xhigh) /= size(x)) error stop 'foresight: plot: xlow/xhigh sizes differ from x'
+      if (.not. (present(xlow) .and. present(xhigh))) then
+         call fail_axes(self, 'foresight: plot: x error bars need xlow and xhigh')
+         return
+      endif
+      if (size(xlow) /= size(x) .or. size(xhigh) /= size(x)) then
+         call fail_axes(self, 'foresight: plot: xlow/xhigh sizes differ from x')
+         return
+      endif
       series%xlow = xlow
       series%xhigh = xhigh
    endif
    if (present(xlabels)) then
-      if (size(xlabels) /= size(x)) error stop 'foresight: plot: xlabels and x have different sizes'
+      if (size(xlabels) /= size(x)) then
+         call fail_axes(self, 'foresight: plot: xlabels and x have different sizes')
+         return
+      endif
       series%xlabels = xlabels
    endif
-   if (present(xlabels) .and. series%style%with == WITH_BOXPLOT) &
-      error stop 'foresight: plot: a boxplot takes factors, not xlabels'
+   if (present(xlabels) .and. series%style%with == WITH_BOXPLOT) then
+      call fail_axes(self, 'foresight: plot: a boxplot takes factors, not xlabels')
+      return
+   endif
    if (present(colors)) then
-      if (size(colors) /= size(x)) error stop 'foresight: plot: colors and x have different sizes'
+      if (size(colors) /= size(x)) then
+         call fail_axes(self, 'foresight: plot: colors and x have different sizes')
+         return
+      endif
       if (.not. any(series%style%with == [WITH_LINES, WITH_POINTS, WITH_LINESPOINTS, WITH_IMPULSES, WITH_XERRORBARS, &
-                                          WITH_YERRORBARS, WITH_XYERRORBARS, WITH_XERRORLINES, WITH_YERRORLINES, &
-                                          WITH_XYERRORLINES])) &
-         error stop 'foresight: plot: colors (lc variable) apply to lines, points, linespoints, impulses and the error '// &
-                    'bars'
+         WITH_YERRORBARS, WITH_XYERRORBARS, WITH_XERRORLINES, WITH_YERRORLINES, WITH_XYERRORLINES])) then
+         call fail_axes(self, 'foresight: plot: colors (lc variable) apply to lines, points, linespoints, '// &
+                        'impulses and the error bars')
+         return
+      endif
       allocate(series%colors(size(colors)))
       series%colors(:) = colors
       if (size(colors) > 0) series%style%color = colors(1) ! the key line sample: the first point's color (gnuplot)
    endif
-   if (count([present(palette_z), present(palette_cb), present(palette_frac), present(colors)]) > 1) &
-      error stop 'foresight: plot: one of colors, palette_z, palette_cb, palette_frac'
+   if (count([present(palette_z), present(palette_cb), present(palette_frac), present(colors)]) > 1) then
+      call fail_axes(self, 'foresight: plot: one of colors, palette_z, palette_cb, palette_frac')
+      return
+   endif
    if (present(palette_z)) then
-      if (size(palette_z) /= size(x)) error stop 'foresight: plot: palette_z and x have different sizes'
-      if (.not. any(series%style%with == [WITH_LINES, WITH_POINTS, WITH_LINESPOINTS, WITH_IMPULSES])) &
-         error stop 'foresight: plot: palette_z (lc palette z) applies to lines, points, linespoints and impulses'
+      if (size(palette_z) /= size(x)) then
+         call fail_axes(self, 'foresight: plot: palette_z and x have different sizes')
+         return
+      endif
+      if (.not. any(series%style%with == [WITH_LINES, WITH_POINTS, WITH_LINESPOINTS, WITH_IMPULSES])) then
+         call fail_axes(self, 'foresight: plot: palette_z (lc palette z) applies to lines, points, linespoints and impulses')
+         return
+      endif
       series%palette_mode = 1_I4P
       series%zvalues = palette_z
    elseif (present(palette_cb) .or. present(palette_frac)) then
       if (any(series%style%with == [WITH_READOUT, WITH_GAUGE, WITH_PIE, WITH_RADAR, WITH_ROSE, WITH_PARALLELAXES, &
-                                    WITH_SPIDERPLOT, WITH_LABELS])) &
-         error stop 'foresight: plot: palette_cb and palette_frac do not apply to readouts, panel charts and labels'
+         WITH_SPIDERPLOT, WITH_LABELS])) then
+         call fail_axes(self, 'foresight: plot: palette_cb and palette_frac do not apply to readouts, panel charts and labels')
+         return
+      endif
       series%palette_mode = merge(2_I4P, 3_I4P, present(palette_cb))
       if (present(palette_cb)) series%palette_value = palette_cb
       if (present(palette_frac)) series%palette_value = palette_frac
    endif
    if (series%style%with == WITH_FILLEDCURVES .and. present(ylow)) then
-      if (size(ylow) /= size(y)) error stop 'foresight: plot: ylow and y have different sizes'
+      if (size(ylow) /= size(y)) then
+         call fail_axes(self, 'foresight: plot: ylow and y have different sizes')
+         return
+      endif
       series%ylow = ylow
    endif
    if (series%style%draws_ybars()) then
-      if (.not. (present(ylow) .and. present(yhigh))) error stop 'foresight: plot: y error bars need ylow and yhigh'
-      if (size(ylow) /= size(y) .or. size(yhigh) /= size(y)) error stop 'foresight: plot: ylow/yhigh sizes differ from y'
+      if (.not. (present(ylow) .and. present(yhigh))) then
+         call fail_axes(self, 'foresight: plot: y error bars need ylow and yhigh')
+         return
+      endif
+      if (size(ylow) /= size(y) .or. size(yhigh) /= size(y)) then
+         call fail_axes(self, 'foresight: plot: ylow/yhigh sizes differ from y')
+         return
+      endif
       series%ylow = ylow
       series%yhigh = yhigh
    endif
-   if (self%polar .and. .not. polar_series(series)) error stop 'foresight: plot: '//POLAR_STYLES
+   if (self%polar .and. .not. polar_series(series)) then
+      call fail_axes(self, 'foresight: plot: '//POLAR_STYLES)
+      return
+   endif
    call push(self%series, series)
    if (series%style%with == WITH_HISTOGRAMS) call layout_histograms(self%series, self%histogram_mode, &
                                                                      self%histogram_gap, self%boxwidth, &
@@ -848,18 +1053,28 @@ contains
       !< The image of the values `z` at the pixel centres `x`, `y`: its pixel edges as `x` and `y` of the series.
       real(R8P) :: d(2) !< Pixel width and height.
 
-      if (size(z, 1) /= size(x) .or. size(z, 2) /= size(y)) &
-         error stop 'foresight: plot: an image needs size(z) = [size(x), size(y)]'
-      if (size(x) == 0 .or. size(y) == 0) error stop 'foresight: plot: an image needs values'
-      d = [spacing_of(x), spacing_of(y)]
+      if (size(z, 1) /= size(x) .or. size(z, 2) /= size(y)) then
+         call fail_axes(self, 'foresight: plot: an image needs size(z) = [size(x), size(y)]')
+         return
+      endif
+      if (size(x) == 0 .or. size(y) == 0) then
+         call fail_axes(self, 'foresight: plot: an image needs values')
+         return
+      endif
+      call spacing_of(x, d(1))
+      if (self%err_stat /= 0_I4P) return
+      call spacing_of(y, d(2))
+      if (self%err_stat /= 0_I4P) return
       if (.not. allocated(self%series)) allocate(self%series(0))
       series%style%with = WITH_IMAGE
       series%x = [x(1) - 0.5_R8P * d(1), x(size(x)) + 0.5_R8P * d(1)]
       series%y = [y(1) - 0.5_R8P * d(2), y(size(y)) + 0.5_R8P * d(2)]
       series%grid = z
       if (present(channels)) then
-         if (size(channels, 1) /= 4 .or. size(channels, 2) /= size(z, 1) .or. size(channels, 3) /= size(z, 2)) &
-            error stop 'foresight: plot: RGB image channels must be (4, columns, rows)'
+         if (size(channels, 1) /= 4 .or. size(channels, 2) /= size(z, 1) .or. size(channels, 3) /= size(z, 2)) then
+            call fail_axes(self, 'foresight: plot: RGB image channels must be (4, columns, rows)')
+            return
+         endif
          series%channels = channels
       endif
       series%title = ''
@@ -868,21 +1083,26 @@ contains
       call push(self%series, series)
       endsubroutine add_image
 
-      pure function spacing_of(c) result(step)
+      subroutine spacing_of(c, step)
       !< Spacing of the evenly spaced, increasing pixel centres `c` (1 for a single one).
-      real(R8P), intent(in) :: c(:) !< Pixel centres.
-      real(R8P)             :: step !< Spacing.
-      integer(I4P)          :: k    !< Counter.
+      real(R8P), intent(in)  :: c(:) !< Pixel centres.
+      real(R8P), intent(out) :: step !< Spacing.
+      integer(I4P)           :: k    !< Counter.
 
       step = 1.0_R8P
       if (size(c) < 2) return
       step = (c(size(c)) - c(1)) / real(size(c) - 1, R8P)
-      if (.not. step > 0.0_R8P) error stop 'foresight: plot: the pixel centres of an image must increase'
+      if (.not. step > 0.0_R8P) then
+         call fail_axes(self, 'foresight: plot: the pixel centres of an image must increase')
+         return
+      endif
       do k = 2_I4P, size(c, kind=I4P)
-         if (abs(c(k) - c(k - 1_I4P) - step) > 1.0e-6_R8P * step) &
-            error stop 'foresight: plot: the pixel centres of an image must be evenly spaced (a regular grid)'
+         if (abs(c(k) - c(k - 1_I4P) - step) > 1.0e-6_R8P * step) then
+            call fail_axes(self, 'foresight: plot: the pixel centres of an image must be evenly spaced (a regular grid)')
+            return
+         endif
       enddo
-      endfunction spacing_of
+      endsubroutine spacing_of
       pure subroutine histep_edges(left, right)
       !< Edges of the steps of `histeps` (see `histep_edges_of`).
       real(R8P), allocatable, intent(out) :: left(:)  !< Left edges.
@@ -2013,4 +2233,17 @@ contains
    grown(n + 1_I4P) = item
    call move_alloc(grown, list)
    endsubroutine push_axes
+
+   subroutine fail_axes(self, message)
+   !< Stop with `message` when `self%abort_on_error` is true, else record the first error.
+   class(axes_object), intent(inout) :: self    !< Panel.
+   character(len=*),   intent(in)    :: message !< Error message.
+
+   if (self%abort_on_error) error stop message
+   if (self%err_stat == 0_I4P) then
+      self%err_stat = 1_I4P
+      self%err_msg = message
+   endif
+   endsubroutine fail_axes
+
 endmodule foresight_axes

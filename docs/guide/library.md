@@ -40,6 +40,8 @@ A fresh `figure_object` needs no initialisation. `init` resets it to the gnuplot
 | `set_hidden3d([on], [offset])` | `set hidden3d`, `set hidden3d offset 2`, `unset hidden3d` (`on=.false.`) |
 | `set_zrange([min], [max])`, `set_zlabel(label)`, `set_ztics([step], [start], [end], [positions], [labels], [minor], [add])` | `set zrange`, `set zlabel`, `set ztics` of the 3D plots |
 | `clear()` | the replacement done by a new `plot` |
+| `set_abort_on_error(on)` | stop on invalid input (`on=.true.`, default) or record a sticky error (`on=.false.`, solver-safe mode) |
+| `ok()`, `last_error()`, `clear_error()` | inspect and clear the first error recorded when `set_abort_on_error(.false.)` is active |
 | `save(file[, info][, iostat][, iomsg])` | `set output` + render; `info` returns what a document needs ([below](#what-a-document-needs)), `iostat` whether the file was written ([Errors](#errors)) |
 | `draw(device[, iostat][, iomsg])` | render on a device of the program's, an extension of `backend_object` ([Your own device](output-formats#your-own-device)) |
 | `set_caption(caption)` | `set caption "..."` (a foresight extension): the caption a document gives the figure, not drawn |
@@ -324,12 +326,26 @@ lines gnuplot writes to a `set print` file. Scripts call `stats 'file' using N[:
 
 ## Errors
 
-The figure API stops with `error stop` on programming errors: `x` and `y` of different sizes, an unsupported
+By default, the figure API stops with `error stop` on invalid inputs: `x` and `y` of different sizes, an unsupported
 style, error bar styles without their bounds, a log axis over a non-positive fixed range, a full multiplot layout.
 The interpreter instead reports every error through `iostat`/`iomsg`.
 
-A file that cannot be written (a missing directory, a full disk, an unsupported extension) also stops the program,
-unless `save` is asked for the status: a run should not die for a plot.
+In long-running solvers or in-situ post-processing where a bad plot call must never abort the simulation, switch the
+figure to solver-safe mode with `set_abort_on_error(.false.)`: invalid calls return immediately without mutating state
+and record the first error until `clear_error()` is called.
+
+```fortran
+call fig%set_abort_on_error(.false.)
+call fig%plot(x, y, with=user_style)
+if (.not. fig%ok()) then
+   write(error_unit, '(A)') fig%last_error()
+   call fig%clear_error()
+endif
+```
+
+A file that cannot be written (a missing directory, a full disk, an unsupported extension) also stops the program when
+`abort_on_error` is true, unless `save` is asked for the status (or `set_abort_on_error(.false.)` is active): a run
+should not die for a plot.
 
 ```fortran
 call fig%save('figures/residuals.svg', iostat=status, iomsg=message)   ! integer(I4P), character(len=:), allocatable

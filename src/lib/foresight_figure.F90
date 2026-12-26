@@ -16,7 +16,7 @@ module foresight_figure
 !<```
 use, intrinsic :: ieee_arithmetic, only : ieee_quiet_nan, ieee_value
 use foresight_axes, only : axes_names, axes_object, boxplot_words, colorbox_object, key_position, paxis_object, &
-                           polar_series, push, readout_position, spider_words, POLAR_STYLES
+                           panels_alt_text, polar_series, push, readout_position, spider_words, wall_polygon, POLAR_STYLES
 use foresight_axis, only : axis_object, paxis_default
 use foresight_backend, only : backend_object
 use foresight_backend_block, only : backend_block, BLOCK_CHARSETS
@@ -39,9 +39,7 @@ use foresight_contour, only : contour_object, CONTOUR_BSPLINE, CONTOUR_CUBIC, CO
 use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : slice_field
 use foresight_mesh_slice, only : mesh_plane, plane_contours
-use foresight_enhanced, only : markup_plain
 use foresight_expression, only : expression_host
-use foresight_math, only : has_math
 use foresight_deflate, only : DEFLATE_BEST, DEFLATE_FAST
 use foresight_dgrid3d, only : grid_series, DGRID_BOX, DGRID_CAUCHY, DGRID_EXP, DGRID_GAUSS, DGRID_HANN, DGRID_QNORM, &
                               DGRID_SPLINES
@@ -135,10 +133,21 @@ type :: figure_object
                                                                !< (the scripts'), on every axis of every panel.
    type(dash_table)               :: dashes                   !< Custom dash patterns (`custom_dashtype`), the figure's
                                                               !< own; its panels get a copy when it is drawn.
+   logical                         :: abort_on_error = .true. !< Stop on invalid input; false records status instead.
+   integer(I4P)                    :: err_stat = 0_I4P        !< First recorded error status (0 = ok).
+   character(len=256)              :: err_msg = ''            !< First recorded error message.
    class(expression_host), pointer :: host => null() !< The interpreter of the link maps while a script saves or
                                                      !< measures the figure (it points it at itself around them and
                                                      !< back to null): a map may call its function blocks.
    contains
+      procedure, pass(self) :: set_abort_on_error !< Stop on invalid input (.true., default) or record status (.false.).
+      procedure, pass(self) :: ok                 !< Whether no error has been recorded since the last `clear_error`.
+      procedure, pass(self) :: last_error         !< First recorded error message, empty when `ok()`.
+      procedure, pass(self) :: clear_error        !< Clear any recorded error status and message.
+      procedure, pass(self), private :: fail            !< Record an error or stop if `abort_on_error` is true.
+      procedure, pass(self), private :: fail_if         !< Record an error when `cond` is true; return `cond`.
+      procedure, pass(self), private :: prepare_panel   !< Ensure panels and sync `abort_on_error` before `add_series`.
+      procedure, pass(self), private :: sync_panel_error !< Capture any panel error after `add_series`.
       procedure, pass(self) :: clear           !< Remove the series of the current panel, keeping the settings.
       procedure, pass(self) :: image           !< gnuplot `plot ... with image`, a grid of values.
       procedure, pass(self) :: rgbimage        !< gnuplot `plot ... with rgbimage|rgbalpha`, a grid of colors.
@@ -319,7 +328,7 @@ contains
    if (present(iostat)) iostat = ios
    if (present(iomsg)) iomsg = message
    if (ios /= 0_I4P) then
-      if (.not. present(iostat)) error stop 'foresight: mesh_slice: the field cannot be drawn'
+      if (self%fail_if(.not. present(iostat), 'foresight: mesh_slice: the field cannot be drawn')) return
       return
    endif
    call self%image(plane%values, plane%x(1_I4P), plane%x(2_I4P), title=title)
@@ -361,15 +370,15 @@ contains
    real(R8P), allocatable                     :: ys(:)      !< Ordinates.
    integer(I4P)                               :: k          !< Counter.
 
-   if (any(shape(green) /= shape(red)) .or. any(shape(blue) /= shape(red))) &
-      error stop 'foresight: rgbimage: red, green and blue have different shapes'
+   if (self%fail_if(any(shape(green) /= shape(red)) .or. any(shape(blue) /= shape(red)), &
+                    'foresight: rgbimage: red, green and blue have different shapes')) return
    allocate(c(4, size(red, 1), size(red, 2)))
    c(1, :, :) = red
    c(2, :, :) = green
    c(3, :, :) = blue
    c(4, :, :) = 255.0_R8P
    if (present(alpha)) then
-      if (any(shape(alpha) /= shape(red))) error stop 'foresight: rgbimage: alpha and red have different shapes'
+      if (self%fail_if(any(shape(alpha) /= shape(red)), 'foresight: rgbimage: alpha and red have different shapes')) return
       c(4, :, :) = alpha
    endif
    if (present(x)) then
@@ -382,8 +391,9 @@ contains
    else
       ys = [(real(k, R8P), k = 0, size(red, 2) - 1)]
    endif
-   call self%ensure_panels
+   call self%prepare_panel
    call self%panels(self%current)%add_series(xs, ys, title=title, z=red, channels=c)
+   if (self%sync_panel_error()) return
    endsubroutine rgbimage
 
    subroutine image(self, z, x, y, title, smooth)
@@ -411,8 +421,9 @@ contains
    else
       ys = [(real(k, R8P), k = 0, size(z, 2) - 1)]
    endif
-   call self%ensure_panels
+   call self%prepare_panel
    call self%panels(self%current)%add_series(xs, ys, title=title, z=z)
+   if (self%sync_panel_error()) return
    if (present(smooth)) then
       associate(panel => self%panels(self%current))
          panel%series(size(panel%series))%smooth_image = smooth
@@ -460,6 +471,8 @@ contains
    self%title = ''
    self%caption = ''
    self%title_font = fresh%title_font
+   self%err_stat = 0_I4P
+   self%err_msg = ''
    if (allocated(self%panels)) deallocate(self%panels)
    call self%ensure_panels
    if (present(width)) self%width = real(width, R8P)
@@ -484,7 +497,8 @@ contains
    if (self%manual) then
       call push(self%panels, settings)
    elseif (self%current >= size(self%panels, kind=I4P)) then
-      error stop 'foresight: next_panel: the multiplot layout is full'
+      call self%fail('foresight: next_panel: the multiplot layout is full')
+      return
    else
       ! the layout places the next panel again (gnuplot's multiplot_next)
       settings%layout_own = .false.
@@ -597,12 +611,15 @@ contains
 
    call self%ensure_panels
    if (present(labels_axis)) then
-      if (all(labels_axis /= ['x ', 'x2', 'y ', 'y2'])) &
-         error stop 'foresight: plot: labels_axis must be x, x2, y or y2, not "'//labels_axis//'"'
+      if (all(labels_axis /= ['x ', 'x2', 'y ', 'y2'])) then
+         call self%fail('foresight: plot: labels_axis must be x, x2, y or y2, not "'//labels_axis//'"')
+         return
+      endif
    endif
    if (present(pi)) then
-      if (pi < 1_I4P) error stop 'foresight: plot: pi must be positive'
+      if (self%fail_if(pi < 1_I4P, 'foresight: plot: pi must be positive')) return
    endif
+   call self%prepare_panel
    call self%panels(self%current)%add_series(x, y, title=title, with=with, lc=lc, lw=lw, dt=dt, ps=ps, &
                                              xlow=xlow, xhigh=xhigh, ylow=ylow, yhigh=yhigh, axes=axes, pt=pt, &
                                              format=format, width=width, base=base, fs=fs, xlabels=xlabels, &
@@ -612,6 +629,7 @@ contains
                                              label=label, head=head, origins=origins, curve=curve, at=at, &
                                              colors=colors, palette_z=palette_z, palette_cb=palette_cb, &
                                              palette_frac=palette_frac)
+   if (self%sync_panel_error()) return
    last = size(self%panels(self%current)%series, kind=I4P)
    if (present(pi)) self%panels(self%current)%series(last)%pointinterval = pi
    if (present(labels_axis)) self%panels(self%current)%series(last)%label_axis = labels_axis
@@ -643,7 +661,7 @@ contains
    if (present(info)) info = self%information(file)
    if (file == '-') then
       call text(self%clear_screen)
-      call report(status, message, iostat, iomsg)
+      call report(self, status, message, iostat, iomsg)
       return
    endif
    svg%theme = self%theme
@@ -703,7 +721,7 @@ contains
       status = 1_I4P
       message = 'unsupported output format of "'//file//'" (supported: .svg, .html, .pdf, .tex, .txt, -)'
    endselect
-   call report(status, message, iostat, iomsg)
+   call report(self, status, message, iostat, iomsg)
    contains
       subroutine text(clear_screen)
       !< Render on the text device of `text_charset`.
@@ -726,16 +744,17 @@ contains
       endsubroutine text
    endsubroutine save
 
-   subroutine report(status, message, iostat, iomsg)
-   !< The outcome of a save to the caller, or a stop on a failure the caller does not take.
+   subroutine report(self, status, message, iostat, iomsg)
+   !< The outcome of a save to the caller, or a failure recorded/stopped when the caller does not take `iostat`.
+   class(figure_object),          intent(inout)         :: self    !< Figure.
    integer(I4P),                  intent(in)            :: status  !< Status.
    character(len=*),              intent(in)            :: message !< Its message.
-   integer(I4P),                  intent(out), optional :: iostat  !< The status; absent, a failure stops.
+   integer(I4P),                  intent(out), optional :: iostat  !< The status; absent, a failure stops or records.
    character(len=:), allocatable, intent(out), optional :: iomsg   !< The message.
 
    if (present(iostat)) iostat = status
    if (present(iomsg)) iomsg = trim(message)
-   if (status /= 0_I4P .and. .not. present(iostat)) error stop 'foresight: '//trim(message)
+   if (status /= 0_I4P .and. .not. present(iostat)) call self%fail('foresight: '//trim(message), status)
    endsubroutine report
 
    subroutine draw(self, backend, iostat, iomsg)
@@ -755,7 +774,7 @@ contains
    call self%ensure_panels
    backend%theme = self%theme
    call self%render(backend, '', status, message)
-   call report(status, message, iostat, iomsg)
+   call report(self, status, message, iostat, iomsg)
    endsubroutine draw
 
    subroutine measure(self)
@@ -807,107 +826,18 @@ contains
    endfunction information
 
    function alt_text(self) result(alt)
-   !< The figure's alternative text, for readers who cannot see it: the multiplot title, then of each panel its title,
-   !< the label of each axis that has one and the key titles, as sentences (`Plot: T. x axis: L. Series: a, b.`);
-   !< gnuplot's enhanced markup dropped (a text with TeX math kept as written). A figure with none of these texts is `Plot.`.
-   class(figure_object), intent(in) :: self  !< Figure.
-   character(len=:), allocatable    :: alt   !< Alternative text.
-   character(len=:), allocatable    :: part  !< A panel's text.
-   character(len=:), allocatable    :: names !< Key titles.
-   integer(I4P)                     :: n     !< Panels.
-   integer(I4P)                     :: p     !< Panel counter.
-   integer(I4P)                     :: k     !< Series counter.
+   !< The figure's alternative text, for readers who cannot see it: multiplot title, panel titles, axis labels and key titles.
+   class(figure_object), intent(in) :: self !< Figure.
+   character(len=:), allocatable    :: alt  !< Alternative text.
+   character(len=:), allocatable    :: ttl  !< Multiplot title.
 
-   alt = ''
-   if (allocated(self%title)) then
-      if (len_trim(self%title) > 0) alt = 'Figure: '//sentence(self%title)//' '
+   ttl = ''
+   if (allocated(self%title)) ttl = self%title
+   if (allocated(self%panels)) then
+      alt = panels_alt_text(ttl, self%enhanced, self%panels)
+   else
+      alt = panels_alt_text(ttl, self%enhanced)
    endif
-   n = 0_I4P
-   if (allocated(self%panels)) n = size(self%panels, kind=I4P)
-   do p = 1_I4P, n
-      associate(panel => self%panels(p))
-         if (panel%three_d) then
-            part = 'Surface plot'
-         else
-            part = 'Plot'
-         endif
-         if (n > 1_I4P) part = 'Panel '//trim(str_int(p))//', '//to_lower_first(part)
-         if (allocated(panel%title)) then
-            if (len_trim(panel%title) > 0) part = part//': '//sentence(panel%title)
-         endif
-         if (part(len(part):len(part)) /= '.') part = part//'.'
-         call axis_part(panel%xaxis, 'x')
-         call axis_part(panel%x2axis, 'x2')
-         call axis_part(panel%yaxis, 'y')
-         call axis_part(panel%y2axis, 'y2')
-         if (panel%three_d) call axis_part(panel%zaxis, 'z')
-         call axis_part(panel%cbaxis, 'Color')
-         names = ''
-         if (allocated(panel%series)) then
-            do k = 1_I4P, size(panel%series, kind=I4P)
-               if (.not. allocated(panel%series(k)%title)) cycle
-               if (len_trim(panel%series(k)%title) == 0) cycle
-               if (len(names) > 0) names = names//', '
-               names = names//plain(panel%series(k)%title)
-            enddo
-         endif
-         if (len(names) > 0) part = part//' Series: '//sentence(names)
-      endassociate
-      alt = alt//part//' '
-   enddo
-   alt = trim(alt)
-   if (len(alt) == 0) alt = 'Plot.'
-   contains
-      subroutine axis_part(axis, name)
-      !< Add an axis's label to the panel's text.
-      type(axis_object), intent(in) :: axis !< Axis.
-      character(len=*),  intent(in) :: name !< Axis name.
-
-      if (.not. allocated(axis%label)) return
-      if (len_trim(axis%label) == 0) return
-      part = part//' '//name//' axis: '//sentence(axis%label)
-      endsubroutine axis_part
-
-      function plain(text) result(out)
-      !< `text` without gnuplot's enhanced markup when the figure reads it, its blanks trimmed.
-      character(len=*), intent(in)  :: text !< Text.
-      character(len=:), allocatable :: out  !< Plain text.
-
-      if (self%enhanced .and. .not. has_math(text)) then
-         out = trim(adjustl(markup_plain(text)))
-      else
-         out = trim(adjustl(text))
-      endif
-      endfunction plain
-
-      function sentence(text) result(out)
-      !< `text` plain and ending with a full stop.
-      character(len=*), intent(in)  :: text !< Text.
-      character(len=:), allocatable :: out  !< Sentence.
-
-      out = plain(text)
-      if (len(out) == 0) return
-      if (scan(out(len(out):len(out)), '.!?') == 0) out = out//'.'
-      endfunction sentence
-
-      function to_lower_first(text) result(out)
-      !< `text` with its first letter in lower case.
-      character(len=*), intent(in)  :: text !< Text.
-      character(len=:), allocatable :: out  !< Text.
-
-      out = text
-      if (len(out) > 0) then
-         if (out(1:1) >= 'A' .and. out(1:1) <= 'Z') out(1:1) = achar(iachar(out(1:1)) + 32)
-      endif
-      endfunction to_lower_first
-
-      function str_int(i) result(out)
-      !< An integer as text.
-      integer(I4P), intent(in) :: i   !< Integer.
-      character(len=12)        :: out !< Text.
-
-      write(out, '(I0)') i
-      endfunction str_int
    endfunction alt_text
 
    subroutine set_caption(self, caption)
@@ -977,7 +907,7 @@ contains
       if (present(user)) panel%cbox%user = user
       if (present(origin)) panel%cbox%origin = origin
       if (present(size)) then
-         if (any(size <= 0.0_R8P)) error stop 'foresight: set_colorbox: the size must be positive'
+         if (self%fail_if(any(size <= 0.0_R8P), 'foresight: set_colorbox: the size must be positive')) return
          panel%cbox%size = size
       endif
       if (present(border)) panel%cbox%border = border
@@ -998,7 +928,10 @@ contains
    associate(panel => self%panels(self%current))
       call palette_words(words, panel%palette, bad)
    endassociate
-   if (len(bad) > 0) error stop 'foresight: set_palette: unsupported palette "'//bad//'"'
+   if (len(bad) > 0) then
+      call self%fail('foresight: set_palette: unsupported palette "'//bad//'"')
+      return
+   endif
    endsubroutine set_palette
 
    subroutine set_colorsequence(self, name, colors)
@@ -1016,7 +949,10 @@ contains
    n = 0_I4P
    if (present(colors)) n = colors
    call sequence_colors(name, n, list, bad)
-   if (len(bad) > 0) error stop 'foresight: set_colorsequence: '//bad
+   if (len(bad) > 0) then
+      call self%fail('foresight: set_colorsequence: '//bad)
+      return
+   endif
    call self%ensure_panels
    associate(panel => self%panels(self%current))
       if (allocated(panel%linecolors)) deallocate(panel%linecolors)
@@ -1033,13 +969,16 @@ contains
    real(R8P),            intent(in)    :: colors(:,:)  !< Colors (red, green, blue; position).
    character(len=:), allocatable       :: bad          !< Problem.
 
-   if (size(colors, 1) /= 3 .or. size(colors, 2) /= size(positions)) &
-      error stop 'foresight: set_palette_gradient: colors(3, size(positions)) expected'
+   if (self%fail_if(size(colors, 1) /= 3 .or. size(colors, 2) /= size(positions), &
+                    'foresight: set_palette_gradient: colors(3, size(positions)) expected')) return
    call self%ensure_panels
    associate(panel => self%panels(self%current))
       call palette_gradient(panel%palette, positions, colors, bad)
    endassociate
-   if (len(bad) > 0) error stop 'foresight: set_palette_gradient: '//bad
+   if (len(bad) > 0) then
+      call self%fail('foresight: set_palette_gradient: '//bad)
+      return
+   endif
    endsubroutine set_palette_gradient
 
    subroutine set_angles(self, unit)
@@ -1048,8 +987,10 @@ contains
    class(figure_object), intent(inout) :: self !< Figure.
    character(len=*),     intent(in)    :: unit !< `degrees` or `radians`.
 
-   if (unit /= 'degrees' .and. unit /= 'radians') error stop 'foresight: set_angles: degrees or radians, not "'// &
-                                                             unit//'"'
+   if (unit /= 'degrees' .and. unit /= 'radians') then
+      call self%fail('foresight: set_angles: degrees or radians, not "'// unit//'"')
+      return
+   endif
    call self%ensure_panels
    self%panels(self%current)%degrees = unit == 'degrees'
    endsubroutine set_angles
@@ -1067,7 +1008,7 @@ contains
    associate(panel => self%panels(self%current))
       if (.not. present(polar)) panel%border = 31_I4P
       if (present(mask)) then
-         if (mask < 0_I4P) error stop 'foresight: set_border: the mask must not be negative'
+         if (self%fail_if(mask < 0_I4P, 'foresight: set_border: the mask must not be negative')) return
          panel%border = mask
       endif
       panel%border_polar = .false.
@@ -1138,7 +1079,7 @@ contains
    associate(panel => self%panels(self%current))
       panel%boxwidth = 0.0_R8P
       if (present(width)) then
-         if (width < 0.0_R8P) error stop 'foresight: set_boxwidth: the width must not be negative'
+         if (self%fail_if(width < 0.0_R8P, 'foresight: set_boxwidth: the width must not be negative')) return
          panel%boxwidth = width
       endif
       panel%boxwidth_relative = .false.
@@ -1157,7 +1098,10 @@ contains
    associate(panel => self%panels(self%current))
       call fill_style(words, panel%fill_default, bad)
    endassociate
-   if (len(bad) > 0) error stop 'foresight: set_style_fill: unsupported fill style "'//bad//'"'
+   if (len(bad) > 0) then
+      call self%fail('foresight: set_style_fill: unsupported fill style "'//bad//'"')
+      return
+   endif
    endsubroutine set_style_fill
 
    subroutine set_style_histogram(self, style, gap, lw)
@@ -1183,17 +1127,18 @@ contains
       case ('errorbars')
          panel%histogram_mode = 3_I4P
       case default
-         error stop 'foresight: set_style_histogram: clustered, errorbars, rowstacked or columnstacked expected, not "'// &
-                    style//'"'
+         call self%fail('foresight: set_style_histogram: clustered, errorbars, rowstacked or columnstacked expected, not "'// &
+            style//'"')
+         return
       endselect
       panel%histogram_rowstacked = style == 'rowstacked'
       if (present(gap)) then
-         if (gap < 0.0_R8P) error stop 'foresight: set_style_histogram: the gap must not be negative'
+         if (self%fail_if(gap < 0.0_R8P, 'foresight: set_style_histogram: the gap must not be negative')) return
          panel%histogram_gap = gap
       endif
       panel%histogram_lw = 0.0_R8P
       if (present(lw)) then
-         if (.not. (lw > 0.0_R8P)) error stop 'foresight: set_style_histogram: the line width must be positive'
+         if (self%fail_if(.not. (lw > 0.0_R8P), 'foresight: set_style_histogram: the line width must be positive')) return
          panel%histogram_lw = lw
       endif
    endassociate
@@ -1218,7 +1163,7 @@ contains
       panel%hist_at_set = present(at)
       if (present(at)) panel%hist_at = at
       if (present(lt)) then
-         if (lt < 1_I4P) error stop 'foresight: new_histogram: the linetype starts at 1'
+         if (self%fail_if(lt < 1_I4P, 'foresight: new_histogram: the linetype starts at 1')) return
          panel%color_shift = 0_I4P
          if (allocated(panel%series)) panel%color_shift = -size(panel%series, kind=I4P)
          panel%color_shift = panel%color_shift + lt - 1_I4P
@@ -1238,7 +1183,10 @@ contains
    associate(panel => self%panels(self%current))
       call boxplot_words(words, panel%boxplot, bad)
    endassociate
-   if (len(bad) > 0) error stop 'foresight: set_style_boxplot: '//bad
+   if (len(bad) > 0) then
+      call self%fail('foresight: set_style_boxplot: '//bad)
+      return
+   endif
    endsubroutine set_style_boxplot
 
    subroutine set_format(self, format, axes, geographic)
@@ -1256,7 +1204,8 @@ contains
    logical                                    :: named(5)   !< x, y, y2, cb, x2 named.
    logical                                    :: geo        !< A geographic axis named.
 
-   named = which_axes(axes, 'set_format')
+   call which_axes(self, axes, 'set_format', named)
+   if (self%err_stat /= 0_I4P) return
    call self%ensure_panels
    associate(panel => self%panels(self%current))
       if (present(geographic)) then
@@ -1272,7 +1221,10 @@ contains
    endassociate
    if (len(format) > 0 .and. .not. geo) then
       message = format_check(format)
-      if (len(message) > 0 .and. len(time_format_check(format)) > 0) error stop 'foresight: set_format: '//message
+      if (len(message) > 0 .and. len(time_format_check(format)) > 0) then
+         call self%fail('foresight: set_format: '//message)
+         return
+      endif
    endif
    associate(panel => self%panels(self%current))
       if (named(1)) panel%xaxis%tics%format = format
@@ -1295,8 +1247,9 @@ contains
    logical                                    :: named(5) !< x, y, y2, cb, x2 named.
    logical                                    :: time     !< Time axes.
 
-   named = which_axes(axes, 'set_time_axes')
-   if (named(4) .and. present(axes)) error stop 'foresight: set_time_axes: the color axis is not a time axis'
+   call which_axes(self, axes, 'set_time_axes', named)
+   if (self%err_stat /= 0_I4P) return
+   if (self%fail_if(named(4) .and. present(axes), 'foresight: set_time_axes: the color axis is not a time axis')) return
    time = .true.
    if (present(on)) time = on
    call self%ensure_panels
@@ -1505,11 +1458,14 @@ contains
    type(place_object)                         :: probe     !< The offset's systems, checked.
 
    label%text = text
-   label%at = place(x, y, system, 'set_label')
+   call place(self, x, y, system, 'set_label', label%at)
+   if (self%err_stat /= 0_I4P) return
    if (present(tag)) label%tag = tag
    if (present(justify)) then
-      if (all(justify /= ['left  ', 'center', 'right '])) &
-         error stop 'foresight: set_label: justify must be left, center or right, not "'//justify//'"'
+      if (all(justify /= ['left  ', 'center', 'right '])) then
+         call self%fail('foresight: set_label: justify must be left, center or right, not "'//justify//'"')
+         return
+      endif
       label%justify = justify
    endif
    if (present(rotate)) label%rotate = rotate
@@ -1521,7 +1477,8 @@ contains
    if (present(ps)) label%ps = ps
    if (present(offset)) label%offset = offset
    if (present(offset_system)) then
-      probe = place(0.0_R8P, 0.0_R8P, offset_system, 'set_label')
+      call place(self, 0.0_R8P, 0.0_R8P, offset_system, 'set_label', probe)
+      if (self%err_stat /= 0_I4P) return
       label%offset_system = [probe%sx, probe%sy]
    endif
    call self%add_label(label)
@@ -1553,11 +1510,14 @@ contains
    integer(I4P),         intent(in), optional :: dt        !< Dash type, 1..5.
    type(arrow_object)                         :: arrow     !< Arrow.
 
-   arrow%from = place(x1, y1, system, 'set_arrow')
+   call place(self, x1, y1, system, 'set_arrow', arrow%from)
+   if (self%err_stat /= 0_I4P) return
    if (present(to_system)) then
-      arrow%to = place(x2, y2, to_system, 'set_arrow')
+      call place(self, x2, y2, to_system, 'set_arrow', arrow%to)
+      if (self%err_stat /= 0_I4P) return
    else
-      arrow%to = place(x2, y2, system, 'set_arrow')
+      call place(self, x2, y2, system, 'set_arrow', arrow%to)
+      if (self%err_stat /= 0_I4P) return
    endif
    if (present(tag)) arrow%tag = tag
    if (present(relative)) arrow%relative = relative
@@ -1572,14 +1532,17 @@ contains
       case ('heads')
          arrow%head = 3_I4P
       case default
-         error stop 'foresight: set_arrow: head must be head, nohead, backhead or heads, not "'//head//'"'
+         call self%fail('foresight: set_arrow: head must be head, nohead, backhead or heads, not "'//head//'"')
+         return
       endselect
    endif
    if (present(length)) arrow%length = length
    if (present(angle)) arrow%angle = angle
    if (present(filled)) then
-      if (all(filled /= ['nofilled', 'filled  ', 'empty   ', 'noborder'])) &
-         error stop 'foresight: set_arrow: filled must be nofilled, filled, empty or noborder, not "'//filled//'"'
+      if (all(filled /= ['nofilled', 'filled  ', 'empty   ', 'noborder'])) then
+         call self%fail('foresight: set_arrow: filled must be nofilled, filled, empty or noborder, not "'//filled//'"')
+         return
+      endif
       arrow%fill = filled
    endif
    if (present(front)) arrow%front = front
@@ -1631,17 +1594,20 @@ contains
    character(len=:), allocatable              :: bad    !< Unknown fill word.
    integer(I4P)                               :: k      !< Counter.
 
-   if (size(x) /= size(y) .or. size(x) == 0) error stop 'foresight: set_object: x and y need the same, nonzero size'
-   if (all(kind /= ['rectangle', 'circle   ', 'ellipse  ', 'polygon  '])) &
-      error stop 'foresight: set_object: kind must be rectangle, circle, ellipse or polygon, not "'//kind//'"'
+   if (self%fail_if(size(x) /= size(y) .or. size(x) == 0, 'foresight: set_object: x and y need the same, nonzero size')) return
+   if (all(kind /= ['rectangle', 'circle   ', 'ellipse  ', 'polygon  '])) then
+      call self%fail('foresight: set_object: kind must be rectangle, circle, ellipse or polygon, not "'//kind//'"')
+      return
+   endif
    object%kind = kind
    allocate(object%points(size(x)))
    do k = 1_I4P, size(x, kind=I4P)
-      object%points(k) = place(x(k), y(k), system, 'set_object')
+      call place(self, x(k), y(k), system, 'set_object', object%points(k))
+      if (self%err_stat /= 0_I4P) return
    enddo
    if (present(z)) then
-      if (kind /= 'polygon' .or. size(z) /= size(x)) error stop 'foresight: set_object: z gives a polygon''s heights, '// &
-                                                                'one per vertex'
+      if (self%fail_if(kind /= 'polygon' .or. size(z) /= size(x), &
+                       'foresight: set_object: z gives a polygon''s heights, '// 'one per vertex')) return
       do k = 1_I4P, size(x, kind=I4P)
          object%points(k)%z = z(k)
          object%points(k)%sz = object%points(k)%sx
@@ -1651,27 +1617,28 @@ contains
    object%size%sy = object%points(1)%sy
    select case (kind)
    case ('rectangle')
-      if (present(width) .neqv. present(height)) error stop 'foresight: set_object: a rectangle takes width and height'
+      if (self%fail_if(present(width) .neqv. present(height), 'foresight: set_object: a rectangle takes width and height')) return
       object%sized = present(width)
-      if (.not. object%sized .and. size(x) /= 2) &
-         error stop 'foresight: set_object: a rectangle takes two corners, or a centre with width and height'
+      if (self%fail_if(.not. object%sized .and. size(x) /= 2, &
+                       'foresight: set_object: a rectangle takes two corners, or a centre with width and height')) return
       if (object%sized) object%size = place_object(x=width, y=height, sx=object%points(1)%sx, sy=object%points(1)%sy)
       object%style%fill = FILL_SOLID
       object%style%density = 1.0_R8P
       object%style%color = 'white'
       object%style%border_color = 'black'
    case ('circle')
-      if (.not. present(radius)) error stop 'foresight: set_object: a circle takes its radius'
+      if (self%fail_if(.not. present(radius), 'foresight: set_object: a circle takes its radius')) return
       object%size%x = radius
       if (present(arc)) object%arc = arc
       object%style%color = 'black'
    case ('ellipse')
-      if (.not. (present(width) .and. present(height))) error stop 'foresight: set_object: an ellipse takes width and height'
+      if (self%fail_if(.not. (present(width) .and. present(height)), &
+                       'foresight: set_object: an ellipse takes width and height')) return
       object%size = place_object(x=width, y=height, sx=object%points(1)%sx, sy=object%points(1)%sy)
       if (present(angle)) object%angle = angle
       object%style%color = 'black'
    case ('polygon')
-      if (size(x) < 3) error stop 'foresight: set_object: a polygon takes 3 vertices at least'
+      if (self%fail_if(size(x) < 3, 'foresight: set_object: a polygon takes 3 vertices at least')) return
       object%style%color = 'black'
    endselect
    object%style%border = .true.
@@ -1681,16 +1648,21 @@ contains
    endif
    if (present(fs)) then
       call fill_style(fs, object%style, bad)
-      if (len(bad) > 0) error stop 'foresight: set_object: unsupported fill style "'//bad//'"'
+      if (len(bad) > 0) then
+         call self%fail('foresight: set_object: unsupported fill style "'//bad//'"')
+         return
+      endif
    endif
    if (present(lw)) object%style%linewidth = lw
    if (present(dt)) then
-      if (dt < 1_I4P .or. dt > 5_I4P) error stop 'foresight: set_object: dash types 1 to 5'
+      if (self%fail_if(dt < 1_I4P .or. dt > 5_I4P, 'foresight: set_object: dash types 1 to 5')) return
       object%style%dashtype = dt
    endif
    if (present(layer)) then
-      if (all(layer /= ['behind    ', 'back      ', 'front     ', 'depthorder'])) &
-         error stop 'foresight: set_object: layer must be behind, back, front or depthorder, not "'//layer//'"'
+      if (all(layer /= ['behind    ', 'back      ', 'front     ', 'depthorder'])) then
+         call self%fail('foresight: set_object: layer must be behind, back, front or depthorder, not "'//layer//'"')
+         return
+      endif
       object%layer = layer
       if (layer == 'depthorder') object%layer = 'depth'
    endif
@@ -1715,7 +1687,7 @@ contains
    type(paxis_object), allocatable            :: more(:) !< Grown axes.
    integer(I4P)                               :: k     !< Counter.
 
-   if (n < 1_I4P .or. n > 1000_I4P) error stop 'foresight: set_paxis: the axis number is 1 to 1000'
+   if (self%fail_if(n < 1_I4P .or. n > 1000_I4P, 'foresight: set_paxis: the axis number is 1 to 1000')) return
    call self%ensure_panels
    associate(panel => self%panels(self%current))
       if (.not. allocated(panel%paxes)) allocate(panel%paxes(0))
@@ -1739,7 +1711,7 @@ contains
                axis%tics%mode = TICS_NONE
             endif
          endif
-         if (present(step)) call set_tics(axis%tics, 'set_paxis', step, start, end)
+         if (present(step)) call set_tics(self, axis%tics, 'set_paxis', step, start, end)
       endassociate
       if (present(label)) panel%paxes(n)%label = label
    endassociate
@@ -1767,7 +1739,10 @@ contains
    associate(panel => self%panels(self%current))
       call spider_words(words, panel%spider_style, bad)
    endassociate
-   if (len(bad) > 0) error stop 'foresight: set_style_spiderplot: '//bad
+   if (len(bad) > 0) then
+      call self%fail('foresight: set_style_spiderplot: '//bad)
+      return
+   endif
    endsubroutine set_style_spiderplot
 
    subroutine set_grid(self, on, polar, spider, lines, front, lc, lw, dt)
@@ -1803,7 +1778,7 @@ contains
    self%panels(self%current)%grid = .true.
    if (present(on)) self%panels(self%current)%grid = on
    if (present(polar)) then
-      if (polar < 0.0_R8P .or. polar > 360.0_R8P) error stop 'foresight: set_grid: the polar step is 0 to 360'
+      if (self%fail_if(polar < 0.0_R8P .or. polar > 360.0_R8P, 'foresight: set_grid: the polar step is 0 to 360')) return
       self%panels(self%current)%grid_polar = polar
    endif
    endsubroutine set_grid
@@ -1833,7 +1808,10 @@ contains
       if (present(position)) then
          call key_position(position, panel%key_h, panel%key_v, panel%key_outside, panel%key_margin, &
                            panel%key_horizontal, bad)
-         if (len(bad) > 0) error stop 'foresight: set_key: unknown position "'//bad//'"'
+         if (len(bad) > 0) then
+            call self%fail('foresight: set_key: unknown position "'//bad//'"')
+            return
+         endif
          if (has_region(position)) panel%key_at = .false.
       endif
       if (present(box)) panel%key_box = box
@@ -1848,8 +1826,8 @@ contains
                systems(2) = trim(adjustl(system(blank:)))
             endif
          endif
-         if (any(systems /= 'first' .and. systems /= 'second' .and. systems /= 'graph' .and. systems /= 'screen')) &
-            error stop 'foresight: set_key: the coordinate systems are first, second, graph, screen'
+         if (self%fail_if(any(systems /= 'first' .and. systems /= 'second' .and. systems /= 'graph' .and. systems /= 'screen'), &
+                          'foresight: set_key: the coordinate systems are first, second, graph, screen')) return
          panel%key_at = .true.
          panel%key_xy = at
          panel%key_system = systems
@@ -1866,7 +1844,8 @@ contains
    character(len=*),     intent(in), optional :: axes     !< Axes names, e.g. `y`, `xy` or `y2`.
    logical                                    :: named(5) !< x, y, y2, cb, x2 named.
 
-   named = which_axes(axes, 'set_logscale')
+   call which_axes(self, axes, 'set_logscale', named)
+   if (self%err_stat /= 0_I4P) return
    call self%ensure_panels
    associate(panel => self%panels(self%current))
       if (named(1)) panel%xaxis%log = .true.
@@ -1888,9 +1867,16 @@ contains
    type(axes_object)                          :: settings !< Current panel without its series.
    integer(I4P)                               :: p        !< Panel counter.
 
-   if (present(rows) .neqv. present(cols)) error stop 'foresight: set_multiplot: give both rows and cols, or neither'
+   if (self%fail_if(present(rows) .neqv. present(cols), &
+                    'foresight: set_multiplot: give both rows and cols, or neither')) return
    call self%ensure_panels
    settings = self%panels(self%current)
+   if (present(rows)) then
+      if (self%fail_if(rows < 1_I4P .or. cols < 1_I4P, &
+                       'foresight: set_multiplot: the layout needs positive rows and cols')) return
+      if (self%fail_if(any(settings%origin /= 0.0_R8P) .or. any(settings%size /= 1.0_R8P), &
+                       'foresight: set_multiplot: a layout needs the default origin 0,0 and size 1,1')) return
+   endif
    if (allocated(settings%series)) deallocate(settings%series)
    deallocate(self%panels)
    self%layout = present(rows)
@@ -1898,9 +1884,6 @@ contains
    self%rows = 1_I4P
    self%cols = 1_I4P
    if (self%layout) then
-      if (rows < 1_I4P .or. cols < 1_I4P) error stop 'foresight: set_multiplot: the layout needs positive rows and cols'
-      if (any(settings%origin /= 0.0_R8P) .or. any(settings%size /= 1.0_R8P)) &
-         error stop 'foresight: set_multiplot: a layout needs the default origin 0,0 and size 1,1'
       self%rows = rows
       self%cols = cols
    endif
@@ -1966,13 +1949,17 @@ contains
    character(len=*),     intent(in), optional :: colors  !< Color mode.
 
    if (present(charset)) then
-      if (charset /= 'dumb' .and. .not. is_word(charset, BLOCK_CHARSETS)) &
-         error stop 'foresight: set_text: charset must be dumb, '//BLOCK_CHARSETS//', not "'//charset//'"'
+      if (charset /= 'dumb' .and. .not. is_word(charset, BLOCK_CHARSETS)) then
+         call self%fail('foresight: set_text: charset must be dumb, '//BLOCK_CHARSETS//', not "'//charset//'"')
+         return
+      endif
       self%text_charset = charset
    endif
    if (present(colors)) then
-      if (.not. is_word(colors, TEXT_COLORS)) &
-         error stop 'foresight: set_text: colors must be one of '//TEXT_COLORS//', not "'//colors//'"'
+      if (.not. is_word(colors, TEXT_COLORS)) then
+         call self%fail('foresight: set_text: colors must be one of '//TEXT_COLORS//', not "'//colors//'"')
+         return
+      endif
       self%text_colors = colors
    endif
    contains
@@ -1999,7 +1986,10 @@ contains
       panel%polar = .true.
       if (present(on)) panel%polar = on
       if (panel%polar .and. allocated(panel%series)) then
-         if (.not. all(polar_series(panel%series))) error stop 'foresight: set_polar: '//POLAR_STYLES
+         if (.not. all(polar_series(panel%series))) then
+            call self%fail('foresight: set_polar: '//POLAR_STYLES)
+            return
+         endif
       endif
    endassociate
    endsubroutine set_polar
@@ -2032,11 +2022,14 @@ contains
       if (present(on)) panel%readout = on
       if (present(position)) then
          call readout_position(position, panel%readout_h, panel%readout_v, panel%readout_horizontal, bad)
-         if (len(bad) > 0) error stop 'foresight: set_readout: unknown position "'//bad//'"'
+         if (len(bad) > 0) then
+            call self%fail('foresight: set_readout: unknown position "'//bad//'"')
+            return
+         endif
       endif
       if (present(opaque)) panel%readout_opaque = opaque
       if (present(size)) then
-         if (size < 0.0_R8P) error stop 'foresight: set_readout: the digit size must not be negative'
+         if (self%fail_if(size < 0.0_R8P, 'foresight: set_readout: the digit size must not be negative')) return
          panel%readout_size = size
       endif
    endassociate
@@ -2060,7 +2053,7 @@ contains
    real(R8P),            intent(in), optional :: max  !< Largest r.
 
    if (present(min) .and. present(max)) then
-      if (.not. max > min) error stop 'foresight: set_rrange: max must exceed min'
+      if (self%fail_if(.not. max > min, 'foresight: set_rrange: max must exceed min')) return
    endif
    call self%ensure_panels
    call self%panels(self%current)%raxis%set_range(min=min, max=max)
@@ -2082,7 +2075,7 @@ contains
          return
       endif
    endif
-   call set_tics(self%panels(self%current)%raxis%tics, 'set_rtics', step, start, end)
+   call set_tics(self, self%panels(self%current)%raxis%tics, 'set_rtics', step, start, end)
    endsubroutine set_rtics
 
    subroutine set_size(self, width, height, ratio)
@@ -2096,9 +2089,9 @@ contains
    real(R8P),            intent(in), optional :: height !< Height, page height fraction, > 0.
    real(R8P),            intent(in), optional :: ratio  !< Plot area height over width, 0 for none.
 
-   if (present(width) .neqv. present(height)) error stop 'foresight: set_size: width and height go together'
+   if (self%fail_if(present(width) .neqv. present(height), 'foresight: set_size: width and height go together')) return
    if (present(width)) then
-      if (width <= 0.0_R8P .or. height <= 0.0_R8P) error stop 'foresight: set_page_size: the size must be positive'
+      if (self%fail_if(width <= 0.0_R8P .or. height <= 0.0_R8P, 'foresight: set_page_size: the size must be positive')) return
    endif
    if (present(ratio)) then
    endif
@@ -2122,8 +2115,10 @@ contains
    logical,              intent(in), optional :: serif !< The paper theme's texts in Latin Modern Roman.
 
    if (present(name)) then
-      if (index(' '//THEMES//' ', ' '//trim(name)//' ') == 0) &
-         error stop 'foresight: set_theme: unknown theme "'//trim(name)//'" (supported: '//THEMES//')'
+      if (index(' '//THEMES//' ', ' '//trim(name)//' ') == 0) then
+         call self%fail('foresight: set_theme: unknown theme "'//trim(name)//'" (supported: '//THEMES//')')
+         return
+      endif
       self%theme = theme_named(name)
       self%theme_chosen = .true.
       if (trim(name) == 'paper') then
@@ -2158,7 +2153,8 @@ contains
          case ('bottom')
             panel%theta_origin = 270.0_R8P
          case default
-            error stop 'foresight: set_theta: right, top, left or bottom, not "'//origin//'"'
+            call self%fail('foresight: set_theta: right, top, left or bottom, not "'//origin//'"')
+            return
          endselect
       endif
       if (present(clockwise)) panel%theta_clockwise = clockwise
@@ -2202,7 +2198,8 @@ contains
          case ('right')
             panel%key_title_anchor = 'end'
          case default
-            error stop 'foresight: set_key_style: title justification "'//title_justify//'" (left, center or right)'
+            call self%fail('foresight: set_key_style: title justification "'//title_justify//'" (left, center or right)')
+            return
          endselect
       endif
    endassociate
@@ -2252,10 +2249,11 @@ contains
       case ('pt')
          px = 96.0_R8P / 72.0_R8P
       case default
-         error stop 'foresight: set_page_size: units px, in, cm or pt, not "'//trim(units)//'"'
+         call self%fail('foresight: set_page_size: units px, in, cm or pt, not "'//trim(units)//'"')
+         return
       endselect
    endif
-   if (.not. (width > 0.0_R8P .and. height > 0.0_R8P)) error stop 'foresight: set_page_size: the size must be positive'
+   if (self%fail_if(.not. (width > 0.0_R8P .and. height > 0.0_R8P), 'foresight: set_page_size: the size must be positive')) return
    self%width = width * px
    self%height = height * px
    endsubroutine set_page_size
@@ -2291,8 +2289,10 @@ contains
    if (present(linewidth)) self%pdf_line_scale = linewidth
    if (present(dashlength)) self%pdf_dash_scale = dashlength
    if (present(cap)) then
-      if (index(' butt rounded square ', ' '//trim(cap)//' ') == 0) &
-         error stop 'foresight: set_pdf: cap butt, rounded or square, not "'//trim(cap)//'"'
+      if (index(' butt rounded square ', ' '//trim(cap)//' ') == 0) then
+         call self%fail('foresight: set_pdf: cap butt, rounded or square, not "'//trim(cap)//'"')
+         return
+      endif
       self%pdf_cap = cap
    endif
    if (present(mono)) self%pdf_mono = mono
@@ -2315,7 +2315,8 @@ contains
       case ('best')
          self%deflate_effort = DEFLATE_BEST
       case default
-         error stop 'foresight: set_compression: effort fast or best, not "'//trim(effort)//'"'
+         call self%fail('foresight: set_compression: effort fast or best, not "'//trim(effort)//'"')
+         return
       endselect
    endif
    endsubroutine set_compression
@@ -2363,7 +2364,7 @@ contains
 
    call self%ensure_panels
    k = index('lrtb', side, kind=I4P)
-   if (k == 0_I4P) error stop 'foresight: set_margin: side is l, r, t or b'
+   if (self%fail_if(k == 0_I4P, 'foresight: set_margin: side is l, r, t or b')) return
    associate(panel => self%panels(self%current))
       panel%margin_user(k) = -1.0_R8P
       panel%margin_screen(k) = .false.
@@ -2417,12 +2418,15 @@ contains
          endif
       endif
       if (present(step)) then
-         if (.not. step > 0.0_R8P) error stop 'foresight: set_ttics: the step must be positive'
+         if (self%fail_if(.not. step > 0.0_R8P, 'foresight: set_ttics: the step must be positive')) return
       endif
-      call set_tics(panel%ttics, 'set_ttics', step, start)
+      call set_tics(self, panel%ttics, 'set_ttics', step, start)
       if (present(format)) then
          message = format_check(format)
-         if (len(message) > 0) error stop 'foresight: set_ttics: '//message
+         if (len(message) > 0) then
+            call self%fail('foresight: set_ttics: '//message)
+            return
+         endif
          panel%ttics%format = format
       endif
    endassociate
@@ -2455,14 +2459,15 @@ contains
    logical                                    :: zerr  !< `with='zerrorfill'`.
    character(len=:), allocatable              :: bad   !< Unknown fill word.
 
-   if (size(x) /= size(y) .or. size(x) /= size(z)) error stop 'foresight: splot: x, y and z sizes differ'
+   if (self%fail_if(size(x) /= size(y) .or. size(x) /= size(z), 'foresight: splot: x, y and z sizes differ')) return
    by_z = .false.
    if (present(palette)) by_z = palette
    zerr = .false.
    if (present(with)) zerr = with == 'zerrorfill'
    if (zerr) then
-      if (.not. (present(zlow) .and. present(zhigh))) error stop 'foresight: splot: zerrorfill takes zlow and zhigh'
-      if (size(zlow) /= size(z) .or. size(zhigh) /= size(z)) error stop 'foresight: splot: zlow, zhigh and z sizes differ'
+      if (self%fail_if(.not. (present(zlow) .and. present(zhigh)), 'foresight: splot: zerrorfill takes zlow and zhigh')) return
+      if (self%fail_if(size(zlow) /= size(z) .or. size(zhigh) /= size(z), &
+                       'foresight: splot: zlow, zhigh and z sizes differ')) return
       call self%plot(x, y, title=title, with='lines', lc=lc, lw=lw, dt=dt)
    elseif (by_z) then
       if (present(with)) then
@@ -2490,7 +2495,10 @@ contains
             panel%series(size(panel%series))%style%border_color = panel%fill_default%border_color
          if (present(fs)) then
             call fill_style(fs, panel%series(size(panel%series))%style, bad)
-            if (len(bad) > 0) error stop 'foresight: splot: unsupported fill style "'//bad//'"'
+            if (len(bad) > 0) then
+               call self%fail('foresight: splot: unsupported fill style "'//bad//'"')
+               return
+            endif
          endif
       endif
       ! set_dgrid3d: the scattered points gridded (gnuplot's grid_nongrid_data)
@@ -2523,7 +2531,7 @@ contains
    integer(I4P)                               :: j      !< Row.
    integer(I4P)                               :: k      !< First point of the scan.
 
-   if (size(z, 1) /= size(x) .or. size(z, 2) /= size(y)) error stop 'foresight: splot: z must be size(x) by size(y)'
+   if (self%fail_if(size(z, 1) /= size(x) .or. size(z, 2) /= size(y), 'foresight: splot: z must be size(x) by size(y)')) return
    if (present(with)) then
       if (with == 'image') then
          ! the grid's pixels, as plot's image (gnuplot `splot ... with image`)
@@ -2632,7 +2640,8 @@ contains
          case ('bspline')
             cnt%kind = CONTOUR_BSPLINE
          case default
-            error stop 'foresight: set_contour: kind must be linear, cubicspline or bspline'
+            call self%fail('foresight: set_contour: kind must be linear, cubicspline or bspline')
+            return
          endselect
       endif
       if (present(levels)) then
@@ -2645,7 +2654,7 @@ contains
          cnt%levels = size(discrete, kind=I4P)
       endif
       if (present(incremental)) then
-         if (size(incremental) < 2) error stop 'foresight: set_contour: incremental needs start, step[, end]'
+         if (self%fail_if(size(incremental) < 2, 'foresight: set_contour: incremental needs start, step[, end]')) return
          cnt%levels_kind = LEVELS_INCREMENTAL
          cnt%list = incremental(1:2)
          if (size(incremental) >= 3) cnt%levels = int((incremental(3) - incremental(1)) / incremental(2) + 1.0_R8P, I4P)
@@ -2699,10 +2708,11 @@ contains
          case ('hann')
             dg%mode = DGRID_HANN
          case default
-            error stop 'foresight: set_dgrid3d: mode must be qnorm, splines, gauss, cauchy, exp, box or hann'
+            call self%fail('foresight: set_dgrid3d: mode must be qnorm, splines, gauss, cauchy, exp, box or hann')
+            return
          endselect
       endif
-      if (dg%rows < 2_I4P .or. dg%cols < 2_I4P) error stop 'foresight: set_dgrid3d: rows and cols must be at least 2'
+      if (self%fail_if(dg%rows < 2_I4P .or. dg%cols < 2_I4P, 'foresight: set_dgrid3d: rows and cols must be at least 2')) return
    endassociate
    endsubroutine set_dgrid3d
 
@@ -2746,7 +2756,8 @@ contains
             pm%clip4in = .true.
             pm%clip_z = .false.
          case default
-            error stop 'foresight: set_pm3d: clip must be z, 1in or 4in'
+            call self%fail('foresight: set_pm3d: clip must be z, 1in or 4in')
+            return
          endselect
       endif
       if (present(lighting)) then
@@ -2762,11 +2773,11 @@ contains
       if (present(primary)) pm%strength = min(1.0_R8P, max(0.0_R8P, primary))
       if (present(specular)) pm%spec = min(1.0_R8P, max(0.0_R8P, specular))
       if (present(spec2)) pm%spec2 = min(1.0_R8P, max(0.0_R8P, spec2))
-      if ((present(primary) .or. present(specular) .or. present(spec2)) .and. pm%strength == 0.0_R8P) &
-         error stop 'foresight: set_pm3d: primary, specular and spec2 need lighting'
+      if (self%fail_if((present(primary) .or. present(specular) .or. present(spec2)) .and. pm%strength == 0.0_R8P, &
+                       'foresight: set_pm3d: primary, specular and spec2 need lighting')) return
       if (present(at)) then
-         if (len(at) == 0 .or. len(at) > 6 .or. verify(at, 'bst') /= 0) &
-            error stop 'foresight: set_pm3d: at must combine b, s and t (6 letters at most)'
+         if (self%fail_if(len(at) == 0 .or. len(at) > 6 .or. verify(at, 'bst') /= 0, &
+                          'foresight: set_pm3d: at must combine b, s and t (6 letters at most)')) return
          pm%at = at
       endif
       if (present(order)) then
@@ -2780,7 +2791,8 @@ contains
          case ('depthorder')
             pm%direction = 3_I4P
          case default
-            error stop 'foresight: set_pm3d: order must be scansautomatic, scansforward, scansbackward or depthorder'
+            call self%fail('foresight: set_pm3d: order must be scansautomatic, scansforward, scansbackward or depthorder')
+            return
          endselect
       endif
       if (present(border)) then
@@ -2810,8 +2822,9 @@ contains
          case ('c1', 'c2', 'c3', 'c4')
             pm%corners = CORNERS_C1 + iachar(corners2color(2:2)) - iachar('1')
          case default
-            error stop 'foresight: set_pm3d: corners2color must be mean, geomean, harmean, rms, median, min, max, '// &
-                       'c1, c2, c3 or c4'
+            call self%fail('foresight: set_pm3d: corners2color must be mean, geomean, harmean, rms, median, min, max, '// &
+               'c1, c2, c3 or c4')
+            return
          endselect
       endif
    endassociate
@@ -2846,7 +2859,10 @@ contains
          if (len(color) == 7) then
             if (color(1:1) == '#') read(color(2:7), '(Z6)', iostat=ios) pm%spot_rgb
          endif
-         if (ios /= 0_I4P) error stop 'foresight: set_spotlight: color must be #rrggbb, not "'//color//'"'
+         if (ios /= 0_I4P) then
+            call self%fail('foresight: set_spotlight: color must be #rrggbb, not "'//color//'"')
+            return
+         endif
       endif
    endassociate
    endsubroutine set_spotlight
@@ -2895,7 +2911,8 @@ contains
    real(R8P),            intent(in), optional :: lw    !< Border width [px].
    character(len=2), parameter :: NAMES(5) = ['y0', 'x0', 'y1', 'x1', 'z0'] !< gnuplot's wall tags, in order.
    logical                     :: drawn !< Drawn.
-   integer(I4P)                :: w     !< Wall.
+   integer(I4P)                  :: w     !< Wall.
+   character(len=:), allocatable :: bad   !< Fill style error.
    integer(I4P)                :: k     !< Counter.
 
    call self%ensure_panels
@@ -2909,7 +2926,11 @@ contains
       if (.not. allocated(self%panels(self%current)%walls)) allocate(self%panels(self%current)%walls(5))
       do k = 1_I4P, 5_I4P
          if (k == 3_I4P .or. k == 4_I4P) cycle
-         self%panels(self%current)%walls(k) = wall_polygon(k, fc, fs, lw)
+         call wall_polygon(k, fc, fs, lw, self%panels(self%current)%walls(k), bad)
+         if (len(bad) > 0) then
+            call self%fail(bad)
+            return
+         endif
          self%panels(self%current)%wall_on(k) = .true.
       enddo
       return
@@ -2917,59 +2938,23 @@ contains
    do w = 5_I4P, 1_I4P, -1_I4P
       if (NAMES(w) == which) exit
    enddo
-   if (w == 0_I4P) error stop 'foresight: set_wall: which must be y0, x0, y1, x1 or z0, not "'//which//'"'
+   if (w == 0_I4P) then
+      call self%fail('foresight: set_wall: which must be y0, x0, y1, x1 or z0, not "'//which//'"')
+      return
+   endif
    if (.not. drawn) then
       self%panels(self%current)%wall_on(w) = .false.
       return
    endif
    if (.not. allocated(self%panels(self%current)%walls)) allocate(self%panels(self%current)%walls(5))
-   self%panels(self%current)%walls(w) = wall_polygon(w, fc, fs, lw)
+   call wall_polygon(w, fc, fs, lw, self%panels(self%current)%walls(w), bad)
+   if (len(bad) > 0) then
+      call self%fail(bad)
+      return
+   endif
    self%panels(self%current)%wall_on(w) = .true.
    endsubroutine set_wall
 
-   function wall_polygon(k, fc, fs, lw) result(obj)
-   !< Grid wall `k` (y0, x0, y1, x1, z0) with gnuplot's default style and the options: a module procedure, not an
-   !< internal one of set_wall (nvfortran 26.9 corrupted the figure through one).
-   integer(I4P),     intent(in)           :: k   !< Wall.
-   character(len=*), intent(in), optional :: fc  !< Fill color.
-   character(len=*), intent(in), optional :: fs  !< Fill style words.
-   real(R8P),        intent(in), optional :: lw  !< Border width [px].
-   type(shape_object)                     :: obj !< The wall.
-   real(R8P), parameter :: CORNERS(3, 4, 5) = reshape([ &
-      0.0_R8P, 0.0_R8P, 0.0_R8P,  0.0_R8P, 0.0_R8P, 1.0_R8P,  1.0_R8P, 0.0_R8P, 1.0_R8P,  1.0_R8P, 0.0_R8P, 0.0_R8P, &
-      0.0_R8P, 0.0_R8P, 0.0_R8P,  0.0_R8P, 1.0_R8P, 0.0_R8P,  0.0_R8P, 1.0_R8P, 1.0_R8P,  0.0_R8P, 0.0_R8P, 1.0_R8P, &
-      0.0_R8P, 1.0_R8P, 0.0_R8P,  1.0_R8P, 1.0_R8P, 0.0_R8P,  1.0_R8P, 1.0_R8P, 1.0_R8P,  0.0_R8P, 1.0_R8P, 1.0_R8P, &
-      1.0_R8P, 0.0_R8P, 0.0_R8P,  1.0_R8P, 0.0_R8P, 1.0_R8P,  1.0_R8P, 1.0_R8P, 1.0_R8P,  1.0_R8P, 1.0_R8P, 0.0_R8P, &
-      0.0_R8P, 0.0_R8P, 0.0_R8P,  1.0_R8P, 0.0_R8P, 0.0_R8P,  1.0_R8P, 1.0_R8P, 0.0_R8P,  0.0_R8P, 1.0_R8P, 0.0_R8P], &
-      [3, 4, 5]) !< Graph corners of each wall, as gnuplot's.
-   character(len=7), parameter :: COLORS(5) = ['#cdb79e', '#228b22', '#cdb79e', '#228b22', '#a0b6cd'] !< gnuplot's
-                                                                                       !< WALL_Y/X/Z_COLOR.
-   character(len=:), allocatable :: bad !< Unknown fill word.
-   integer(I4P)                  :: c   !< Corner.
-   integer(I4P)                  :: m   !< Its column.
-
-   obj%kind = 'polygon'
-   allocate(obj%points(5))
-   do c = 1_I4P, 5_I4P
-      m = 1_I4P + mod(c - 1_I4P, 4_I4P)
-      obj%points(c)%x = CORNERS(1, m, k)
-      obj%points(c)%y = CORNERS(2, m, k)
-      obj%points(c)%z = CORNERS(3, m, k)
-      obj%points(c)%sx = 'graph'
-      obj%points(c)%sy = 'graph'
-      obj%points(c)%sz = 'graph'
-   enddo
-   call fill_style('transparent solid 0.5 border', obj%style, bad)
-   obj%style%color = COLORS(k)
-   if (present(fc)) obj%style%color = fc
-   if (present(fs)) then
-      call fill_style(fs, obj%style, bad)
-      if (len(bad) > 0) error stop 'foresight: set_wall: unsupported fill style "'//bad//'"'
-   endif
-   obj%style%border_color = 'black'
-   if (present(lw)) obj%style%linewidth = lw
-   obj%layer = 'fb'
-   endfunction wall_polygon
 
    subroutine set_boxdepth(self, depth, square)
    !< The depth along y of the 3D boxes (`splot(..., with='boxes')`), gnuplot `set boxdepth D` (y autoscaled over y +- D),
@@ -2981,7 +2966,7 @@ contains
    call self%ensure_panels
    self%panels(self%current)%boxdepth = 0.0_R8P
    if (present(depth)) then
-      if (depth < 0.0_R8P) error stop 'foresight: set_boxdepth: the depth must not be negative'
+      if (self%fail_if(depth < 0.0_R8P, 'foresight: set_boxdepth: the depth must not be negative')) return
       self%panels(self%current)%boxdepth = depth
    endif
    if (present(square)) then
@@ -3039,7 +3024,8 @@ contains
             view%ticslevel = 0.0_R8P
             self%panels(self%current)%zaxis%tics%justify = 'center'
          case default
-            error stop 'foresight: set_view: projection must be xy, xz or yz'
+            call self%fail('foresight: set_view: projection must be xy, xz or yz')
+            return
          endselect
       endif
    endassociate
@@ -3112,7 +3098,7 @@ contains
    logical,              intent(in), optional :: add          !< Add the list to the ticks.
 
    call self%ensure_panels
-   call set_tics(self%panels(self%current)%zaxis%tics, 'set_ztics', step, start, end, positions=positions, &
+   call set_tics(self, self%panels(self%current)%zaxis%tics, 'set_ztics', step, start, end, positions=positions, &
                  labels=labels, minor=minor, add=add)
    endsubroutine set_ztics
 
@@ -3151,7 +3137,7 @@ contains
    logical,              intent(in), optional :: add          !< Add the list to the ticks (gnuplot `add`).
 
    call self%ensure_panels
-   call set_tics(self%panels(self%current)%cbaxis%tics, 'set_cbtics', step, start, end, positions=positions, &
+   call set_tics(self, self%panels(self%current)%cbaxis%tics, 'set_cbtics', step, start, end, positions=positions, &
                  labels=labels, minor=minor, add=add)
    endsubroutine set_cbtics
 
@@ -3186,7 +3172,7 @@ contains
    logical,              intent(in), optional :: out          !< Ticks outward, gnuplot `out`.
 
    call self%ensure_panels
-   call set_tics(self%panels(self%current)%xaxis%tics, 'set_xtics', step, start, end, mirror, positions, labels, minor, &
+   call set_tics(self, self%panels(self%current)%xaxis%tics, 'set_xtics', step, start, end, mirror, positions, labels, minor, &
                  add, rotate, justify, out)
    endsubroutine set_xtics
 
@@ -3206,10 +3192,10 @@ contains
       tics%minor_unit = ''
       if (present(intervals)) tics%minor = max(0_I4P, intervals)
       if (present(unit)) then
-         if (all(unit /= ['seconds', 'minutes', 'hours  ', 'days   ', 'weeks  ', 'months ', 'years  '])) &
-            error stop 'foresight: set_mxtics: unit must be seconds, minutes, hours, days, weeks, months or years'
-         if (.not. present(intervals)) error stop 'foresight: set_mxtics: a time unit needs the intervals'
-         if (intervals < 1_I4P) error stop 'foresight: set_mxtics: the time intervals must be positive'
+         if (self%fail_if(all(unit /= ['seconds', 'minutes', 'hours  ', 'days   ', 'weeks  ', 'months ', 'years  ']), &
+                          'foresight: set_mxtics: unit must be seconds, minutes, hours, days, weeks, months or years')) return
+         if (self%fail_if(.not. present(intervals), 'foresight: set_mxtics: a time unit needs the intervals')) return
+         if (self%fail_if(intervals < 1_I4P, 'foresight: set_mxtics: the time intervals must be positive')) return
          tics%minor = 0_I4P
          tics%minor_count = intervals
          tics%minor_unit = unit
@@ -3333,7 +3319,7 @@ contains
    logical,              intent(in), optional :: out          !< Ticks outward, gnuplot `out`.
 
    call self%ensure_panels
-   call set_tics(self%panels(self%current)%yaxis%tics, 'set_ytics', step, start, end, mirror, positions, labels, minor, &
+   call set_tics(self, self%panels(self%current)%yaxis%tics, 'set_ytics', step, start, end, mirror, positions, labels, minor, &
                  add, out=out)
    endsubroutine set_ytics
 
@@ -3375,7 +3361,7 @@ contains
    logical,              intent(in), optional :: out          !< Ticks outward, gnuplot `out`.
 
    call self%ensure_panels
-   call set_tics(self%panels(self%current)%y2axis%tics, 'set_y2tics', step, start, end, mirror, positions, labels, minor, &
+   call set_tics(self, self%panels(self%current)%y2axis%tics, 'set_y2tics', step, start, end, mirror, positions, labels, minor, &
                  add, out=out)
    endsubroutine set_y2tics
 
@@ -3420,7 +3406,7 @@ contains
    character(len=*),     intent(in), optional :: justify      !< Rotated label justification: left, right, center.
 
    call self%ensure_panels
-   call set_tics(self%panels(self%current)%x2axis%tics, 'set_x2tics', step, start, end, mirror, positions, labels, minor, &
+   call set_tics(self, self%panels(self%current)%x2axis%tics, 'set_x2tics', step, start, end, mirror, positions, labels, minor, &
                  add, rotate=rotate, justify=justify, out=out)
    endsubroutine set_x2tics
 
@@ -3430,7 +3416,8 @@ contains
    character(len=*),     intent(in), optional :: axes     !< Axes names, e.g. `y`, `xy` or `y2`.
    logical                                    :: named(5) !< x, y, y2, cb, x2 named.
 
-   named = which_axes(axes, 'unset_logscale')
+   call which_axes(self, axes, 'unset_logscale', named)
+   if (self%err_stat /= 0_I4P) return
    call self%ensure_panels
    associate(panel => self%panels(self%current))
       if (named(1)) panel%xaxis%log = .false.
@@ -3517,6 +3504,7 @@ contains
    ! associate alias: see the gfortran 16 -fcheck=bounds workaround in clear
    associate(panel => self%panels(1))
       call panel%set_defaults
+      panel%abort_on_error = self%abort_on_error
    endassociate
    self%rows = 1_I4P
    self%cols = 1_I4P
@@ -3730,15 +3718,15 @@ contains
    endif
    endsubroutine render_panel
 
-   function place(x, y, system, caller) result(p)
-   !< The position (`x`, `y`) in `system` (`first` when absent; one word for both coordinates, or two: x then y);
-   !< unknown systems stop.
-   real(R8P),        intent(in)           :: x      !< Abscissa.
-   real(R8P),        intent(in)           :: y      !< Ordinate.
-   character(len=*), intent(in), optional :: system !< Coordinate systems.
-   character(len=*), intent(in)           :: caller !< Procedure name, for messages.
-   type(place_object)                     :: p      !< Position.
-   character(len=:), allocatable          :: words  !< Systems.
+   subroutine place(self, x, y, system, caller, p)
+   !< The position (`x`, `y`) in `system` (`first` when absent; one word for both coordinates, or two: x then y).
+   class(figure_object), intent(inout)        :: self   !< Figure.
+   real(R8P),            intent(in)           :: x      !< Abscissa.
+   real(R8P),            intent(in)           :: y      !< Ordinate.
+   character(len=*),     intent(in), optional :: system !< Coordinate systems.
+   character(len=*),     intent(in)           :: caller !< Procedure name, for messages.
+   type(place_object),   intent(out)          :: p      !< Position.
+   character(len=:), allocatable              :: words  !< Systems.
    integer(I4P)                           :: k      !< Blank position.
 
    p%x = x
@@ -3753,26 +3741,31 @@ contains
       p%sx = words(1:k - 1_I4P)
       p%sy = trim(adjustl(words(k + 1_I4P:)))
    endif
-   if (all(p%sx /= ['first    ', 'second   ', 'graph    ', 'screen   ', 'character']) .or. &
-       all(p%sy /= ['first    ', 'second   ', 'graph    ', 'screen   ', 'character'])) &
-      error stop 'foresight: '//caller//': coordinate systems are first, second, graph, screen or character, not "'// &
-                 system//'"'
-   endfunction place
+   if (all(p%sx /= ['first    ', 'second   ', 'graph    ', 'screen   ', 'character']) .or. all(p%sy /= ['first    ', 'second   ', &
+      'graph    ', 'screen   ', 'character'])) then
+      call self%fail('foresight: '//caller//': coordinate systems are first, second, graph, screen or character, not "'// &
+         system//'"')
+      return
+   endif
+   endsubroutine place
 
-   function which_axes(axes, caller) result(named)
-   !< Axes named in `axes` (`x`, `y`, `y2`, `cb`, `x2`, concatenated), all when absent; unsupported names stop.
-   character(len=*), intent(in), optional :: axes     !< Axes names.
-   character(len=*), intent(in)           :: caller   !< Procedure name, for messages.
-   logical                                :: named(5) !< x, y, y2, cb, x2 named.
-   character(len=:), allocatable          :: bad      !< Unsupported name.
+   subroutine which_axes(self, axes, caller, named)
+   !< Axes named in `axes` (`x`, `y`, `y2`, `cb`, `x2`, concatenated), all when absent.
+   class(figure_object), intent(inout)        :: self     !< Figure.
+   character(len=*),     intent(in), optional :: axes     !< Axes names.
+   character(len=*),     intent(in)           :: caller   !< Procedure name, for messages.
+   logical,              intent(out)          :: named(5) !< x, y, y2, cb, x2 named.
+   character(len=:), allocatable              :: bad      !< Unsupported name.
 
    named = .true.
    if (.not. present(axes)) return
    named = .false.
    call axes_names(axes, named(1), named(2), named(3), bad, cb=named(4), x2=named(5))
-   if (len(bad) > 0 .or. len(axes) == 0) error stop 'foresight: '//caller//': axes must be among x, y, y2, cb, x2, '// &
-                                                    'not "'//axes//'"'
-   endfunction which_axes
+   if (len(bad) > 0 .or. len(axes) == 0) then
+      call self%fail('foresight: '//caller//': axes must be among x, y, y2, cb, x2, '// 'not "'//axes//'"')
+      return
+   endif
+   endsubroutine which_axes
 
    pure function extension(file) result(ext)
    !< Lower case extension of `file`, empty if none.
@@ -3790,7 +3783,7 @@ contains
    enddo
    endfunction extension
 
-   subroutine set_tics(tics, caller, step, start, end, mirror, positions, labels, minor, add, rotate, justify, out)
+   subroutine set_tics(self, tics, caller, step, start, end, mirror, positions, labels, minor, add, rotate, justify, out)
    !< Fixed ticks from real settings, or automatic ones without `step`; invalid settings stop. `mirror` alone (no
    !< step, start, end) keeps the tick positions, as gnuplot `set xtics nomirror`, turning off ticks on at their last
    !< positions. `positions` is an explicit list (gnuplot `set xtics ("label" pos level, ...)`), with `labels` (each
@@ -3798,6 +3791,7 @@ contains
    !< `add` adds the list to the ticks, or a step to the list, instead of replacing them. `rotate` turns the labels by
    !< that angle [deg, counterclockwise; 0 upright], `justify` (`left`, `right`, `center`) anchors them (left by
    !< default, gnuplot `rotate by`), `out` points the ticks outward; alone, like `mirror`, they keep the positions.
+   class(figure_object), intent(inout)       :: self         !< Figure.
    type(tics_object),   intent(inout)        :: tics         !< Axis tick settings.
    character(len=*),    intent(in)           :: caller       !< Procedure name, for messages.
    real(R8P),           intent(in), optional :: step         !< Tick step.
@@ -3825,8 +3819,10 @@ contains
       tics%justify = ''
    endif
    if (present(justify)) then
-      if (.not. any(trim(justify) == ['left  ', 'right ', 'center'])) &
-         error stop 'foresight: '//caller//': justify must be left, right or center, not "'//trim(justify)//'"'
+      if (.not. any(trim(justify) == ['left  ', 'right ', 'center'])) then
+         call self%fail('foresight: '//caller//': justify must be left, right or center, not "'//trim(justify)//'"')
+         return
+      endif
       tics%justify = trim(justify)
    endif
    if (present(out)) tics%out = out
@@ -3837,13 +3833,13 @@ contains
       return
    endif
    if (present(positions)) then
-      if (present(step) .or. present(start) .or. present(end)) &
-         error stop 'foresight: '//caller//': positions and a step together (set them apart, with add)'
+      if (self%fail_if(present(step) .or. present(start) .or. present(end), &
+                       'foresight: '//caller//': positions and a step together (set them apart, with add)')) return
       if (present(labels)) then
-         if (size(labels) /= size(positions)) error stop 'foresight: '//caller//': labels and positions differ in size'
+         if (self%fail_if(size(labels) /= size(positions), 'foresight: '//caller//': labels and positions differ in size')) return
       endif
       if (present(minor)) then
-         if (size(minor) /= size(positions)) error stop 'foresight: '//caller//': minor and positions differ in size'
+         if (self%fail_if(size(minor) /= size(positions), 'foresight: '//caller//': minor and positions differ in size')) return
       endif
       allocate(items(size(positions)))
       do k = 1_I4P, size(positions, kind=I4P)
@@ -3859,7 +3855,7 @@ contains
       if (present(mirror)) tics%mirror = mirror
       return
    endif
-   if (present(labels) .or. present(minor)) error stop 'foresight: '//caller//': labels and minor need positions'
+   if (self%fail_if(present(labels) .or. present(minor), 'foresight: '//caller//': labels and minor need positions')) return
    if (present(mirror)) then
       tics%mirror = mirror
       if (.not. (present(step) .or. present(start) .or. present(end))) then
@@ -3868,7 +3864,7 @@ contains
       endif
    endif
    if (.not. present(step)) then
-      if (present(start) .or. present(end)) error stop 'foresight: '//caller//': start and end need a step'
+      if (self%fail_if(present(start) .or. present(end), 'foresight: '//caller//': start and end need a step')) return
       if (adding) then
          call tics%enable
       else
@@ -3882,7 +3878,10 @@ contains
    if (present(start)) first = real_str(start)
    if (present(end)) last = real_str(end)
    call tics%set_fixed(real_str(step), first, last, message)
-   if (len(message) > 0) error stop 'foresight: '//caller//': '//message
+   if (len(message) > 0) then
+      call self%fail('foresight: '//caller//': '//message)
+      return
+   endif
    endsubroutine set_tics
    pure function has_region(words) result(has)
    !< Whether the key position `words` name a region (`inside`, `outside`, a margin, `below`, `above`): they cancel
@@ -3899,4 +3898,98 @@ contains
       has = has .or. index(' '//words//' ', ' '//trim(REGIONS(k))//' ') > 0
    enddo
    endfunction has_region
+
+   subroutine set_abort_on_error(self, on)
+   !< Control whether invalid input stops (`on=.true.`, default) or records a sticky error (`on=.false.`).
+   class(figure_object), intent(inout) :: self !< Figure.
+   logical,              intent(in)    :: on   !< Abort on error.
+   integer(I4P)                        :: p    !< Panel counter.
+
+   self%abort_on_error = on
+   if (allocated(self%panels)) then
+      do p = 1_I4P, size(self%panels, kind=I4P)
+         self%panels(p)%abort_on_error = on
+      enddo
+   endif
+   endsubroutine set_abort_on_error
+
+   pure function ok(self) result(yes)
+   !< Whether no error has been recorded on the figure since the last `clear_error`.
+   class(figure_object), intent(in) :: self !< Figure.
+   logical                          :: yes  !< No error recorded.
+
+   yes = self%err_stat == 0_I4P
+   endfunction ok
+
+   pure function last_error(self) result(msg)
+   !< First error message recorded since the last `clear_error`, empty when `ok()`.
+   class(figure_object), intent(in) :: self !< Figure.
+   character(len=:), allocatable    :: msg  !< Error message.
+
+   msg = trim(self%err_msg)
+   endfunction last_error
+
+   subroutine clear_error(self)
+   !< Clear any recorded error status and message on the figure and its panels.
+   class(figure_object), intent(inout) :: self !< Figure.
+   integer(I4P)                        :: p    !< Panel counter.
+
+   self%err_stat = 0_I4P
+   self%err_msg = ''
+   if (allocated(self%panels)) then
+      do p = 1_I4P, size(self%panels, kind=I4P)
+         self%panels(p)%err_stat = 0_I4P
+         self%panels(p)%err_msg = ''
+      enddo
+   endif
+   endsubroutine clear_error
+
+   subroutine fail(self, message, status)
+   !< Stop with `message` when `self%abort_on_error` is true, else record the first error.
+   class(figure_object), intent(inout)        :: self    !< Figure.
+   character(len=*),     intent(in)           :: message !< Error message.
+   integer(I4P),         intent(in), optional :: status  !< Non-zero error code (default 1).
+   integer(I4P)                               :: code    !< Status code.
+
+   if (self%abort_on_error) error stop trim(message)
+   if (self%err_stat == 0_I4P) then
+      code = 1_I4P
+      if (present(status)) then
+         if (status /= 0_I4P) code = status
+      endif
+      self%err_stat = code
+      self%err_msg = trim(message)
+   endif
+   endsubroutine fail
+
+   function fail_if(self, cond, message) result(failed)
+   !< Record/stop with `message` when `cond` is true, returning `cond`.
+   class(figure_object), intent(inout) :: self    !< Figure.
+   logical,              intent(in)    :: cond    !< Failure condition.
+   character(len=*),     intent(in)    :: message !< Error message.
+   logical                             :: failed  !< Whether `cond` held.
+
+   failed = cond
+   if (failed) call self%fail(message)
+   endfunction fail_if
+
+   subroutine prepare_panel(self)
+   !< Ensure panels exist and prepare the current panel for an `add_series` call.
+   class(figure_object), intent(inout) :: self !< Figure.
+
+   call self%ensure_panels
+   self%panels(self%current)%abort_on_error = self%abort_on_error
+   self%panels(self%current)%err_stat = 0_I4P
+   self%panels(self%current)%err_msg = ''
+   endsubroutine prepare_panel
+
+   function sync_panel_error(self) result(failed)
+   !< Capture any error recorded on the current panel after `add_series`.
+   class(figure_object), intent(inout) :: self   !< Figure.
+   logical                             :: failed !< Whether the panel recorded an error.
+
+   failed = self%panels(self%current)%err_stat /= 0_I4P
+   if (failed) call self%fail(trim(self%panels(self%current)%err_msg), self%panels(self%current)%err_stat)
+   endfunction sync_panel_error
+
 endmodule foresight_figure

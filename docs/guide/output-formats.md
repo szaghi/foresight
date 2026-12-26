@@ -219,7 +219,8 @@ the page out as `save` does and gives it to `device`, an extension of `backend_o
 use foresight, only : axes_view, backend_object, figure_object
 type, extends(backend_object) :: my_device
 contains
-  procedure :: begin_page, end_page, begin_axes, end_axes, rect, polyline, text  ! ... every deferred procedure
+  procedure :: begin_page, end_page, polyline, text, text_width, &
+               begin_plot_area, end_plot_area, data_polyline, data_dots, data_polygon
 endtype my_device
 
 type(figure_object) :: fig
@@ -229,13 +230,16 @@ call fig%draw(device)               ! a failure the device records stops the pro
 call fig%draw(device, iostat=stat)  ! or is returned, with iomsg
 ```
 
-The device implements the 24 deferred procedures of `backend_object` (`src/lib/foresight_backend.F90` documents each):
-the page, panel and group brackets; primitives in pixels (`rect`, `polyline`, `dots`, `polygon`, `image`, `text`,
-`readout`), with the origin at the top left; primitives in the plot area's unit square (`data_polyline`, `data_dots`,
-`data_bars`, `data_polygon`, `data_image`, `data_arrows`, `data_label`), between `begin_plot_area` and `end_plot_area`;
-`text_width` and `readout_extent`, which the layout asks. Colours are SVG colour strings and dashes SVG dash arrays.
-The optional hooks (`rotates_text`, `row_height`, `char_cell`, `canvas_inset`, `hover`, `pixmap`, ...) have defaults
-a device may override.
+The device only needs to implement the 10 deferred core primitives of `backend_object` (`src/lib/foresight_backend.F90`
+documents each): page brackets (`begin_page`, `end_page`), pixel primitives (`polyline`, `text`, `text_width`), and
+clipped unit-square plot-area primitives (`begin_plot_area`, `end_plot_area`, `data_polyline`, `data_dots`,
+`data_polygon`). Colours are SVG colour strings and dashes SVG dash arrays.
+
+The remaining 14 drawing methods have sensible defaults on `backend_object` (`begin_axes`/`end_axes`,
+`begin_group`/`end_group`, `image`/`data_image`, `readout`/`readout_extent`, and `data_label` are no-ops; `rect`,
+`polygon`, and `dots` fall back to `polyline`; `data_bars` and `data_arrows` fall back to `data_polyline`), along with
+the optional hooks (`rotates_text`, `row_height`, `char_cell`, `canvas_inset`, `hover`, `pixmap`, ...): override only
+what your device supports.
 
 `draw` gives the device the figure's theme, and an empty file name in `begin_page`: where the page goes is the
 device's business. A failure the device records in `iostat` and `iomsg` (components of `backend_object`, the first one

@@ -83,28 +83,28 @@ type, abstract :: backend_object
    contains
       procedure(begin_page_interface),      pass(self), deferred :: begin_page      !< Open the output page.
       procedure(finish_interface),          pass(self), deferred :: end_page        !< Close the output page.
-      procedure(begin_axes_interface),      pass(self), deferred :: begin_axes      !< Open a plot panel.
-      procedure(finish_interface),          pass(self), deferred :: end_axes        !< Close the plot panel.
-      procedure(begin_group_interface),     pass(self), deferred :: begin_group     !< Open a named group.
-      procedure(finish_interface),          pass(self), deferred :: end_group       !< Close the group.
-      procedure(rect_interface),            pass(self), deferred :: rect            !< Rectangle [px].
+      procedure,                            pass(self)           :: begin_axes      !< Open a plot panel.
+      procedure,                            pass(self)           :: end_axes        !< Close the plot panel.
+      procedure,                            pass(self)           :: begin_group     !< Open a named group.
+      procedure,                            pass(self)           :: end_group       !< Close the group.
+      procedure,                            pass(self)           :: rect            !< Rectangle [px].
       procedure(lines_interface),           pass(self), deferred :: polyline        !< Polyline [px].
-      procedure(dots_interface),            pass(self), deferred :: dots            !< Round dots or markers [px].
-      procedure(polygon_interface),         pass(self), deferred :: polygon         !< Filled polygon [px].
-      procedure(image_interface),           pass(self), deferred :: image           !< Raster image [px].
+      procedure,                            pass(self)           :: dots            !< Round dots or markers [px].
+      procedure,                            pass(self)           :: polygon         !< Filled polygon [px].
+      procedure,                            pass(self)           :: image           !< Raster image [px].
       procedure(text_interface),            pass(self), deferred :: text            !< Text [px].
       procedure(begin_plot_area_interface), pass(self), deferred :: begin_plot_area !< Open the clipped plot area.
       procedure(finish_interface),          pass(self), deferred :: end_plot_area   !< Close the plot area.
       procedure(lines_interface),           pass(self), deferred :: data_polyline   !< Polyline [unit square].
       procedure(dots_interface),            pass(self), deferred :: data_dots       !< Dots or markers [unit square].
-      procedure(bars_interface),            pass(self), deferred :: data_bars       !< Error bars [unit square].
+      procedure,                            pass(self)           :: data_bars       !< Error bars [unit square].
       procedure(polygon_interface),         pass(self), deferred :: data_polygon    !< Filled polygon [unit square].
-      procedure(image_interface),           pass(self), deferred :: data_image      !< Raster image [unit square].
+      procedure,                            pass(self)           :: data_image      !< Raster image [unit square].
       procedure(text_width_interface),      pass(self), deferred :: text_width      !< Text width [px].
-      procedure(readout_interface),         pass(self), deferred :: readout         !< Seven-segment readout [px].
-      procedure(readout_extent_interface),  pass(self), deferred :: readout_extent  !< Readout size [px].
-      procedure(arrows_interface),          pass(self), deferred :: data_arrows     !< Arrows [unit square].
-      procedure(label_interface),           pass(self), deferred :: data_label      !< Text at a point [unit square].
+      procedure,                            pass(self)           :: readout         !< Seven-segment readout [px].
+      procedure,                            pass(self)           :: readout_extent  !< Readout size [px].
+      procedure,                            pass(self)           :: data_arrows     !< Arrows [unit square].
+      procedure,                            pass(self)           :: data_label      !< Text at a point [unit square].
       procedure,                            pass(self)           :: rotates_text    !< Whether text can be rotated.
       procedure,                            pass(self)           :: wants_scene     !< Whether 3D scenes are written.
       procedure,                            pass(self)           :: scene           !< A 3D view's scene (JSON).
@@ -130,41 +130,10 @@ abstract interface
    endsubroutine begin_page_interface
 
    subroutine finish_interface(self)
-   !< Close the current page, panel, group or plot area.
+   !< Close the current page or plot area.
    import :: backend_object
    class(backend_object), intent(inout) :: self !< Device.
    endsubroutine finish_interface
-
-   subroutine begin_axes_interface(self, view)
-   !< Open a plot panel described by `view`.
-   import :: axes_view, backend_object
-   class(backend_object), intent(inout) :: self !< Device.
-   type(axes_view),       intent(in)    :: view !< Panel geometry and axis ranges.
-   endsubroutine begin_axes_interface
-
-   subroutine begin_group_interface(self, name, visible, series)
-   !< Open the group `name` of redrawable decorations; `visible` false hides it (default true). A group of a plotted
-   !< series, or of its key entry, carries the series number `series` (from 1): an interactive viewer hides the series
-   !< when its key entry is clicked.
-   import :: backend_object, I4P
-   class(backend_object), intent(inout)        :: self    !< Device.
-   character(len=*),      intent(in)           :: name    !< Group name.
-   logical,               intent(in), optional :: visible !< Group shown.
-   integer(I4P),          intent(in), optional :: series  !< Series number.
-   endsubroutine begin_group_interface
-
-   subroutine rect_interface(self, x, y, width, height, stroke, fill, line_width)
-   !< Rectangle of top-left corner (`x`, `y`) [px]; `stroke` and `fill` are SVG colors or `none`.
-   import :: backend_object, R8P
-   class(backend_object), intent(inout) :: self       !< Device.
-   real(R8P),             intent(in)    :: x          !< Left side [px].
-   real(R8P),             intent(in)    :: y          !< Top side [px].
-   real(R8P),             intent(in)    :: width      !< Width [px].
-   real(R8P),             intent(in)    :: height     !< Height [px].
-   character(len=*),      intent(in)    :: stroke     !< Stroke color.
-   character(len=*),      intent(in)    :: fill       !< Fill color.
-   real(R8P),             intent(in)    :: line_width !< Stroke width [px].
-   endsubroutine rect_interface
 
    subroutine lines_interface(self, x, y, color, line_width, dasharray)
    !< Open polyline through the points (`x`, `y`); `dasharray` is empty for solid lines.
@@ -192,33 +161,6 @@ abstract interface
    real(R8P),             intent(in)    :: line_width !< Border width [px].
    logical,               intent(in), optional :: ghost !< Unlit cell of a segmented fill.
    endsubroutine polygon_interface
-
-   subroutine image_interface(self, x0, y0, x1, y1, rgba)
-   !< Raster image `rgba(channel, column, row)` (red, green, blue, alpha 0..255; columns left to right, rows top to
-   !< bottom) stretched over the box from (`x0`, `y0`) to (`x1`, `y1`): its top-left and bottom-right corners [px] for
-   !< `image`, its bottom-left and top-right corners [unit square] for `data_image`, clipped to the plot area.
-   import :: backend_object, I4P, R8P
-   class(backend_object), intent(inout) :: self        !< Device.
-   real(R8P),             intent(in)    :: x0          !< First corner abscissa.
-   real(R8P),             intent(in)    :: y0          !< First corner ordinate.
-   real(R8P),             intent(in)    :: x1          !< Opposite corner abscissa.
-   real(R8P),             intent(in)    :: y1          !< Opposite corner ordinate.
-   integer(I4P),          intent(in)    :: rgba(:,:,:) !< Pixels.
-   endsubroutine image_interface
-
-   subroutine bars_interface(self, x1, y1, x2, y2, color, line_width, cap, vertical)
-   !< Error bars from (`x1`, `y1`) to (`x2`, `y2`) [unit square], with end caps `cap` px long across the bar.
-   import :: backend_object, R8P
-   class(backend_object), intent(inout) :: self       !< Device.
-   real(R8P),             intent(in)    :: x1(:)      !< Bar start abscissae.
-   real(R8P),             intent(in)    :: y1(:)      !< Bar start ordinates.
-   real(R8P),             intent(in)    :: x2(:)      !< Bar end abscissae.
-   real(R8P),             intent(in)    :: y2(:)      !< Bar end ordinates.
-   character(len=*),      intent(in)    :: color      !< Stroke color.
-   real(R8P),             intent(in)    :: line_width !< Stroke width [px].
-   real(R8P),             intent(in)    :: cap        !< Cap length [px].
-   logical,               intent(in)    :: vertical   !< Vertical bars (horizontal caps), else horizontal.
-   endsubroutine bars_interface
 
    subroutine dots_interface(self, x, y, color, diameter, pt, line_width)
    !< Filled round dots centred on the points (`x`, `y`), or the markers of the gnuplot point type `pt` (0 a dot, 1.. the
@@ -256,68 +198,6 @@ abstract interface
    real(R8P)                         :: width     !< Width [px].
    endfunction text_width_interface
 
-   subroutine readout_interface(self, x, y, height, masks, label, prefix, suffix, color, font_size)
-   !< Seven-segment readout (see foresight_readout) of top-left corner (`x`, `y`) [px]: `label` above a glass of
-   !< `size(masks)` cells of digits `height` px high, each cell lit by its mask (bits 0-6 the segments a-g, bit 7 the
-   !< decimal point) in `color`, the unit text `prefix` and `suffix` on its sides; text at `font_size`. It covers
-   !< `readout_extent`.
-   import :: backend_object, I4P, R8P
-   class(backend_object), intent(inout) :: self      !< Device.
-   real(R8P),             intent(in)    :: x         !< Left side [px].
-   real(R8P),             intent(in)    :: y         !< Top side [px].
-   real(R8P),             intent(in)    :: height    !< Digit height [px].
-   integer(I4P),          intent(in)    :: masks(:)  !< Segments of each cell.
-   character(len=*),      intent(in)    :: label     !< Label, empty for none.
-   character(len=*),      intent(in)    :: prefix    !< Text before the glass.
-   character(len=*),      intent(in)    :: suffix    !< Text after the glass.
-   character(len=*),      intent(in)    :: color     !< Color of the lit segments.
-   real(R8P),             intent(in)    :: font_size !< Font size of the texts [px].
-   endsubroutine readout_interface
-
-   pure function readout_extent_interface(self, height, cells, label, prefix, suffix, font_size) result(extent)
-   !< Width and height [px] of a readout (see `readout_interface`) of `cells` cells of digits `height` px high.
-   import :: backend_object, I4P, R8P
-   class(backend_object), intent(in) :: self      !< Device.
-   real(R8P),             intent(in) :: height    !< Digit height [px].
-   integer(I4P),          intent(in) :: cells     !< Glass cells.
-   character(len=*),      intent(in) :: label     !< Label, empty for none.
-   character(len=*),      intent(in) :: prefix    !< Text before the glass.
-   character(len=*),      intent(in) :: suffix    !< Text after the glass.
-   real(R8P),             intent(in) :: font_size !< Font size of the texts [px].
-   real(R8P)                         :: extent(2) !< Width and height [px].
-   endfunction readout_extent_interface
-
-   subroutine arrows_interface(self, x1, y1, x2, y2, color, line_width, head, filled)
-   !< Arrows from (`x1`, `y1`) to (`x2`, `y2`) [unit square]: the shafts are data, the heads (`arrow_head`) keep their
-   !< pixel size; `head` 0 none, 1 at the end, 2 at the start (gnuplot `backhead`), 3 both; `filled` heads are
-   !< triangles, else open.
-   import :: backend_object, I4P, R8P
-   class(backend_object), intent(inout) :: self       !< Device.
-   real(R8P),             intent(in)    :: x1(:)      !< Tail abscissae.
-   real(R8P),             intent(in)    :: y1(:)      !< Tail ordinates.
-   real(R8P),             intent(in)    :: x2(:)      !< Tip abscissae.
-   real(R8P),             intent(in)    :: y2(:)      !< Tip ordinates.
-   character(len=*),      intent(in)    :: color      !< Stroke color.
-   real(R8P),             intent(in)    :: line_width !< Stroke width [px].
-   integer(I4P),          intent(in)    :: head       !< Heads: 0 none, 1 end, 2 start, 3 both.
-   logical,               intent(in)    :: filled     !< Filled heads.
-   endsubroutine arrows_interface
-
-   subroutine label_interface(self, x, y, string, anchor, rotate, color, dx, dy)
-   !< Text anchored at the point (`x`, `y`) [unit square] moved by (`dx`, `dy`) [px, y down]: it keeps its pixel size,
-   !< only its anchor moves with the data.
-   import :: backend_object, R8P
-   class(backend_object), intent(inout) :: self   !< Device.
-   real(R8P),             intent(in)    :: x      !< Anchor abscissa [unit].
-   real(R8P),             intent(in)    :: y      !< Anchor ordinate [unit].
-   character(len=*),      intent(in)    :: string !< Text.
-   character(len=*),      intent(in)    :: anchor !< Horizontal anchor: `start`, `middle` or `end`.
-   real(R8P),             intent(in)    :: rotate !< Rotation [deg, counterclockwise].
-   character(len=*),      intent(in)    :: color  !< Text color.
-   real(R8P),             intent(in)    :: dx     !< Horizontal offset [px].
-   real(R8P),             intent(in)    :: dy     !< Vertical offset [px, downward].
-   endsubroutine label_interface
-
    subroutine begin_plot_area_interface(self, x, y, width, height)
    !< Open the clipped plot area of top-left corner (`x`, `y`) and size `width` x `height` [px].
    import :: backend_object, R8P
@@ -330,6 +210,181 @@ abstract interface
 endinterface
 
 contains
+   subroutine begin_axes(self, view)
+   !< Open a plot panel described by `view`: default no-op for minimal devices.
+   class(backend_object), intent(inout) :: self !< Device.
+   type(axes_view),       intent(in)    :: view !< Panel geometry and axis ranges.
+   endsubroutine begin_axes
+
+   subroutine end_axes(self)
+   !< Close the current plot panel: default no-op for minimal devices.
+   class(backend_object), intent(inout) :: self !< Device.
+   endsubroutine end_axes
+
+   subroutine begin_group(self, name, visible, series)
+   !< Open a named group of decorations: default no-op for minimal devices.
+   class(backend_object), intent(inout)        :: self    !< Device.
+   character(len=*),      intent(in)           :: name    !< Group name.
+   logical,               intent(in), optional :: visible !< Group shown.
+   integer(I4P),          intent(in), optional :: series  !< Series number.
+   endsubroutine begin_group
+
+   subroutine end_group(self)
+   !< Close the current group: default no-op for minimal devices.
+   class(backend_object), intent(inout) :: self !< Device.
+   endsubroutine end_group
+
+   subroutine rect(self, x, y, width, height, stroke, fill, line_width)
+   !< Default rectangle [px]: delegates to `polygon` over the four corners.
+   class(backend_object), intent(inout) :: self       !< Device.
+   real(R8P),             intent(in)    :: x          !< Left side [px].
+   real(R8P),             intent(in)    :: y          !< Top side [px].
+   real(R8P),             intent(in)    :: width      !< Width [px].
+   real(R8P),             intent(in)    :: height     !< Height [px].
+   character(len=*),      intent(in)    :: stroke     !< Stroke color.
+   character(len=*),      intent(in)    :: fill       !< Fill color.
+   real(R8P),             intent(in)    :: line_width !< Stroke width [px].
+
+   call self%polygon([x, x + width, x + width, x], [y, y, y + height, y + height], &
+                     fill=fill, opacity=1.0_R8P, stroke=stroke, line_width=line_width)
+   endsubroutine rect
+
+   subroutine dots(self, x, y, color, diameter, pt, line_width)
+   !< Default page dots/markers [px]: draws a small cross per point via `polyline`.
+   class(backend_object), intent(inout)        :: self       !< Device.
+   real(R8P),             intent(in)           :: x(:)       !< Abscissae.
+   real(R8P),             intent(in)           :: y(:)       !< Ordinates.
+   character(len=*),      intent(in)           :: color      !< Fill color.
+   real(R8P),             intent(in)           :: diameter   !< Dot diameter, or marker width [px].
+   integer(I4P),          intent(in), optional :: pt         !< gnuplot point type; negative or absent: round dots.
+   real(R8P),             intent(in), optional :: line_width !< Marker line width [px].
+   real(R8P)                                   :: half       !< Half marker width [px].
+   real(R8P)                                   :: lw         !< Stroke width [px].
+   integer(I4P)                                :: k          !< Point index.
+
+   half = 0.5_R8P * max(diameter, 1.0_R8P)
+   lw = 1.0_R8P
+   if (present(line_width)) lw = line_width
+   do k = 1_I4P, min(size(x, kind=I4P), size(y, kind=I4P))
+      call self%polyline([x(k) - half, x(k) + half], [y(k), y(k)], color, lw, '')
+      call self%polyline([x(k), x(k)], [y(k) - half, y(k) + half], color, lw, '')
+   enddo
+   endsubroutine dots
+
+   subroutine polygon(self, x, y, fill, opacity, stroke, line_width, ghost)
+   !< Default page polygon [px]: strokes the closed outline via `polyline` when a border is requested.
+   class(backend_object), intent(inout)        :: self       !< Device.
+   real(R8P),             intent(in)           :: x(:)       !< Vertex abscissae.
+   real(R8P),             intent(in)           :: y(:)       !< Vertex ordinates.
+   character(len=*),      intent(in)           :: fill       !< Fill color.
+   real(R8P),             intent(in)           :: opacity    !< Fill opacity.
+   character(len=*),      intent(in)           :: stroke     !< Border color.
+   real(R8P),             intent(in)           :: line_width !< Border width [px].
+   logical,               intent(in), optional :: ghost      !< Unlit cell of a segmented fill.
+   integer(I4P)                                :: n          !< Vertex count.
+
+   n = min(size(x, kind=I4P), size(y, kind=I4P))
+   if (n < 2_I4P .or. trim(stroke) == 'none' .or. line_width <= 0.0_R8P) return
+   call self%polyline([x(1:n), x(1)], [y(1:n), y(1)], stroke, line_width, '')
+   endsubroutine polygon
+
+   subroutine image(self, x0, y0, x1, y1, rgba)
+   !< Default page raster image [px]: no-op for devices without raster support.
+   class(backend_object), intent(inout) :: self        !< Device.
+   real(R8P),             intent(in)    :: x0          !< First corner abscissa.
+   real(R8P),             intent(in)    :: y0          !< First corner ordinate.
+   real(R8P),             intent(in)    :: x1          !< Opposite corner abscissa.
+   real(R8P),             intent(in)    :: y1          !< Opposite corner ordinate.
+   integer(I4P),          intent(in)    :: rgba(:,:,:) !< Pixels.
+   endsubroutine image
+
+   subroutine data_bars(self, x1, y1, x2, y2, color, line_width, cap, vertical)
+   !< Default error bars [unit square]: draws each bar shaft via `data_polyline`.
+   class(backend_object), intent(inout) :: self       !< Device.
+   real(R8P),             intent(in)    :: x1(:)      !< Bar start abscissae.
+   real(R8P),             intent(in)    :: y1(:)      !< Bar start ordinates.
+   real(R8P),             intent(in)    :: x2(:)      !< Bar end abscissae.
+   real(R8P),             intent(in)    :: y2(:)      !< Bar end ordinates.
+   character(len=*),      intent(in)    :: color      !< Stroke color.
+   real(R8P),             intent(in)    :: line_width !< Stroke width [px].
+   real(R8P),             intent(in)    :: cap        !< Cap length [px].
+   logical,               intent(in)    :: vertical   !< Vertical bars (horizontal caps), else horizontal.
+   integer(I4P)                         :: k          !< Bar index.
+
+   do k = 1_I4P, min(size(x1, kind=I4P), size(y1, kind=I4P), size(x2, kind=I4P), size(y2, kind=I4P))
+      call self%data_polyline([x1(k), x2(k)], [y1(k), y2(k)], color, line_width, '')
+   enddo
+   endsubroutine data_bars
+
+   subroutine data_image(self, x0, y0, x1, y1, rgba)
+   !< Default data raster image [unit square]: no-op for devices without raster support.
+   class(backend_object), intent(inout) :: self        !< Device.
+   real(R8P),             intent(in)    :: x0          !< First corner abscissa.
+   real(R8P),             intent(in)    :: y0          !< First corner ordinate.
+   real(R8P),             intent(in)    :: x1          !< Opposite corner abscissa.
+   real(R8P),             intent(in)    :: y1          !< Opposite corner ordinate.
+   integer(I4P),          intent(in)    :: rgba(:,:,:) !< Pixels.
+   endsubroutine data_image
+
+   subroutine readout(self, x, y, height, masks, label, prefix, suffix, color, font_size)
+   !< Default seven-segment readout [px]: no-op for minimal devices.
+   class(backend_object), intent(inout) :: self      !< Device.
+   real(R8P),             intent(in)    :: x         !< Left side [px].
+   real(R8P),             intent(in)    :: y         !< Top side [px].
+   real(R8P),             intent(in)    :: height    !< Digit height [px].
+   integer(I4P),          intent(in)    :: masks(:)  !< Segments of each cell.
+   character(len=*),      intent(in)    :: label     !< Label, empty for none.
+   character(len=*),      intent(in)    :: prefix    !< Text before the glass.
+   character(len=*),      intent(in)    :: suffix    !< Text after the glass.
+   character(len=*),      intent(in)    :: color     !< Color of the lit segments.
+   real(R8P),             intent(in)    :: font_size !< Font size of the texts [px].
+   endsubroutine readout
+
+   pure function readout_extent(self, height, cells, label, prefix, suffix, font_size) result(extent)
+   !< Default seven-segment readout extent [px]: zero size when `readout` is not implemented.
+   class(backend_object), intent(in) :: self      !< Device.
+   real(R8P),             intent(in) :: height    !< Digit height [px].
+   integer(I4P),          intent(in) :: cells     !< Glass cells.
+   character(len=*),      intent(in) :: label     !< Label, empty for none.
+   character(len=*),      intent(in) :: prefix    !< Text before the glass.
+   character(len=*),      intent(in) :: suffix    !< Text after the glass.
+   real(R8P),             intent(in) :: font_size !< Font size of the texts [px].
+   real(R8P)                         :: extent(2) !< Width and height [px].
+
+   extent = 0.0_R8P
+   endfunction readout_extent
+
+   subroutine data_arrows(self, x1, y1, x2, y2, color, line_width, head, filled)
+   !< Default data arrows [unit square]: draws each arrow shaft via `data_polyline`.
+   class(backend_object), intent(inout) :: self       !< Device.
+   real(R8P),             intent(in)    :: x1(:)      !< Tail abscissae.
+   real(R8P),             intent(in)    :: y1(:)      !< Tail ordinates.
+   real(R8P),             intent(in)    :: x2(:)      !< Tip abscissae.
+   real(R8P),             intent(in)    :: y2(:)      !< Tip ordinates.
+   character(len=*),      intent(in)    :: color      !< Stroke color.
+   real(R8P),             intent(in)    :: line_width !< Stroke width [px].
+   integer(I4P),          intent(in)    :: head       !< Heads: 0 none, 1 end, 2 start, 3 both.
+   logical,               intent(in)    :: filled     !< Filled heads.
+   integer(I4P)                         :: k          !< Arrow index.
+
+   do k = 1_I4P, min(size(x1, kind=I4P), size(y1, kind=I4P), size(x2, kind=I4P), size(y2, kind=I4P))
+      call self%data_polyline([x1(k), x2(k)], [y1(k), y2(k)], color, line_width, '')
+   enddo
+   endsubroutine data_arrows
+
+   subroutine data_label(self, x, y, string, anchor, rotate, color, dx, dy)
+   !< Default data-anchored text [unit square]: no-op for minimal devices.
+   class(backend_object), intent(inout) :: self   !< Device.
+   real(R8P),             intent(in)    :: x      !< Anchor abscissa [unit].
+   real(R8P),             intent(in)    :: y      !< Anchor ordinate [unit].
+   character(len=*),      intent(in)    :: string !< Text.
+   character(len=*),      intent(in)    :: anchor !< Horizontal anchor: `start`, `middle` or `end`.
+   real(R8P),             intent(in)    :: rotate !< Rotation [deg, counterclockwise].
+   character(len=*),      intent(in)    :: color  !< Text color.
+   real(R8P),             intent(in)    :: dx     !< Horizontal offset [px].
+   real(R8P),             intent(in)    :: dy     !< Vertical offset [px, downward].
+   endsubroutine data_label
+
    pure subroutine failed(self, iostat, iomsg)
    !< Keep the first failure writing the page (`iostat` not 0), with its message.
    class(backend_object), intent(inout) :: self   !< Device.
