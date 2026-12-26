@@ -14,7 +14,7 @@ use foresight_format, only : fixed, int_str, latin1_utf8, real_str, xml_escape
 use foresight_png, only : png_base64
 use foresight_deflate, only : DEFLATE_FAST
 use foresight_style, only : pattern_parts
-use foresight_sys, only : publish_file
+use foresight_sys, only : publish_file, temp_file_path
 use foresight_font, only : face_of, font_attributes, font_object, text_advance
 use foresight_math, only : any_outline, any_upm
 use foresight_textlayout, only : has_math, layout_text, math_text_width, placed_glyph
@@ -1110,7 +1110,7 @@ contains
    character(len=256)                :: iomsg  !< I/O message.
 
    self%file = file
-   self%tmp_file = file//'.tmp'
+   self%tmp_file = temp_file_path(file)
    self%iostat = 0_I4P
    self%iomsg = ''
    self%unit = -1_I4P

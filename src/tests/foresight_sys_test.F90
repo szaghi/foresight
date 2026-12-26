@@ -4,22 +4,26 @@ program foresight_sys_test
 use, intrinsic :: iso_c_binding, only : c_char, c_int, c_null_char
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use foresight, only : figure_object, I4P, I8P, R8P, rename_file, sleep_ms
+use foresight_sys, only : file_bytes, temp_file_path
 
 implicit none
-character(len=*), parameter :: old = 'foresight_sys_test.tmp'     !< Source of the rename.
-character(len=*), parameter :: new = 'foresight_sys_test.out.tmp' !< Pre-existing target of the rename.
-character(len=16)           :: line                               !< Line read back from the target.
-logical                     :: test_passed(6)                     !< Per-check outcome.
-logical                     :: exists                             !< File existence flag.
-integer(I4P)                :: unit                               !< Scratch unit.
-integer(I4P)                :: iostat                             !< I/O status.
-integer(I8P)                :: count_rate                         !< Clock ticks per second.
-integer(I8P)                :: t0                                 !< Clock at sleep start.
-integer(I8P)                :: t1                                 !< Clock at sleep end.
-real(R8P)                   :: elapsed_ms                         !< Measured sleep [ms].
-type(figure_object)         :: fresh                              !< Figure never initialized.
-type(figure_object)         :: reset                              !< Figure initialized.
-type(figure_object)         :: chosen                             !< Figure with a theme set.
+character(len=*), parameter   :: old = 'foresight_sys_test.tmp'     !< Source of the rename.
+character(len=*), parameter   :: new = 'foresight_sys_test.out.tmp' !< Pre-existing target of the rename.
+character(len=*), parameter   :: bin = 'foresight_sys_test.bin.tmp' !< Binary byte-count scratch file.
+character(len=16)             :: line                               !< Line read back from the target.
+character(len=:), allocatable :: tmp1, tmp2                         !< Generated temporary paths.
+logical                       :: test_passed(9)                     !< Per-check outcome.
+logical                       :: exists                             !< File existence flag.
+integer(I4P)                  :: unit                               !< Scratch unit.
+integer(I4P)                  :: iostat                             !< I/O status.
+integer(I8P)                  :: count_rate                         !< Clock ticks per second.
+integer(I8P)                  :: t0                                 !< Clock at sleep start.
+integer(I8P)                  :: t1                                 !< Clock at sleep end.
+integer(I8P)                  :: nbytes                             !< Measured binary size.
+real(R8P)                     :: elapsed_ms                         !< Measured sleep [ms].
+type(figure_object)           :: fresh                              !< Figure never initialized.
+type(figure_object)           :: reset                              !< Figure initialized.
+type(figure_object)           :: chosen                             !< Figure with a theme set.
 interface
    function setenv(name, value, overwrite) bind(c, name='setenv') result(status)
    !< POSIX setenv, for the test only.
@@ -71,7 +75,28 @@ test_passed(6) = test_passed(6) .and. setenv('FORESIGHT_THEME'//c_null_char, ''/
 call chosen%init
 test_passed(6) = test_passed(6) .and. chosen%theme%is_classic()
 
-write(output_unit, '(A,6L2)') 'foresight_sys checks:', test_passed
+! non-positive sleeps must return immediately
+call system_clock(t0, count_rate)
+call sleep_ms(0_I8P)
+call sleep_ms(-10_I8P)
+call system_clock(t1)
+test_passed(7) = real(t1 - t0, R8P) * 1000.0_R8P / real(count_rate, R8P) < 50.0_R8P
+
+! file_bytes counts exact binary bytes (including CR/LF and NUL)
+open(newunit=unit, file=bin, access='stream', form='unformatted', action='write', status='replace')
+write(unit) 'ab'//achar(13)//achar(10)//achar(0)//'cd'
+close(unit)
+nbytes = file_bytes(bin)
+open(newunit=unit, file=bin, status='old')
+close(unit, status='delete')
+test_passed(8) = nbytes == 7_I8P .and. file_bytes('foresight_sys_test_missing.nope') == -1_I8P
+
+! temp_file_path prefixes `<file>.tmp.` and separates distinct tags
+tmp1 = temp_file_path('plot.svg', 1_I4P)
+tmp2 = temp_file_path('plot.svg', 2_I4P)
+test_passed(9) = index(tmp1, 'plot.svg.tmp.') == 1 .and. index(tmp2, 'plot.svg.tmp.') == 1 .and. tmp1 /= tmp2
+
+write(output_unit, '(A,9L2)') 'foresight_sys checks:', test_passed
 write(output_unit, '(A,L1)') 'Are all tests passed? ', all(test_passed)
 if (.not. all(test_passed)) then
    write(error_unit, '(A,F0.3,A)') 'measured sleep: ', elapsed_ms, ' ms'

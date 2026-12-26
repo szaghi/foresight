@@ -116,7 +116,9 @@ from its key entry, or to find the points it shows when following a live run.
 through two overridable primitives (`px_segment`, `px_point`) onto a bitmap of 2 x 4 dots at most per cell, written
 as Unicode block or Braille characters.
 
-**Atomic output.** Write to `<file>.tmp`, then `rename`: live viewers never read partial files.
+**Atomic output.** Write to a unique temporary file beside the target (`temp_file_path`: `<file>.tmp.<pid>.<salt>`,
+size-checked in binary mode), then `rename`: live viewers never read partial files and concurrent writers do not
+collide on a shared `.tmp` name.
 
 **Bounded work.** Tick generation stops at 1000 ticks; the text device clips segments before rasterising. Degenerate
 ranges and far outliers cannot turn into runaway loops or allocations.

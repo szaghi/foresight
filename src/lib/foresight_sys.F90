@@ -11,23 +11,28 @@ module foresight_sys
 !<
 !< @note `rename_file` replaces an existing destination: atomically on POSIX (`rename`); on Windows (`_WIN32`) by
 !< `MoveFileExA(..., MOVEFILE_REPLACE_EXISTING)`, the C runtime's `rename` failing there when the destination exists.
-!< `nanosleep` and `popen` are POSIX (MinGW provides both). The `timespec` layout assumes an LP64 ABI (`time_t` and
-!< `long` both 64 bit), true on Linux and macOS x86_64/aarch64.
-use, intrinsic :: iso_c_binding, only : c_associated, c_char, c_int, c_long, c_null_char, c_ptr, c_size_t
+!< `sleep_ms` uses `Sleep` on `_WIN32` and `nanosleep` on POSIX (LP64 ABI: `time_t` and `long` both 64 bit on Linux and
+!< macOS x86_64/aarch64). `file_bytes` opens in binary mode (`rb`) and uses 64-bit `_fseeki64`/`_ftelli64` on `_WIN32`.
+use, intrinsic :: iso_c_binding, only : c_associated, c_char, c_int, c_int32_t, c_int64_t, c_intptr_t, c_loc, c_long, &
+                                        c_null_char, c_ptr, c_size_t
 use penf, only : I4P, I8P
 
 implicit none
 private
 public :: command_output
+public :: file_bytes
 public :: publish_file
 public :: rename_file
 public :: sleep_ms
+public :: temp_file_path
 
+#ifndef _WIN32
 type, bind(C) :: timespec
    !< POSIX `struct timespec`.
    integer(c_long) :: tv_sec  = 0_c_long !< Seconds.
    integer(c_long) :: tv_nsec = 0_c_long !< Nanoseconds, in [0, 999999999].
 endtype timespec
+#endif
 
 interface
 #ifdef _WIN32
@@ -39,23 +44,48 @@ interface
    integer(c_int),         intent(in), value :: flags  !< MOVEFILE_* flags.
    integer(c_int)                            :: ok     !< Nonzero on success.
    endfunction c_move_file_ex
-#endif
 
-   function c_rename(old, new) result(ierr) bind(C, name='rename')
-   !< C `int rename(const char *old, const char *new)`.
-   import :: c_char, c_int
-   character(kind=c_char), intent(in) :: old(*) !< Old path, null-terminated.
-   character(kind=c_char), intent(in) :: new(*) !< New path, null-terminated.
-   integer(c_int)                     :: ierr   !< 0 on success, -1 on error.
-   endfunction c_rename
+   subroutine c_sleep_win32(milliseconds) bind(C, name='Sleep')
+   !< Win32 `void Sleep(DWORD dwMilliseconds)` (kernel32).
+   import :: c_int32_t
+   integer(c_int32_t), intent(in), value :: milliseconds !< Interval [ms].
+   endsubroutine c_sleep_win32
 
-   function c_fopen(path, mode) result(stream) bind(C, name='fopen')
-   !< C `FILE *fopen(const char *path, const char *mode)`.
-   import :: c_char, c_ptr
-   character(kind=c_char), intent(in) :: path(*) !< Path, null-terminated.
-   character(kind=c_char), intent(in) :: mode(*) !< `w`, null-terminated.
-   type(c_ptr)                        :: stream  !< Stream, null on error.
-   endfunction c_fopen
+   function c_getpid() result(pid) bind(C, name='GetCurrentProcessId')
+   !< Win32 `DWORD GetCurrentProcessId(void)` (kernel32).
+   import :: c_int32_t
+   integer(c_int32_t) :: pid !< Process identifier.
+   endfunction c_getpid
+
+   function c_fseek64(stream, offset, whence) result(ierr) bind(C, name='_fseeki64')
+   !< MSVCRT `int _fseeki64(FILE *stream, __int64 offset, int origin)`.
+   import :: c_int, c_int64_t, c_ptr
+   type(c_ptr),        intent(in), value :: stream !< Stream.
+   integer(c_int64_t), intent(in), value :: offset !< Offset.
+   integer(c_int),     intent(in), value :: whence !< From where.
+   integer(c_int)                        :: ierr   !< 0 on success.
+   endfunction c_fseek64
+
+   function c_ftell64(stream) result(offset) bind(C, name='_ftelli64')
+   !< MSVCRT `__int64 _ftelli64(FILE *stream)`.
+   import :: c_int64_t, c_ptr
+   type(c_ptr), intent(in), value :: stream !< Stream.
+   integer(c_int64_t)             :: offset !< Position, -1 on error.
+   endfunction c_ftell64
+#else
+   function c_nanosleep(req, rem) result(ierr) bind(C, name='nanosleep')
+   !< C `int nanosleep(const struct timespec *req, struct timespec *rem)`.
+   import :: c_int, timespec
+   type(timespec), intent(in)  :: req  !< Requested interval.
+   type(timespec), intent(out) :: rem  !< Remaining interval if interrupted.
+   integer(c_int)              :: ierr !< 0 on success, -1 on error or interruption.
+   endfunction c_nanosleep
+
+   function c_getpid() result(pid) bind(C, name='getpid')
+   !< POSIX `pid_t getpid(void)`.
+   import :: c_int
+   integer(c_int) :: pid !< Process identifier.
+   endfunction c_getpid
 
    function c_fseek(stream, offset, whence) result(ierr) bind(C, name='fseek')
    !< C `int fseek(FILE *stream, long offset, int whence)`.
@@ -72,6 +102,23 @@ interface
    type(c_ptr), intent(in), value :: stream !< Stream.
    integer(c_long)                :: offset !< Position, -1 on error.
    endfunction c_ftell
+#endif
+
+   function c_rename(old, new) result(ierr) bind(C, name='rename')
+   !< C `int rename(const char *old, const char *new)`.
+   import :: c_char, c_int
+   character(kind=c_char), intent(in) :: old(*) !< Old path, null-terminated.
+   character(kind=c_char), intent(in) :: new(*) !< New path, null-terminated.
+   integer(c_int)                     :: ierr   !< 0 on success, -1 on error.
+   endfunction c_rename
+
+   function c_fopen(path, mode) result(stream) bind(C, name='fopen')
+   !< C `FILE *fopen(const char *path, const char *mode)`.
+   import :: c_char, c_ptr
+   character(kind=c_char), intent(in) :: path(*) !< Path, null-terminated.
+   character(kind=c_char), intent(in) :: mode(*) !< Mode, null-terminated.
+   type(c_ptr)                        :: stream  !< Stream, null on error.
+   endfunction c_fopen
 
    function c_fclose(stream) result(ierr) bind(C, name='fclose')
    !< C `int fclose(FILE *stream)`.
@@ -86,14 +133,6 @@ interface
    character(kind=c_char), intent(in) :: path(*) !< Path, null-terminated.
    integer(c_int)                     :: ierr    !< 0 on success, -1 on error.
    endfunction c_remove
-
-   function c_nanosleep(req, rem) result(ierr) bind(C, name='nanosleep')
-   !< C `int nanosleep(const struct timespec *req, struct timespec *rem)`.
-   import :: c_int, timespec
-   type(timespec), intent(in)  :: req  !< Requested interval.
-   type(timespec), intent(out) :: rem  !< Remaining interval if interrupted.
-   integer(c_int)              :: ierr !< 0 on success, -1 on error or interruption.
-   endfunction c_nanosleep
 
    function c_popen(command, mode) result(stream) bind(C, name='popen')
    !< C `FILE *popen(const char *command, const char *mode)`.
@@ -122,6 +161,30 @@ interface
 endinterface
 
 contains
+   function temp_file_path(file, tag) result(tmp)
+   !< A temporary file path beside `file` (`<file>.tmp.<pid>.<salt>`), unique across concurrent processes and threads
+   !< (stateless: mixes the process id, high-resolution clock, stack address, and an optional caller `tag`).
+   character(len=*), intent(in)           :: file  !< Final destination path.
+   integer(I4P),     intent(in), optional :: tag   !< Optional caller salt.
+   character(len=:), allocatable          :: tmp   !< Temporary path.
+   integer(I4P), target                   :: local !< Stack address distinguishes concurrent threads without shared state.
+   integer(I8P)                           :: pid   !< Process id.
+   integer(I8P)                           :: tick  !< Clock tick.
+   integer(I8P)                           :: addr  !< Stack address bits.
+   integer(I8P)                           :: salt  !< Mixed salt.
+   character(len=48)                      :: suffix !< Formatted suffix.
+
+   local = 0_I4P
+   if (present(tag)) local = tag
+   pid = int(c_getpid(), I8P)
+   call system_clock(tick)
+   addr = int(transfer(c_loc(local), 0_c_intptr_t), I8P)
+   salt = ieor(ieor(tick, ishft(addr, -3)), int(local, I8P) * 2654435761_I8P)
+   salt = iand(salt, int(z'7fffffff', I8P))
+   write(suffix, '(".tmp.",I0,".",Z8.8)') pid, int(salt, I4P)
+   tmp = trim(file)//trim(suffix)
+   endfunction temp_file_path
+
    subroutine command_output(command, output, status)
    !< Run the shell `command` (`/bin/sh -c`) and read its standard output, as gnuplot's `system("command")`.
    !<
@@ -223,23 +286,27 @@ contains
       !< Empty the temporary file, by its name.
       type(c_ptr) :: stream !< The file.
 
-      stream = c_fopen(tmp//c_null_char, 'w'//c_null_char)
+      stream = c_fopen(tmp//c_null_char, 'wb'//c_null_char)
       if (c_associated(stream)) ierr = c_fclose(stream)
       endsubroutine drop
    endsubroutine publish_file
 
    function file_bytes(file) result(bytes)
-   !< Size of `file` by the system, whatever a Fortran unit connected to it believes; -1 if it cannot be opened.
+   !< Size of `file` by the system in binary mode, whatever a Fortran unit connected to it believes; -1 on error.
    character(len=*), intent(in) :: file   !< File.
    integer(I8P)                 :: bytes  !< Size.
-   integer(c_int), parameter    :: SEEK_END = 2_c_int !< POSIX.
+   integer(c_int), parameter    :: SEEK_END = 2_c_int !< POSIX/ANSI C.
    type(c_ptr)                  :: stream !< Stream.
    integer(c_int)               :: ierr   !< C return code.
 
    bytes = -1_I8P
-   stream = c_fopen(file//c_null_char, 'r'//c_null_char)
+   stream = c_fopen(trim(file)//c_null_char, 'rb'//c_null_char)
    if (.not. c_associated(stream)) return
+#ifdef _WIN32
+   if (c_fseek64(stream, 0_c_int64_t, SEEK_END) == 0_c_int) bytes = int(c_ftell64(stream), I8P)
+#else
    if (c_fseek(stream, 0_c_long, SEEK_END) == 0_c_int) bytes = int(c_ftell(stream), I8P)
+#endif
    ierr = c_fclose(stream)
    endfunction file_bytes
 
@@ -273,16 +340,38 @@ contains
    subroutine sleep_ms(milliseconds)
    !< Suspend the calling thread for at least `milliseconds` ms.
    !<
-   !< An interruption by a signal resumes the sleep for the remaining interval.
+   !< An interruption by a signal (`EINTR`) resumes the sleep for the remaining interval; any other `nanosleep` failure
+   !< leaves `rem` untouched and returns instead of spinning.
    integer(I8P), intent(in) :: milliseconds !< Interval to sleep [ms]; non-positive values return immediately.
-   type(timespec)           :: req          !< Requested interval.
-   type(timespec)           :: rem          !< Remaining interval after an interruption.
+#ifdef _WIN32
+   integer(I8P), parameter  :: MAX_CHUNK = int(huge(0_c_int32_t), I8P) !< Max Sleep chunk.
+   integer(I8P)             :: left         !< Remaining milliseconds.
+   integer(I8P)             :: chunk        !< Current chunk.
+
+   if (milliseconds <= 0_I8P) return
+   left = milliseconds
+   do while (left > 0_I8P)
+      chunk = min(left, MAX_CHUNK)
+      call c_sleep_win32(int(chunk, c_int32_t))
+      left = left - chunk
+   enddo
+#else
+   integer(c_long), parameter :: NSEC_PER_SEC = 1000000000_c_long !< Nanoseconds per second.
+   type(timespec)             :: req          !< Requested interval.
+   type(timespec)             :: rem          !< Remaining interval after an interruption.
 
    if (milliseconds <= 0_I8P) return
    req%tv_sec  = int(milliseconds / 1000_I8P, c_long)
    req%tv_nsec = int(mod(milliseconds, 1000_I8P) * 1000000_I8P, c_long)
-   do while (c_nanosleep(req, rem) /= 0_c_int)
+   do
+      ! sentinel detects non-EINTR errors where POSIX leaves `rem` unmodified
+      rem%tv_sec  = -1_c_long
+      rem%tv_nsec = -1_c_long
+      if (c_nanosleep(req, rem) == 0_c_int) exit
+      if (rem%tv_sec < 0_c_long .or. rem%tv_nsec < 0_c_long .or. rem%tv_nsec >= NSEC_PER_SEC) exit
+      if (rem%tv_sec == 0_c_long .and. rem%tv_nsec == 0_c_long) exit
       req = rem
    enddo
+#endif
    endsubroutine sleep_ms
 endmodule foresight_sys

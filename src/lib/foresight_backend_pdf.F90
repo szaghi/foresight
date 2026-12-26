@@ -22,7 +22,7 @@ use foresight_fontdata, only : face_ascent, face_descent, face_line_ascent, face
 use foresight_format, only : fixed, int_str, latin1_utf8
 use foresight_palette, only : named_color
 use foresight_style, only : pattern_parts
-use foresight_sys, only : publish_file
+use foresight_sys, only : publish_file, temp_file_path
 use foresight_texpicture, only : tex_document, tex_number, tex_visible
 use foresight_math, only : any_advance, any_outline, any_upm
 use foresight_textlayout, only : has_math, layout_text, math_text_width, placed_glyph
@@ -212,6 +212,7 @@ contains
    integer(I4P)                      :: xref      !< Offset of the cross-reference table.
    character(len=256)                :: iomsg     !< I/O message.
    character(len=:), allocatable     :: resources !< Resource dictionary.
+   character(len=:), allocatable     :: tmp       !< Temporary file path.
    integer(I4P)                      :: object    !< Number of an object just added.
 
    call self%embed_fonts
@@ -281,14 +282,15 @@ contains
    call put_text('trailer'//new_line('a')//'<< /Size '//int_str(int(total + 1_I4P, I8P))//' /Root 1 0 R >>'// &
                  new_line('a')//'startxref'//new_line('a')//int_str(int(xref, I8P))//new_line('a')//'%%EOF'// &
                  new_line('a'))
-   open(newunit=unit, file=self%file//'.tmp', access='stream', form='unformatted', action='write', &
+   tmp = temp_file_path(self%file)
+   open(newunit=unit, file=tmp, access='stream', form='unformatted', action='write', &
         status='replace', iostat=iostat, iomsg=iomsg)
    if (iostat /= 0_I4P) then
-      call self%failed(iostat, 'cannot open "'//self%file//'.tmp": '//trim(iomsg))
+      call self%failed(iostat, 'cannot open "'//tmp//'": '//trim(iomsg))
       return
    endif
    write(unit, iostat=self%iostat, iomsg=self%iomsg) out(1:used)
-   call publish_file(unit, self%file//'.tmp', self%file, self%iostat, self%iomsg)
+   call publish_file(unit, tmp, self%file, self%iostat, self%iomsg)
    if (self%latex .and. self%iostat == 0_I4P) call write_tex
    contains
       subroutine write_tex
@@ -296,19 +298,22 @@ contains
       character(len=:), allocatable :: graphics !< Graphics file, without extension.
       character(len=:), allocatable :: header   !< LaTeX code.
       character(len=:), allocatable :: font     !< LaTeX font.
+      character(len=:), allocatable :: tex_tmp  !< Temporary LaTeX file.
       integer(I4P)                  :: dot      !< Extension's dot.
 
       graphics = self%file
       dot = index(graphics, '.', back=.true.)
-      if (dot > index(graphics, '/', back=.true.) + 1_I4P) graphics = graphics(:dot - 1_I4P)
+      if (dot > max(index(graphics, '/', back=.true.), index(graphics, achar(92), back=.true.)) + 1_I4P) &
+         graphics = graphics(:dot - 1_I4P)
       header = ''
       if (allocated(self%tex_header)) header = self%tex_header
       font = ''
       if (allocated(self%tex_font)) font = self%tex_font
-      open(newunit=unit, file=self%tex_file//'.tmp', access='stream', form='unformatted', action='write', &
+      tex_tmp = temp_file_path(self%tex_file, 1_I4P)
+      open(newunit=unit, file=tex_tmp, access='stream', form='unformatted', action='write', &
            status='replace', iostat=iostat, iomsg=iomsg)
       if (iostat /= 0_I4P) then
-         call self%failed(iostat, 'cannot open "'//self%tex_file//'.tmp": '//trim(iomsg))
+         call self%failed(iostat, 'cannot open "'//tex_tmp//'": '//trim(iomsg))
          return
       endif
       write(unit, iostat=self%iostat, iomsg=self%iomsg) &
@@ -316,7 +321,7 @@ contains
                                bytes_text(self%front_bytes, self%front_used), PT_PER_PX * self%page(1), &
                                PT_PER_PX * self%page(2), graphics, self%tex_standalone, header, font, self%tex_size, &
                                .not. self%mono, .not. self%tex_colortext)
-      call publish_file(unit, self%tex_file//'.tmp', self%tex_file, self%iostat, self%iomsg)
+      call publish_file(unit, tex_tmp, self%tex_file, self%iostat, self%iomsg)
       endsubroutine write_tex
 
       subroutine put_text(text)

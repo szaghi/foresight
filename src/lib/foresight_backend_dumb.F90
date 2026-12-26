@@ -33,7 +33,7 @@ use foresight_math, only : has_math
 use foresight_format, only : latin1_utf8
 use foresight_style, only : pattern_parts
 use foresight_theme, only : theme_object
-use foresight_sys, only : publish_file
+use foresight_sys, only : publish_file, temp_file_path
 use penf, only : I4P, I8P, R8P
 
 implicit none
@@ -158,6 +158,7 @@ contains
    integer(I4P)                       :: iostat !< I/O status.
    integer(I8P)                       :: bytes !< Bytes written to the file.
    character(len=256)                 :: iomsg !< I/O message.
+   character(len=:), allocatable      :: tmp   !< Temporary file path.
 
    self%iostat = 0_I4P
    self%iomsg = ''
@@ -167,9 +168,10 @@ contains
       if (self%clear_screen) write(unit, '(A)', advance='no', iostat=self%iostat, iomsg=self%iomsg) &
                                    achar(27)//'[H'//achar(27)//'[2J'
    else
-      open(newunit=unit, file=self%file//'.tmp', action='write', status='replace', iostat=iostat, iomsg=iomsg)
+      tmp = temp_file_path(self%file)
+      open(newunit=unit, file=tmp, action='write', status='replace', iostat=iostat, iomsg=iomsg)
       if (iostat /= 0_I4P) then
-         call self%failed(iostat, 'cannot open "'//self%file//'.tmp": '//trim(iomsg))
+         call self%failed(iostat, 'cannot open "'//tmp//'": '//trim(iomsg))
          return
       endif
    endif
@@ -198,7 +200,7 @@ contains
    if (self%file == '-') then
       if (self%iostat == 0_I4P) flush(unit, iostat=self%iostat, iomsg=self%iomsg)
    else
-      call publish_file(unit, self%file//'.tmp', self%file, self%iostat, self%iomsg, bytes=bytes)
+      call publish_file(unit, tmp, self%file, self%iostat, self%iomsg, bytes=bytes)
    endif
    endsubroutine end_page
 
