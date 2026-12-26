@@ -20,6 +20,8 @@ use penf, only : I4P, I8P, R4P, R8P
 
 implicit none
 private
+! expose foresight version (kept in sync with VERSION by scripts/release_hook.sh)
+character(len=*), parameter, public :: FORESIGHT_VERSION = 'v0.26.0'
 ! expose foresight figure (gnuplot-like API)
 public :: figure_info
 public :: figure_object

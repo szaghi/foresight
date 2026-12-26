@@ -46,7 +46,7 @@
 <td><b>⌨️ Command line</b><br><sub>Run the gnuplot scripts you have from the shell, with their arguments (<code>-c</code>), or a plot typed on the command line with no script at all (<code>-e</code>); <code>-o</code> picks HTML, SVG, PDF or text, <code>-t</code> the theme, <code>--watch</code> redraws when the data change. <a href="https://szaghi.github.io/foresight/guide/cli">Command line</a></sub></td>
 </tr>
 <tr>
-<td><b>🎯 Exact and reproducible</b><br><sub>Tick labels built from integers (<code>0.3</code>, never <code>0.30000000000000004</code>), number formatting that does not depend on the compiler, the same bytes from the same input: 28 test programs and 198 golden files of every output format, compared byte for byte. <a href="https://szaghi.github.io/foresight/guide/architecture">How it works</a> · <a href="https://szaghi.github.io/foresight/guide/contributing">Contributing</a></sub></td>
+<td><b>🎯 Exact and reproducible</b><br><sub>Tick labels built from integers (<code>0.3</code>, never <code>0.30000000000000004</code>), number formatting that does not depend on the compiler, the same bytes from the same input: 31 test programs and 198 golden files of every output format, compared byte for byte. <a href="https://szaghi.github.io/foresight/guide/architecture">How it works</a> · <a href="https://szaghi.github.io/foresight/guide/contributing">Contributing</a></sub></td>
 <td><b>🧰 Pure Fortran, three compilers</b><br><sub>Fortran 2018 and a few C library calls (<code>rename</code>, <code>remove</code>, <code>nanosleep</code>, <code>popen</code>, file streams): no Python, no gnuplot, no graphics library; the browser is the only viewer you need. gfortran 16.2+, nvfortran 26.9+ and ifx 2026.2+, debug and optimised, on every push; built with FoBiS or fpm. <a href="https://szaghi.github.io/foresight/guide/install">Installation</a></sub></td>
 </tr>
 </table>
@@ -75,7 +75,7 @@ git clone https://github.com/szaghi/foresight && cd foresight
 fobis fetch                                                   # the dependencies, into src/third_party/
 fobis build --mode foresight-static-gnu                       # the library: lib/libforesight.a, modules in lib/mod
 fobis build --mode foresight-gnu                              # the command line tool: bin/foresight
-fobis build --mode tests-gnu && bash scripts/run_tests.sh     # the 28 test programs, golden files included
+fobis build --mode tests-gnu && bash scripts/run_tests.sh     # the 31 test programs, golden files included
 ```
 
 or the one-line installer, the latest release into `~/.local`, usable through pkg-config:

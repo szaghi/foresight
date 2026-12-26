@@ -8,7 +8,8 @@ program foresight_cli
 !< run it shows by its newest checkpoint (`mesh step last`) has a newer one, complete, the
 !< HTML output reloading itself in the browser; errors in a cycle are reported and watching goes on.
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
-use foresight, only : file_fingerprint, find_step, STEP_LAST, I4P, I8P, R8P, script_object, sleep_ms, THEMES
+use foresight, only : file_fingerprint, find_step, FORESIGHT_VERSION, STEP_LAST, I4P, I8P, R8P, script_object, sleep_ms, &
+                      THEMES
 
 implicit none
 character(len=:), allocatable :: script      !< Script file, empty for none.
@@ -70,6 +71,9 @@ contains
       select case (arg)
       case ('-h', '--help')
          call print_usage
+         stop
+      case ('-V', '--version')
+         write(output_unit, '(A)') 'foresight '//FORESIGHT_VERSION
          stop
       case ('-e', '--execute')
          value = option_value(a)
@@ -206,7 +210,7 @@ contains
    integer(I4P)                  :: slash !< Last slash.
    integer(I4P)                  :: dot   !< Last dot.
 
-   slash = index(file, '/', back=.true., kind=I4P)
+   slash = max(index(file, '/', back=.true., kind=I4P), index(file, achar(92), back=.true., kind=I4P))
    base = file(slash + 1_I4P:)
    dot = index(base, '.', back=.true., kind=I4P)
    if (dot > 1_I4P) base = base(1:dot - 1_I4P)
@@ -227,15 +231,16 @@ contains
    write(output_unit, '(A)') 'usage: foresight [options] [SCRIPT]'
    write(output_unit, '(A)') '       foresight [options] -c SCRIPT [ARG1 ... ARG9]'
    write(output_unit, '(A)') ''
-   write(output_unit, '(A)') 'Render a gnuplot-like SCRIPT to an interactive HTML page (default SCRIPT.html) or SVG.'
+   write(output_unit, '(A)') 'Render a gnuplot-like SCRIPT to interactive HTML (default SCRIPT.html), SVG, PDF, TeX or text.'
    write(output_unit, '(A)') ''
    write(output_unit, '(A)') 'options:'
    write(output_unit, '(A)') '  -c, --call SCRIPT ARGS  run SCRIPT with ARGS as ARG1 ... ARG9 (ARGC their number), as gnuplot -c'
    write(output_unit, '(A)') '  -e, --execute COMMANDS  run COMMANDS before SCRIPT (repeatable)'
-   write(output_unit, '(A)') '  -o, --output FILE       default output file (.html or .svg)'
+   write(output_unit, '(A)') '  -o, --output FILE       default output file (.html, .svg, .pdf, .tex, .txt or -)'
    write(output_unit, '(A)') '  -t, --theme NAME        default output theme: '//THEMES
    write(output_unit, '(A)') '  -w, --watch [SECONDS]   re-run when SCRIPT or its data files change (default 1 s)'
    write(output_unit, '(A)') '      --max-cycles N      stop watching after N polls'
+   write(output_unit, '(A)') '  -V, --version           show the version'
    write(output_unit, '(A)') '  -h, --help              show this help'
    endsubroutine print_usage
 

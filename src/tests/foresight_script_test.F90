@@ -8350,14 +8350,7 @@ call check_expression_host
 call check_interpreter_state
 call check_dash_tables
 
-if (all(test_passed)) then
-   open(newunit=unit, file=output)
-   close(unit, status='delete')
-   open(newunit=unit, file=options)
-   close(unit, status='delete')
-   open(newunit=unit, file=y2)
-   close(unit, status='delete')
-endif
+if (all(test_passed)) call cleanup_outputs
 write(output_unit, '(A,250L2)') 'foresight_script checks:', test_passed
 do i = 1, size(test_passed)
    if (.not. test_passed(i)) write(error_unit, '(A,I0)') 'failed check ', i
@@ -10184,4 +10177,24 @@ contains
    q = index(svg(b:), '"', kind=I4P)
    read(svg(b:b + q - 2_I4P), *) xy(2)
    endfunction anchor_of
+
+   subroutine cleanup_outputs
+   !< Remove every scratch file written in the working directory by this test.
+   character(len=*), parameter :: BASE = 'foresight_script_test'
+   character(len=24), parameter :: SUFFIXES(70) = [character(len=24) :: &
+      '.csv', '.dat', '.svg', '_bd.svg', '_bt.txt', '_bx.svg', '_cb.svg', '_cc0.svg', '_cc1.svg', '_cf.svg', &
+      '_clear.svg', '_cn.svg', '_crisp.svg', '_eb.bin', '_expressions.svg', '_fonts.svg', '_fonts2.svg', '_gb.bin', &
+      '_k3.svg', '_k3a.svg', '_layers.svg', '_lit.svg', '_lo.svg', '_map.svg', '_mb.bin', '_md.dat', '_md1.md', &
+      '_md2.md', '_md3.md', '_md4.md', '_md5.md', '_md6.md', '_md7.dat', '_md7.md', '_md8_1.txt', '_md8_2.txt', &
+      '_md8_3.txt', '_md8_4.txt', '_md8_5.txt', '_md8_6.txt', '_md8_7.txt', '_md9.md', '_mw.svg', '_mz.svg', &
+      '_offset.svg', '_options.svg', '_p3d.svg', '_pg.svg', '_pgrid.svg', '_pixmap.png', '_pixmap.svg', '_pj.svg', &
+      '_pm.svg', '_pm3d.svg', '_pp.txt', '_pr.txt', '_print.txt', '_pw.svg', '_sb.svg', '_sc.html', '_sf.svg', &
+      '_t0.svg', '_t2.svg', '_tc.svg', '_to.svg', '_vx.svg', '_y2.svg', '_za.svg', '_ze.svg', '_zp.svg']
+   integer(I4P) :: k, u, ios
+
+   do k = 1_I4P, size(SUFFIXES, kind=I4P)
+      open(newunit=u, file=BASE//trim(SUFFIXES(k)), status='old', iostat=ios)
+      if (ios == 0_I4P) close(u, status='delete')
+   enddo
+   endsubroutine cleanup_outputs
 endprogram foresight_script_test
