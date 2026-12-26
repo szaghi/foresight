@@ -6,14 +6,14 @@ module foresight_png
 !< method), the five filters, Adam7, all color types and bit depths, into 8-bit RGBA as gnuplot reads it through libgd.
 !<
 !< The writer (`png_base64`): 8-bit RGBA, no interlace, every row unfiltered, the rows compressed by foresight_deflate:
-!< the same bytes for the same image on every compiler (golden tests). CRC-32 as the PNG specification; base64 by
-!< BeFoR64.
-use befor64, only : b64_encode, b64_init, is_b64_initialized
+!< the same bytes for the same image on every compiler (golden tests). CRC-32 as the PNG specification; RFC 4648
+!< base64 encoded statelessly without module-level mutable state.
 use foresight_deflate, only : deflate
 use penf, only : I1P, I4P, I8P
 
 implicit none
 private
+public :: base64_encode
 public :: png_base64
 public :: png_read
 public :: inflate
@@ -45,9 +45,70 @@ contains
    zlib = deflate(raw, effort)
    png = [byte([137, 80, 78, 71, 13, 10, 26, 10]), &
           chunk('IHDR', [be32(w), be32(h), byte([8, 6, 0, 0, 0])]), chunk('IDAT', zlib), chunk('IEND', [integer(I1P) ::])]
-   if (.not. is_b64_initialized) call b64_init
-   call b64_encode(n=png, code=code)
+   code = base64_encode(png)
    endfunction png_base64
+
+   pure function base64_encode(bytes) result(code)
+   !< Standard RFC 4648 base64 encoding of `bytes`, stateless and thread-safe.
+   integer(I1P), intent(in)      :: bytes(:) !< Input bytes.
+   character(len=:), allocatable :: code     !< Base64 text.
+   character(len=64), parameter  :: ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+   integer(I4P)                  :: n        !< Input byte count.
+   integer(I4P)                  :: m        !< Output character count.
+   integer(I4P)                  :: i        !< Input index.
+   integer(I4P)                  :: j        !< Output index.
+   integer(I4P)                  :: b0       !< First byte (0..255).
+   integer(I4P)                  :: b1       !< Second byte (0..255).
+   integer(I4P)                  :: b2       !< Third byte (0..255).
+   integer(I4P)                  :: c0       !< First 6-bit index (1..64).
+   integer(I4P)                  :: c1       !< Second 6-bit index (1..64).
+   integer(I4P)                  :: c2       !< Third 6-bit index (1..64).
+   integer(I4P)                  :: c3       !< Fourth 6-bit index (1..64).
+
+   n = size(bytes, kind=I4P)
+   if (n == 0_I4P) then
+      code = ''
+      return
+   endif
+   m = 4_I4P * ((n + 2_I4P) / 3_I4P)
+   allocate(character(len=m) :: code)
+   i = 1_I4P
+   j = 1_I4P
+   do while (i + 2_I4P <= n)
+      b0 = iand(int(bytes(i), I4P), 255_I4P)
+      b1 = iand(int(bytes(i + 1_I4P), I4P), 255_I4P)
+      b2 = iand(int(bytes(i + 2_I4P), I4P), 255_I4P)
+      c0 = shiftr(b0, 2) + 1_I4P
+      c1 = ior(shiftl(iand(b0, 3_I4P), 4), shiftr(b1, 4)) + 1_I4P
+      c2 = ior(shiftl(iand(b1, 15_I4P), 2), shiftr(b2, 6)) + 1_I4P
+      c3 = iand(b2, 63_I4P) + 1_I4P
+      code(j:j)                   = ALPHABET(c0:c0)
+      code(j + 1_I4P:j + 1_I4P)   = ALPHABET(c1:c1)
+      code(j + 2_I4P:j + 2_I4P)   = ALPHABET(c2:c2)
+      code(j + 3_I4P:j + 3_I4P)   = ALPHABET(c3:c3)
+      i = i + 3_I4P
+      j = j + 4_I4P
+   enddo
+   if (i <= n) then
+      b0 = iand(int(bytes(i), I4P), 255_I4P)
+      if (i + 1_I4P <= n) then
+         b1 = iand(int(bytes(i + 1_I4P), I4P), 255_I4P)
+         c0 = shiftr(b0, 2) + 1_I4P
+         c1 = ior(shiftl(iand(b0, 3_I4P), 4), shiftr(b1, 4)) + 1_I4P
+         c2 = shiftl(iand(b1, 15_I4P), 2) + 1_I4P
+         code(j:j)                 = ALPHABET(c0:c0)
+         code(j + 1_I4P:j + 1_I4P) = ALPHABET(c1:c1)
+         code(j + 2_I4P:j + 2_I4P) = ALPHABET(c2:c2)
+         code(j + 3_I4P:j + 3_I4P) = '='
+      else
+         c0 = shiftr(b0, 2) + 1_I4P
+         c1 = shiftl(iand(b0, 3_I4P), 4) + 1_I4P
+         code(j:j)                 = ALPHABET(c0:c0)
+         code(j + 1_I4P:j + 1_I4P) = ALPHABET(c1:c1)
+         code(j + 2_I4P:j + 3_I4P) = '=='
+      endif
+   endif
+   endfunction base64_encode
 
    subroutine png_read(file, rgba, iostat, iomsg)
    !< Read the PNG image `file` into `rgba(channel, column, row)`: red, green, blue, alpha (0..255) of each pixel, columns

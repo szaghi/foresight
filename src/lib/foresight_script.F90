@@ -163,13 +163,12 @@ use foresight_style, only : dash_table, default_color, fill_style, &
                             WITH_XERRORLINES, &
                             WITH_XYERRORBARS, WITH_XYERRORLINES, WITH_YERRORBARS, WITH_YERRORLINES, &
                             WITH_POINTS, WITH_LINESPOINTS, WITH_LINES
-use foresight_png, only : png_read
+use foresight_png, only : base64_encode, png_read
 use foresight_hulls, only : concave_hull, convex_hull, delaunay_triangles, expand_hull
 use foresight_ticks, only : MINOR_AUTO, MINOR_DEFAULT, MINOR_NONE, push, tic_item, tics_object, TICS_NONE
 use foresight_tokens, only : brace_balance, push, split_statements, strip_comment, token_object, tokenize, TOKEN_COMMA, &
                              TOKEN_RANGE, TOKEN_STRING, TOKEN_WORD, UNAME_CHARS, UNAME_START
 use penf, only : I1P, I4P, I8P, R4P, R8P
-use befor64, only : b64_encode, b64_init, is_b64_initialized
 
 implicit none
 private
@@ -12930,8 +12929,7 @@ contains
             pix%pixels(1) = pix%pixels(1) * 256_I4P + iand(int(bytes(16_I4P + k), I4P), 255_I4P)
             pix%pixels(2) = pix%pixels(2) * 256_I4P + iand(int(bytes(20_I4P + k), I4P), 255_I4P)
          enddo
-         if (.not. is_b64_initialized) call b64_init
-         call b64_encode(n=bytes, code=code)
+         code = base64_encode(bytes)
          pix%png = code
          if (allocated(pix%wide_png)) deallocate(pix%wide_png)
       endsubroutine read_png

@@ -13,7 +13,6 @@ program foresight_threads_test
 !< Run from the repository root.
 !$ use omp_lib, only : omp_set_num_threads
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
-use befor64, only : b64_init
 use foresight, only : figure_object, I4P, R8P, script_object
 
 implicit none
@@ -32,8 +31,6 @@ if (.not. threaded) then
    write(output_unit, '(A)') 'All tests passed'
    stop
 endif
-! BeFoR64's tables, initialised once before any thread encodes an image
-call b64_init
 !$ call omp_set_num_threads(1)
 !$omp parallel do schedule(dynamic, 1)
 do k = 1, FIGURES + SCRIPTS

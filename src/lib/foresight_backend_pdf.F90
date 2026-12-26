@@ -103,7 +103,7 @@ type, extends(backend_object) :: backend_pdf
    integer(I4P), allocatable     :: glyph_rank(:)     !< Its rank among the face's glyphs used, from 1.
    integer(I4P)                  :: nglyphs = 0_I4P   !< Glyphs used.
    integer(I4P)                  :: face_glyphs(9) = 0_I4P !< Glyphs used of each face (9: the math font).
-   integer(I4P)                  :: font_objects(9, 16) = 0_I4P !< Object number of each face's Type 3 fonts.
+   integer(I4P), allocatable     :: font_objects(:,:) !< Object number of each face's Type 3 fonts.
    real(R8P),    allocatable     :: alphas(:)         !< Opacity of each graphics state (/GS1, /GS2...).
    logical,      allocatable     :: strokes(:)        !< Whether that opacity is the stroke's (CA), else the fill's (ca).
    integer(I4P)                  :: nalphas = 0_I4P   !< Graphics states.
@@ -1571,7 +1571,7 @@ contains
          grown(1:self%nglyphs) = self%glyph_rank(1:self%nglyphs)
          call move_alloc(grown, self%glyph_rank)
       endif
-      self%face_glyphs(face) = min(self%face_glyphs(face) + 1_I4P, 255_I4P * size(self%font_objects, 2, kind=I4P))
+      self%face_glyphs(face) = self%face_glyphs(face) + 1_I4P
       self%nglyphs = self%nglyphs + 1_I4P
       self%glyph_face(self%nglyphs) = face
       self%glyph_number(self%nglyphs) = glyph
@@ -1605,7 +1605,11 @@ contains
    integer(I4P)                      :: code      !< Code in the font.
    integer(I4P)                      :: count     !< Codes in the font.
    integer(I4P)                      :: unicode_obj !< Object of the ToUnicode map.
+   integer(I4P)                      :: max_fonts !< Maximum Type 3 sub-fonts needed by any face.
 
+   max_fonts = maxval((self%face_glyphs + 254_I4P) / 255_I4P)
+   if (allocated(self%font_objects)) deallocate(self%font_objects)
+   allocate(self%font_objects(size(self%face_glyphs, kind=I4P), max(0_I4P, max_fonts)))
    self%font_objects = 0_I4P
    do face = 1_I4P, size(self%face_glyphs, kind=I4P)
       do font = 1_I4P, (self%face_glyphs(face) + 254_I4P) / 255_I4P
@@ -1865,21 +1869,26 @@ contains
    character(len=:), allocatable  :: dictionary !< Dictionary.
    integer(I4P)                   :: k          !< Counter.
    integer(I4P)                   :: f          !< Face.
+   logical                        :: has_embed  !< Whether any Type 3 embedded font is present.
 
+   has_embed = .false.
+   if (allocated(self%font_objects)) has_embed = any(self%font_objects > 0_I4P)
    dictionary = '<< /ProcSet [/PDF /Text /ImageB /ImageC]'
-   if (any(self%fonts) .or. any(self%font_objects > 0_I4P)) then
+   if (any(self%fonts) .or. has_embed) then
       dictionary = dictionary//' /Font <<'
       do k = 1_I4P, size(self%fonts, kind=I4P)
          if (self%fonts(k)) dictionary = dictionary//' /F'//int_str(int(k, I8P))//' '// &
                                          int_str(int(self%font_refs(k), I8P))//' 0 R'
       enddo
-      do f = 1_I4P, size(self%font_objects, 1, kind=I4P)
-         do k = 1_I4P, size(self%font_objects, 2, kind=I4P)
-            if (self%font_objects(f, k) > 0_I4P) dictionary = dictionary//' /E'//int_str(int(f, I8P))//'_'// &
-                                                              int_str(int(k, I8P))//' '// &
-                                                              int_str(int(self%font_objects(f, k), I8P))//' 0 R'
+      if (allocated(self%font_objects)) then
+         do f = 1_I4P, size(self%font_objects, 1, kind=I4P)
+            do k = 1_I4P, size(self%font_objects, 2, kind=I4P)
+               if (self%font_objects(f, k) > 0_I4P) dictionary = dictionary//' /E'//int_str(int(f, I8P))//'_'// &
+                                                                 int_str(int(k, I8P))//' '// &
+                                                                 int_str(int(self%font_objects(f, k), I8P))//' 0 R'
+            enddo
          enddo
-      enddo
+      endif
       dictionary = dictionary//' >>'
    endif
    if (self%nalphas > 0_I4P) then

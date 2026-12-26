@@ -358,11 +358,11 @@ on 16.2.0) makes the same program correct; the defect is
 [GCC PR 113797](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=113797). With gfortran, draw figures on one thread, or
 in separate processes (MPI ranks, `fork`): processes share nothing.
 
-Call `b64_init` (BeFoR64, `use befor64, only : b64_init`) once before the threads start when they save images: its
-tables are filled on first use. One figure is never used by several threads at once. Script interpreters
+No one-time global initialisation is required before starting threads (image base64 encoding is pure and stateless).
+One figure is never used by several threads at once. Script interpreters
 (`script_object`) are independent too, with the same compilers: each its variables, function blocks, `rand`
 generator, `set overflow` mode and `palette(z)` palette, its figure its custom dash patterns, so distinct
 interpreters may run on distinct threads (`foresight_threads_test` runs 32 of them, with function blocks,
 assignments inside expressions, `rand`, `palette(z)` and custom dash patterns, on 16 threads). One interpreter is
 never used by several threads at once. foresight keeps no state of its own at module level: what is left there is
-BeFoR64's and PENF's initialisation.
+PENF's initialisation.

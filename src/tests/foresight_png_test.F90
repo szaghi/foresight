@@ -7,7 +7,7 @@ program foresight_png_test
 !< libgd rules); the damaged files (a bad CRC, a cut file, a bad signature) must be refused with an error, not read.
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use penf, only : I1P, I4P
-use foresight_png, only : png_read
+use foresight_png, only : base64_encode, png_read
 
 implicit none
 character(len=*), parameter   :: DIR = 'src/tests/png/' !< Reference images.
@@ -22,7 +22,7 @@ integer(I4P)                  :: nbytes      !< Bytes expected.
 integer(I4P)                  :: images      !< Images read.
 integer(I4P)                  :: bad         !< Failures.
 integer(I4P)                  :: k           !< Counter.
-logical                       :: test_passed(2) !< List of passed tests.
+logical                       :: test_passed(3) !< List of passed tests.
 
 images = 0_I4P
 bad = 0_I4P
@@ -73,7 +73,19 @@ do k = 1_I4P, 3_I4P
 enddo
 call png_read(DIR//'none.png', rgba, iostat, iomsg)
 test_passed(2) = test_passed(2) .and. iostat /= 0_I4P
-write(output_unit, '(A,2L2)') 'foresight_png checks:', test_passed
+! stateless RFC 4648 base64 encoder (empty, 1/2/3-byte remainders, and signed high-bit bytes)
+test_passed(3) = base64_encode([integer(I1P) ::]) == '' .and. &
+                 base64_encode([int(iachar('f'), I1P)]) == 'Zg==' .and. &
+                 base64_encode([int(iachar('f'), I1P), int(iachar('o'), I1P)]) == 'Zm8=' .and. &
+                 base64_encode([int(iachar('f'), I1P), int(iachar('o'), I1P), int(iachar('o'), I1P)]) == 'Zm9v' .and. &
+                 base64_encode([int(iachar('f'), I1P), int(iachar('o'), I1P), int(iachar('o'), I1P), &
+                                int(iachar('b'), I1P)]) == 'Zm9vYg==' .and. &
+                 base64_encode([int(iachar('f'), I1P), int(iachar('o'), I1P), int(iachar('o'), I1P), &
+                                int(iachar('b'), I1P), int(iachar('a'), I1P)]) == 'Zm9vYmE=' .and. &
+                 base64_encode([int(iachar('f'), I1P), int(iachar('o'), I1P), int(iachar('o'), I1P), &
+                                int(iachar('b'), I1P), int(iachar('a'), I1P), int(iachar('r'), I1P)]) == 'Zm9vYmFy' .and. &
+                 base64_encode([0_I1P, 127_I1P, int(-128, I1P), -1_I1P]) == 'AH+A/w=='
+write(output_unit, '(A,3L2)') 'foresight_png checks:', test_passed
 write(output_unit, '(A,L1)') 'Are all tests passed? ', all(test_passed)
 if (.not. all(test_passed)) error stop 1
 endprogram foresight_png_test
