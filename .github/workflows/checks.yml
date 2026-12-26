@@ -1,0 +1,35 @@
+name: Checks
+
+# Auxiliary non-Fortran verification gates (JS viewer & Markdown tests, embedded JS sync, cairolatex placement,
+# documentation link integrity). Kept separate from scaffold-managed ci.yml.
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["**"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/js/package-lock.json
+      - name: Check embedded viewer.js is in sync
+        run: bash scripts/embed_js.sh --check
+      - name: Check cairolatex label placement against PDF goldens
+        run: python3 scripts/check_cairolatex.py
+      - name: Run JS viewer and Markdown table tests
+        run: npm ci --prefix src/js && npm test --prefix src/js
+      - name: Check documentation links
+        run: python3 scripts/check_docs_links.py

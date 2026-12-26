@@ -350,3 +350,10 @@ rule = node src/js/viewer_test.js
 [rule-test-js-dom]
 help = Test the viewer in a parsed page: key entries, linked zoom, follow mode (needs node, npm ci --prefix src/js)
 rule = node src/js/viewer_dom_test.js
+
+[rule-check-aux]
+help   = Run auxiliary verification checks (embed_js sync, cairolatex placement, JS suites, docs links)
+rule_1 = bash scripts/embed_js.sh --check
+rule_2 = python3 scripts/check_cairolatex.py
+rule_3 = npm test --prefix src/js
+rule_4 = python3 scripts/check_docs_links.py

@@ -2,8 +2,17 @@
 # Embed the interactive viewer src/js/viewer.js into the generated Fortran module
 # src/lib/foresight_viewer_js.F90 (one call per line: no continuation-line limit).
 #
-# Usage: scripts/embed_js.sh   (from the repository root; also `fobis rule --ex embed-js`)
+# Usage: scripts/embed_js.sh [--check]   (from the repository root; also `fobis rule --ex embed-js`)
+# With --check: verify src/lib/foresight_viewer_js.F90 is up to date without modifying it.
 set -euo pipefail
+
+check=false
+if [[ "${1:-}" == "--check" ]]; then
+  check=true
+elif [[ $# -gt 0 ]]; then
+  echo "usage: scripts/embed_js.sh [--check]" >&2
+  exit 2
+fi
 
 src=src/js/viewer.js
 out=src/lib/foresight_viewer_js.F90
@@ -16,6 +25,12 @@ awk -v max="$max" 'length($0) > max {
 if grep -q $'\t' "$src"; then
   echo "$src: tab characters are not allowed" >&2
   exit 1
+fi
+
+target="$out"
+if $check; then
+  target=$(mktemp)
+  trap 'rm -f "$target"' EXIT
 fi
 
 {
@@ -51,5 +66,14 @@ EOF
    endsubroutine write_viewer_js
 endmodule foresight_viewer_js
 EOF
-} > "$out"
-echo "generated $out from $src"
+} > "$target"
+
+if $check; then
+  if ! diff -u "$out" "$target"; then
+    echo "$out is out of sync with $src (run: bash scripts/embed_js.sh)" >&2
+    exit 1
+  fi
+  echo "embed_js: $out is in sync with $src"
+else
+  echo "generated $out from $src"
+fi

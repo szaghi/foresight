@@ -20,10 +20,12 @@ is welcome. The project follows a KISS (Keep It Simple and Stupid) philosophy.
    ```bash
    git checkout -b fix/master/my_contribution master
    ```
-3. Test your changes with `fobis build --mode tests-gnu-debug && bash scripts/run_tests.sh`; after a change of
-   the viewer (`src/js/viewer.js`), regenerate its Fortran copy (`fobis rule --ex embed-js`) and run its tests,
-   `npm ci --prefix src/js && npm test --prefix src/js` (node only: tick rules, then key entries, linked zoom and
-   follow mode in a parsed page)
+3. Test your changes with `fobis build --mode tests-gnu-debug && bash scripts/run_tests.sh`; run the auxiliary checks
+   with `fobis rule --ex check-aux` (embedded JS sync `scripts/embed_js.sh --check`, cairolatex-vs-PDF placement
+   `scripts/check_cairolatex.py`, JS viewer and Markdown table tests via `npm test --prefix src/js`, and
+   `scripts/check_docs_links.py`, all gated by `.github/workflows/checks.yml`). After a change of the viewer
+   (`src/js/viewer.js`), regenerate its Fortran copy (`fobis rule --ex embed-js`) and run `npm ci --prefix src/js`
+   once before `npm test --prefix src/js`
 4. A change of the output changes golden files (`src/tests/goldens`), compared byte for byte: run the golden test,
    look at the new `foresight_golden_NAME` files it writes (render them), and copy the ones you checked over
    `src/tests/goldens/NAME`; `FORESIGHT_UPDATE_GOLDEN=1` rewrites all of them at once (inspect before committing).
