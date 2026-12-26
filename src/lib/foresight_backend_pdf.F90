@@ -1985,7 +1985,7 @@ contains
       if (used + len(piece) > len(buffer)) then
          allocate(character(len=2 * (used + len(piece))) :: grown)
          grown(1:used) = buffer(1:used)
-         call move_alloc(grown, buffer)
+         buffer = grown ! (not move_alloc: nvfortran gives a deferred-length TO a wrong length, #3 bug 22)
       endif
       buffer(used + 1:used + len(piece)) = piece
       used = used + len(piece, kind=I4P)

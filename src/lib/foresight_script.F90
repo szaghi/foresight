@@ -3766,7 +3766,8 @@ contains
       endif
       ! the bytes (a PNG's pixels already read)
       if (filetype == 'png') then
-         call move_alloc(png_bytes, bytes)
+         bytes = png_bytes ! (not move_alloc: nvfortran gives a deferred-length TO a wrong length, #3 bug 22)
+         deallocate(png_bytes)
       else
          open(newunit=u, file=items(size(items))%text, access='stream', form='unformatted', action='read', &
               status='old', iostat=iostat)
@@ -20737,7 +20738,7 @@ contains
    if (used + len(piece) > len(buffer)) then
       allocate(character(len=max(2 * len(buffer), used + len(piece))) :: bigger)
       bigger(1:used) = buffer(1:used)
-      call move_alloc(bigger, buffer)
+      buffer = bigger ! (not move_alloc: nvfortran gives a deferred-length TO a wrong length, #3 bug 22)
    endif
    buffer(used + 1:used + len(piece)) = piece
    used = used + len(piece, kind=I4P)

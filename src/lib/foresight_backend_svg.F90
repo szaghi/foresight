@@ -489,9 +489,10 @@ contains
          ! the widest marker (the diamond) reaches 1.414 half widths from its centre, plus half its line
          if (any(min(x, 1.0_R8P - x) * self%area(3) < 0.71_R8P * diameter + 0.5_R8P * width .or. &
                  min(y, 1.0_R8P - y) * self%area(4) < 0.71_R8P * diameter + 0.5_R8P * width)) self%spill = .true.
-         self%marks = self%marks//marker_element(x * self%area(3), (1.0_R8P - y) * self%area(4), &
-                                                 self%theme%map(color), diameter, &
-                                                 pt, width, self%series)//new_line('a')
+         ! appended by substrings, not `marks//element`: ifx makes that temporary on the stack, megabytes for a large
+         ! scatter (a SIGSEGV with an 8 MB stack at 8e4 markers)
+         call append_marks(self, marker_element(x * self%area(3), (1.0_R8P - y) * self%area(4), &
+                                                self%theme%map(color), diameter, pt, width, self%series))
          return
       endif
    endif
@@ -1215,6 +1216,22 @@ contains
    enddo
    endsubroutine write_pairs
 
+   subroutine append_marks(self, element)
+   !< The markers' element and a newline appended to the overlay's `marks`, by substrings (no temporary of their sum).
+   class(backend_svg), intent(inout) :: self    !< Device.
+   character(len=*),   intent(in)    :: element !< Element.
+   character(len=:), allocatable     :: grown   !< The marks with the element.
+   integer(I4P)                      :: n       !< Characters of the marks before.
+
+   n = 0_I4P
+   if (allocated(self%marks)) n = len(self%marks, kind=I4P)
+   allocate(character(len=n + len(element) + 1) :: grown)
+   if (n > 0_I4P) grown(1:n) = self%marks
+   grown(n + 1:n + len(element)) = element
+   grown(n + len(element) + 1:) = new_line('a')
+   self%marks = grown ! (not move_alloc: nvfortran gives a deferred-length TO a wrong length, #3 bug 22)
+   endsubroutine append_marks
+
    function marker_element(x, y, color, width_px, pt, line_width, series) result(element)
    !< One `<path>` of the markers of gnuplot point type `pt`, `width_px` px wide, centred on the points (`x`, `y`) [px]:
    !< the filled shapes (the odd types from 5, and the dot) are filled with `color`, the others stroked only.
@@ -1227,6 +1244,7 @@ contains
    integer(I4P),     intent(in), optional :: series     !< Series number, 0 or absent for none.
    character(len=:), allocatable          :: element    !< Path element.
    character(len=:), allocatable          :: d          !< Path data.
+   character(len=:), allocatable          :: head       !< The element up to its path data.
    character(len=:), allocatable          :: fill       !< Fill color or none.
    character(len=:), allocatable          :: width      !< Line width text.
    integer(I4P)                           :: shape      !< Shape: 0 the dot, 1..15.
@@ -1245,11 +1263,17 @@ contains
    do i = 1_I4P, size(x, kind=I4P)
       call append(marker_path(x(i), y(i), 0.5_R8P * width_px, shape))
    enddo
-   element = '<path'
+   head = '<path'
    if (present(series)) then
-      if (series > 0_I4P) element = element//series_attribute(series)
+      if (series > 0_I4P) head = head//series_attribute(series)
    endif
-   element = element//' fill="'//fill//'" stroke="'//color//'" stroke-width="'//width//'" d="'//d(1:used)//'"/>'
+   head = head//' fill="'//fill//'" stroke="'//color//'" stroke-width="'//width//'" d="'
+   ! filled by substrings, not one concatenation with `d`: ifx makes that temporary on the stack (megabytes for a large
+   ! scatter: a SIGSEGV with an 8 MB stack at 8e4 markers)
+   allocate(character(len=len(head) + used + 3) :: element)
+   element(1:len(head)) = head
+   element(len(head) + 1:len(head) + used) = d(1:used)
+   element(len(head) + used + 1:) = '"/>'
    contains
       subroutine append(piece)
       !< Append `piece` to `d`.
@@ -1259,7 +1283,7 @@ contains
       if (used + len(piece) > len(d)) then
          allocate(character(len=2 * (used + len(piece))) :: grown)
          grown(1:used) = d(1:used)
-         call move_alloc(grown, d)
+         d = grown ! (not move_alloc: nvfortran gives a deferred-length TO its old length: every append regrew d, #3 bug 22)
       endif
       d(used + 1:used + len(piece)) = piece
       used = used + len(piece, kind=I4P)
