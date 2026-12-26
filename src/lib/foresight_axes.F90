@@ -71,6 +71,7 @@ use foresight_backend, only : axes_view, backend_object
 use foresight_palette, only : hex_color, named_color, palette_object, palette_words
 use foresight_readout, only : DEFAULT_READOUT_FORMAT, last_finite, readout_check, readout_glass
 use foresight_series, only : push, series_object
+use foresight_sort, only : sort_r8
 use foresight_style, only : dash_table, default_color, fill_style, FILL_EMPTY, FILL_PATTERN, FILL_SOLID, style_object, &
                             style_with, WITH_BOXES, &
                             WITH_CIRCLES, WITH_DOTS, WITH_FILLEDCURVES, WITH_FSTEPS, WITH_GAUGE, WITH_HISTEPS, &
@@ -1049,6 +1050,8 @@ contains
       integer(I4P)           :: i      !< Sector counter.
       integer(I4P)           :: k      !< Vertex counter.
       integer(I4P)           :: side   !< Outer (1) and inner (2) arc.
+      integer(I4P)           :: total  !< Total vertices across all valid sectors.
+      integer(I4P)           :: pos    !< Current output vertex index.
 
       bad = ''
       if (.not. (present(angle) .and. present(width))) then
@@ -1067,7 +1070,15 @@ contains
       endif
       unit = merge(PI_R8 / 180.0_R8P, 1.0_R8P, self%degrees)
       nan = ieee_value(1.0_R8P, ieee_quiet_nan)
-      allocate(vx(0), vy(0), vr(0), vc(2, 0))
+      total = 0_I4P
+      do i = 1_I4P, size(x, kind=I4P)
+         if (.not. (ieee_is_finite(x(i)) .and. ieee_is_finite(y(i)) .and. ieee_is_finite(angle(i)) .and. &
+                    ieee_is_finite(width(i)))) cycle
+         m = max(1_I4P, ceiling(abs(angle(i) * unit) / (5.0_R8P * PI_R8 / 180.0_R8P), I4P))
+         total = total + 2_I4P * (m + 1_I4P) + 1_I4P
+      enddo
+      allocate(vx(total), vy(total), vr(total), vc(2, total))
+      pos = 0_I4P
       do i = 1_I4P, size(x, kind=I4P)
          if (.not. (ieee_is_finite(x(i)) .and. ieee_is_finite(y(i)) .and. ieee_is_finite(angle(i)) .and. &
                     ieee_is_finite(width(i)))) cycle
@@ -1090,30 +1101,32 @@ contains
                   t = x(i) + angle(i) * real(m - k, R8P) / real(m, R8P)
                   r = y(i)
                endif
+               pos = pos + 1_I4P
                if (self%polar .and. .not. present(origins)) then
-                  vx = [vx, t]
-                  vy = [vy, r]
+                  vx(pos) = t
+                  vy(pos) = r
                elseif (self%polar) then
                   ! about a centre off the pole: the vertex in the plane, back to theta:r
                   phi = (self%theta_origin * (PI_R8 / 180.0_R8P)) + dir * t * unit
                   page_x = c(1) + r * cos(phi)
                   page_y = c(2) + r * sin(phi)
-                  vx = [vx, (atan2(page_y, page_x) - self%theta_origin * (PI_R8 / 180.0_R8P)) / (dir * unit)]
-                  vy = [vy, hypot(page_x, page_y)]
+                  vx(pos) = (atan2(page_y, page_x) - self%theta_origin * (PI_R8 / 180.0_R8P)) / (dir * unit)
+                  vy(pos) = hypot(page_x, page_y)
                else
                   phi = (self%theta_origin * (PI_R8 / 180.0_R8P)) + merge(-1.0_R8P, 1.0_R8P, self%theta_clockwise) * &
                         t * unit
-                  vx = [vx, c(1) + r * cos(phi)]
-                  vy = [vy, c(2) + r * sin(phi)]
+                  vx(pos) = c(1) + r * cos(phi)
+                  vy(pos) = c(2) + r * sin(phi)
                endif
-               vr = [vr, i]
-               vc = reshape([vc, c], [2, size(vc, 2) + 1])
+               vr(pos) = i
+               vc(:, pos) = c
             enddo
          enddo
-         vx = [vx, nan]
-         vy = [vy, nan]
-         vr = [vr, 0_I4P]
-         vc = reshape([vc, [nan, nan]], [2, size(vc, 2) + 1])
+         pos = pos + 1_I4P
+         vx(pos) = nan
+         vy(pos) = nan
+         vr(pos) = 0_I4P
+         vc(:, pos) = [nan, nan]
       enddo
       series%x = vx
       series%y = vy
@@ -1211,7 +1224,7 @@ contains
             v = pack(y, ieee_is_finite(y))
          endif
          if (size(v) < 4) cycle
-         call sort(v)
+         call sort_r8(v)
          q = [quantile(v, 0.25_R8P), quantile(v, 0.5_R8P), quantile(v, 0.75_R8P)]
          if (self%boxplot%fraction > 0.0_R8P) then
             e = int(real(size(v), R8P) * (1.0_R8P - self%boxplot%fraction) * 0.5_R8P, I4P)
@@ -1237,12 +1250,28 @@ contains
          call move_alloc(grown, series%bounds)
          boxes = [boxes, k]
          if (self%boxplot%outliers) then
-            do i = 1_I4P, size(v, kind=I4P)
-               if (v(i) < lo .or. v(i) > hi) then
-                  grown = reshape([series%outliers, cx(size(cx)), v(i)], [2, size(series%outliers, 2) + 1])
-                  call move_alloc(grown, series%outliers)
+            block
+               real(R8P), allocatable :: out_grown(:,:) !< Resized outliers array.
+               integer(I4P)           :: nold           !< Prior outlier count.
+               integer(I4P)           :: nadd           !< Outliers in this box.
+               integer(I4P)           :: at             !< Output outlier cursor.
+
+               nadd = count(v < lo .or. v > hi, kind=I4P)
+               if (nadd > 0_I4P) then
+                  nold = size(series%outliers, 2, kind=I4P)
+                  allocate(out_grown(2, nold + nadd))
+                  if (nold > 0_I4P) out_grown(:, 1:nold) = series%outliers(:, 1:nold)
+                  at = nold
+                  do i = 1_I4P, size(v, kind=I4P)
+                     if (v(i) < lo .or. v(i) > hi) then
+                        at = at + 1_I4P
+                        out_grown(1, at) = cx(size(cx))
+                        out_grown(2, at) = v(i)
+                     endif
+                  enddo
+                  call move_alloc(out_grown, series%outliers)
                endif
-            enddo
+            endblock
          endif
       enddo
       ! the levels of the boxes drawn, at once: nvfortran 26.9 corrupts the growth of a deferred-length character array
@@ -1267,25 +1296,6 @@ contains
          value = v(r)
       endif
       endfunction quantile
-
-      pure subroutine sort(v)
-      !< Sort `v` ascending (insertion sort: a boxplot holds few values).
-      real(R8P), intent(inout) :: v(:) !< Values.
-      real(R8P)                :: t    !< Swap buffer.
-      integer(I4P)             :: i    !< Counter.
-      integer(I4P)             :: j    !< Counter.
-
-      do i = 2_I4P, size(v, kind=I4P)
-         t = v(i)
-         j = i - 1_I4P
-         do while (j >= 1_I4P)
-            if (v(j) <= t) exit
-            v(j + 1_I4P) = v(j)
-            j = j - 1_I4P
-         enddo
-         v(j + 1_I4P) = t
-      enddo
-      endsubroutine sort
 
       subroutine add_image
       !< The image of the values `z` at the pixel centres `x`, `y`: its pixel edges as `x` and `y` of the series.
@@ -8871,6 +8881,7 @@ contains
       integer(I4P)           :: a      !< First point of a run.
       integer(I4P)           :: b      !< Last point of a run.
       integer(I4P)           :: k      !< Point counter.
+      integer(I4P)           :: m      !< Polygon points written.
       logical                :: based  !< Filled to a baseline.
       character(len=:), allocatable :: fill !< Fill color of a run (its first point's with `lc variable`).
       type(style_object)     :: row    !< Style of a run.
@@ -8924,23 +8935,28 @@ contains
                endif
                if (based) then
                   ! the run with the crossings of its baseline, then each side kept or flattened onto the baseline
-                  pu = [u(a)]
-                  pv = [v(a)]
-                  pw = [w(a)]
+                  if (allocated(pu)) deallocate(pu, pv, pw)
+                  allocate(pu(2_I4P * (b - a) + 1_I4P), pv(2_I4P * (b - a) + 1_I4P), pw(2_I4P * (b - a) + 1_I4P))
+                  m = 1_I4P
+                  pu(1) = u(a)
+                  pv(1) = v(a)
+                  pw(1) = w(a)
                   do k = a, b - 1_I4P
                      if (series%curve_side /= 0_I4P .and. (v(k) - w(k)) * (v(k + 1_I4P) - w(k + 1_I4P)) < 0.0_R8P) then
                         t = (v(k) - w(k)) / ((v(k) - w(k)) - (v(k + 1_I4P) - w(k + 1_I4P)))
-                        pu = [pu, u(k) + t * (u(k + 1_I4P) - u(k))]
-                        pw = [pw, w(k) + t * (w(k + 1_I4P) - w(k))]
-                        pv = [pv, pw(size(pw))]
+                        m = m + 1_I4P
+                        pu(m) = u(k) + t * (u(k + 1_I4P) - u(k))
+                        pw(m) = w(k) + t * (w(k + 1_I4P) - w(k))
+                        pv(m) = pw(m)
                      endif
-                     pu = [pu, u(k + 1_I4P)]
-                     pv = [pv, v(k + 1_I4P)]
-                     pw = [pw, w(k + 1_I4P)]
+                     m = m + 1_I4P
+                     pu(m) = u(k + 1_I4P)
+                     pv(m) = v(k + 1_I4P)
+                     pw(m) = w(k + 1_I4P)
                   enddo
-                  if (series%curve_side > 0_I4P) pv = max(pv, pw)
-                  if (series%curve_side < 0_I4P) pv = min(pv, pw)
-                  call backend%data_polygon([pu, pu(size(pu):1:-1)], [pv, pw(size(pw):1:-1)], &
+                  if (series%curve_side > 0_I4P) pv(1:m) = max(pv(1:m), pw(1:m))
+                  if (series%curve_side < 0_I4P) pv(1:m) = min(pv(1:m), pw(1:m))
+                  call backend%data_polygon([pu(1:m), pu(m:1:-1)], [pv(1:m), pw(m:1:-1)], &
                                             fill, series%style%density, 'none', 0.0_R8P)
                elseif (series%curve_to == 3_I4P) then
                   call backend%data_polygon([u(a:b), p(1)], [v(a:b), p(2)], fill, &
@@ -9740,7 +9756,10 @@ contains
    real(R8P)                          :: tc      !< Crossing theta.
    integer(I4P)                       :: s       !< Series counter.
    integer(I4P)                       :: i       !< Point counter.
+   integer(I4P)                       :: k       !< Reverse cursor.
    integer(I4P)                       :: n       !< Points.
+   integer(I4P)                       :: np      !< Polygon points written.
+   integer(I4P)                       :: nb      !< Circle-back points buffered.
    logical                            :: inside  !< The current point in the band.
    logical                            :: was     !< The previous point in the band.
    logical                            :: open_   !< A polygon in progress.
@@ -9748,8 +9767,10 @@ contains
    nan = ieee_value(1.0_R8P, ieee_quiet_nan)
    do s = 1_I4P, size(all, kind=I4P)
       if (all(s)%style%with /= WITH_FILLEDCURVES .or. .not. allocated(all(s)%ylow)) cycle
-      allocate(px(0), py(0), bx(0), by(0))
       n = size(all(s)%x, kind=I4P)
+      allocate(px(4_I4P * n + 2_I4P), py(4_I4P * n + 2_I4P), bx(n), by(n))
+      np = 0_I4P
+      nb = 0_I4P
       open_ = .false.
       was = .false.
       do i = 1_I4P, n
@@ -9762,8 +9783,9 @@ contains
                f = (all(s)%ylow(i - 1_I4P) - all(s)%y(i - 1_I4P)) / &
                    ((all(s)%y(i) - all(s)%y(i - 1_I4P)) - (all(s)%ylow(i) - all(s)%ylow(i - 1_I4P)))
                tc = all(s)%x(i - 1_I4P) + f * (all(s)%x(i) - all(s)%x(i - 1_I4P))
-               px = [px, tc]
-               py = [py, all(s)%ylow(i - 1_I4P) + f * (all(s)%ylow(i) - all(s)%ylow(i - 1_I4P))]
+               np = np + 1_I4P
+               px(np) = tc
+               py(np) = all(s)%ylow(i - 1_I4P) + f * (all(s)%ylow(i) - all(s)%ylow(i - 1_I4P))
                if (.not. inside) call close_piece
             elseif (.not. inside) then
                call close_piece
@@ -9772,17 +9794,19 @@ contains
             call close_piece
          endif
          if (inside) then
-            px = [px, all(s)%x(i)]
-            py = [py, all(s)%y(i)]
-            bx = [all(s)%x(i), bx]
-            by = [all(s)%ylow(i), by]
+            np = np + 1_I4P
+            px(np) = all(s)%x(i)
+            py(np) = all(s)%y(i)
+            nb = nb + 1_I4P
+            bx(nb) = all(s)%x(i)
+            by(nb) = all(s)%ylow(i)
             open_ = .true.
          endif
          was = inside
       enddo
       if (open_) call close_piece
-      all(s)%x = px
-      all(s)%y = py
+      all(s)%x = px(1:np)
+      all(s)%y = py(1:np)
       deallocate(all(s)%ylow)
       all(s)%curve_side = 0_I4P
       all(s)%curve_to = 0_I4P
@@ -9792,12 +9816,17 @@ contains
       subroutine close_piece
       !< The piece in progress closed: the circle back to its start, then a gap.
 
-      if (size(px) > 0) then
-         px = [px, bx, nan]
-         py = [py, by, nan]
+      if (np > 0_I4P) then
+         do k = nb, 1_I4P, -1_I4P
+            np = np + 1_I4P
+            px(np) = bx(k)
+            py(np) = by(k)
+         enddo
+         np = np + 1_I4P
+         px(np) = nan
+         py(np) = nan
       endif
-      deallocate(bx, by)
-      allocate(bx(0), by(0))
+      nb = 0_I4P
       open_ = .false.
       endsubroutine close_piece
    endsubroutine polar_bands

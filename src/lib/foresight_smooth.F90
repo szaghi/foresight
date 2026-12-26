@@ -19,6 +19,7 @@ module foresight_smooth
 !<
 !< The bins (`bin_values`, gnuplot's `bins` filter) are the sums, or the means, of y over equal-width intervals of x.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_quiet_nan, ieee_value
+use foresight_sort, only : sorted
 use penf, only : I4P, R4P, R8P
 
 implicit none
@@ -557,6 +558,9 @@ contains
    real(R8P), allocatable              :: t(:)    !< Path fraction of each.
    real(R8P), allocatable              :: cx(:,:) !< Spline of x.
    real(R8P), allocatable              :: cy(:,:) !< Spline of y.
+   real(R8P), allocatable              :: xb(:)   !< Growing output abscissae.
+   real(R8P), allocatable              :: yb(:)   !< Growing output ordinates.
+   real(R8P), allocatable              :: tmp(:)  !< Resize buffer.
    real(R8P)                           :: xr      !< x scale.
    real(R8P)                           :: yr      !< y scale.
    real(R8P)                           :: tt      !< Path fraction sampled.
@@ -567,10 +571,14 @@ contains
    integer(I4P)                        :: n       !< Points of a set.
    integer(I4P)                        :: k       !< Counter.
    integer(I4P)                        :: l       !< Interval.
+   integer(I4P)                        :: out_n   !< Output points written.
+   integer(I4P)                        :: cap     !< Capacity of `xb`/`yb`.
    logical                             :: ring    !< Closed set.
 
    nan = ieee_value(1.0_R8P, ieee_quiet_nan)
-   allocate(xs(0), ys(0))
+   cap = max(64_I4P, samples + 3_I4P)
+   allocate(xb(cap), yb(cap))
+   out_n = 0_I4P
    xr = abs(xrange)
    yr = abs(yrange)
    if (xr == 0.0_R8P) xr = 1.0_R8P
@@ -629,9 +637,20 @@ contains
       allocate(cx(0:3, n + 2_I4P), cy(0:3, n + 2_I4P))
       cx(:, :) = natural_spline(t(0:n + 1_I4P), px(0:n + 1_I4P))
       cy(:, :) = natural_spline(t(0:n + 1_I4P), py(0:n + 1_I4P))
+      ! ensure room for this set's points (at most samples + 3) in one check
+      if (out_n + samples + 3_I4P > cap) then
+         cap = max(2_I4P * cap, out_n + samples + 3_I4P)
+         allocate(tmp(cap))
+         tmp(1:out_n) = xb(1:out_n)
+         call move_alloc(tmp, xb)
+         allocate(tmp(cap))
+         tmp(1:out_n) = yb(1:out_n)
+         call move_alloc(tmp, yb)
+      endif
       ! the first point, then the samples along the points, then the last point
-      xs = [xs, px(1)]
-      ys = [ys, py(1)]
+      out_n = out_n + 1_I4P
+      xb(out_n) = px(1)
+      yb(out_n) = py(1)
       k = 0_I4P
       do while (real(k, R8P) / real(samples - 1_I4P, R8P) < t(1) .and. k < samples)
          k = k + 1_I4P
@@ -640,8 +659,9 @@ contains
       do while (k < samples)
          tt = real(k, R8P) / real(samples - 1_I4P, R8P)
          if (tt > t(n)) then
-            xs = [xs, px(n)]
-            ys = [ys, py(n)]
+            out_n = out_n + 1_I4P
+            xb(out_n) = px(n)
+            yb(out_n) = py(n)
             exit
          endif
          do while (tt >= t(l + 1_I4P) .and. l < n)
@@ -649,14 +669,21 @@ contains
          enddo
          d = tt - t(l)
          ! natural_spline's interval l + 1 is t(l)..t(l+1) (its knots from 1)
-         xs = [xs, ((cx(3, l + 1_I4P) * d + cx(2, l + 1_I4P)) * d + cx(1, l + 1_I4P)) * d + cx(0, l + 1_I4P)]
-         ys = [ys, ((cy(3, l + 1_I4P) * d + cy(2, l + 1_I4P)) * d + cy(1, l + 1_I4P)) * d + cy(0, l + 1_I4P)]
+         out_n = out_n + 1_I4P
+         xb(out_n) = ((cx(3, l + 1_I4P) * d + cx(2, l + 1_I4P)) * d + cx(1, l + 1_I4P)) * d + cx(0, l + 1_I4P)
+         yb(out_n) = ((cy(3, l + 1_I4P) * d + cy(2, l + 1_I4P)) * d + cy(1, l + 1_I4P)) * d + cy(0, l + 1_I4P)
          k = k + 1_I4P
       enddo
-      xs = [xs, nan]
-      ys = [ys, nan]
+      out_n = out_n + 1_I4P
+      xb(out_n) = nan
+      yb(out_n) = nan
       deallocate(px, py, t)
    enddo
+   allocate(xs(out_n), ys(out_n))
+   if (out_n > 0_I4P) then
+      xs = xb(1:out_n)
+      ys = yb(1:out_n)
+   endif
    endsubroutine path_spline
 
    pure subroutine spline_curve3d(mode, x, y, z, w, samples, ranges, xs, ys, zs)
@@ -943,53 +970,4 @@ contains
    ok = ieee_is_finite(v)
    if (ok .and. log) ok = v > 0.0_R8P
    endfunction placeable
-
-   pure function sorted(keys) result(order)
-   !< Permutation sorting `keys` ascending, stable (equal keys keep their order): bottom-up merge sort.
-   real(R8P), intent(in)     :: keys(:)   !< Keys, no NaN.
-   integer(I4P), allocatable :: order(:)  !< Sorted positions.
-   integer(I4P), allocatable :: merged(:) !< Merge buffer.
-   integer(I4P)              :: n         !< Keys.
-   integer(I4P)              :: width     !< Sorted run width.
-   integer(I4P)              :: lo        !< Left run start.
-   integer(I4P)              :: mid       !< Left run end.
-   integer(I4P)              :: hi        !< Right run end.
-   integer(I4P)              :: a         !< Left run counter.
-   integer(I4P)              :: b         !< Right run counter.
-   integer(I4P)              :: k         !< Merged counter.
-   integer(I4P)              :: i         !< Counter.
-
-   n = size(keys, kind=I4P)
-   order = [(i, i = 1_I4P, n)]
-   allocate(merged(n))
-   width = 1_I4P
-   do while (width < n)
-      lo = 1_I4P
-      do while (lo <= n)
-         mid = min(lo + width - 1_I4P, n)
-         hi = min(lo + 2_I4P * width - 1_I4P, n)
-         a = lo
-         b = mid + 1_I4P
-         do k = lo, hi
-            ! the left run wins ties: stable
-            if (b > hi) then
-               merged(k) = order(a)
-               a = a + 1_I4P
-            elseif (a > mid) then
-               merged(k) = order(b)
-               b = b + 1_I4P
-            elseif (keys(order(b)) < keys(order(a))) then
-               merged(k) = order(b)
-               b = b + 1_I4P
-            else
-               merged(k) = order(a)
-               a = a + 1_I4P
-            endif
-         enddo
-         lo = hi + 1_I4P
-      enddo
-      order = merged
-      width = 2_I4P * width
-   enddo
-   endfunction sorted
 endmodule foresight_smooth

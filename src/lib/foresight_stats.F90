@@ -18,6 +18,7 @@ module foresight_stats
 use, intrinsic :: ieee_arithmetic, only : ieee_is_nan, ieee_quiet_nan, ieee_value
 use penf, only : I4P, I8P, R8P
 use foresight_format, only : c_real, int_str
+use foresight_sort, only : sorted
 
 implicit none
 private
@@ -340,55 +341,6 @@ contains
       s%up_quartile = v(order(m - (m + 3_I4P) / 4_I4P + 1_I4P))
    endif
    endfunction analyze
-
-   pure function sorted(v) result(order)
-   !< The permutation sorting `v` ascending, equal values in their order (a merge sort, as glibc's qsort).
-   real(R8P), intent(in)     :: v(:)     !< Values.
-   integer(I4P), allocatable :: order(:) !< Indices of `v`, sorted.
-   integer(I4P), allocatable :: work(:)  !< Merge buffer.
-   integer(I4P)              :: n        !< Count.
-   integer(I4P)              :: width    !< Run width.
-   integer(I4P)              :: lo       !< Run start.
-   integer(I4P)              :: mid      !< Second run start.
-   integer(I4P)              :: hi       !< Run end.
-   integer(I4P)              :: a        !< First run cursor.
-   integer(I4P)              :: b        !< Second run cursor.
-   integer(I4P)              :: k        !< Output cursor.
-
-   n = size(v, kind=I4P)
-   allocate(order(n), work(n))
-   order = [(k, k = 1_I4P, n)]
-   width = 1_I4P
-   do while (width < n)
-      lo = 1_I4P
-      do while (lo <= n)
-         mid = min(lo + width, n + 1_I4P)
-         hi = min(lo + 2_I4P * width - 1_I4P, n)
-         a = lo
-         b = mid
-         k = lo
-         do while (k <= hi)
-            if (b > hi) then
-               work(k) = order(a)
-               a = a + 1_I4P
-            elseif (a >= mid) then
-               work(k) = order(b)
-               b = b + 1_I4P
-            elseif (v(order(b)) < v(order(a))) then
-               work(k) = order(b)
-               b = b + 1_I4P
-            else
-               work(k) = order(a)
-               a = a + 1_I4P
-            endif
-            k = k + 1_I4P
-         enddo
-         lo = lo + 2_I4P * width
-      enddo
-      order = work
-      width = 2_I4P * width
-   enddo
-   endfunction sorted
 
    pure function fmt(v) result(text)
    !< gnuplot's stats number: `undefined` for NaN, `%11.4f` (0 below 1e-14, magnitudes from 1e-6 to 1e6), else `%11.5e`.

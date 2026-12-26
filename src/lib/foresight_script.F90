@@ -165,6 +165,7 @@ use foresight_style, only : dash_table, default_color, fill_style, &
                             WITH_POINTS, WITH_LINESPOINTS, WITH_LINES
 use foresight_png, only : base64_encode, png_read
 use foresight_buffer, only : byte_buffer
+use foresight_sort, only : sorted
 use foresight_hulls, only : concave_hull, convex_hull, delaunay_triangles, expand_hull
 use foresight_ticks, only : MINOR_AUTO, MINOR_DEFAULT, MINOR_NONE, push, tic_item, tics_object, TICS_NONE
 use foresight_tokens, only : brace_balance, push, split_statements, strip_comment, token_object, tokenize, TOKEN_COMMA, &
@@ -10153,16 +10154,13 @@ contains
 
       subroutine zsort_filter
       !< gnuplot's zsort: the rows of each curve (a run of defined points) sorted by their z, the third column, stably
-      !< (glibc's merge sort), the lowest first, then the z column dropped (`using x:y:z[:color]`).
+      !< (merge sort), the lowest first, then the z column dropped (`using x:y:z[:color]`).
       integer(I4P), allocatable :: order(:) !< Row order.
       integer(I4P), allocatable :: rest(:)  !< Columns kept.
       integer(I4P)              :: first    !< Run start.
       integer(I4P)              :: last     !< Run end.
       integer(I4P)              :: k        !< Counter.
-      integer(I4P)              :: j        !< Counter.
-      integer(I4P)              :: key      !< Row moved.
       integer(I4P)              :: n        !< Rows.
-      logical                   :: after    !< A row after the key.
 
       if (size(values, 2) < 3) return
       n = size(values, 1, kind=I4P)
@@ -10178,25 +10176,8 @@ contains
             if (.not. (ieee_is_finite(values(last + 1, 1)) .and. ieee_is_finite(values(last + 1, 2)))) exit
             last = last + 1_I4P
          enddo
-         ! a stable insertion sort of the run on z (an undefined z last)
-         do k = first + 1_I4P, last
-            key = order(k)
-            j = k - 1_I4P
-            do while (j >= first)
-               ! row order(j) after the key on z (an undefined z after every other)
-               if (.not. ieee_is_finite(values(order(j), 3))) then
-                  after = ieee_is_finite(values(key, 3))
-               elseif (.not. ieee_is_finite(values(key, 3))) then
-                  after = .false.
-               else
-                  after = values(order(j), 3) > values(key, 3)
-               endif
-               if (.not. after) exit
-               order(j + 1) = order(j)
-               j = j - 1_I4P
-            enddo
-            order(j + 1) = key
-         enddo
+         ! stable O(N log N) merge sort of the run on z (an undefined z last)
+         if (last > first) order(first:last) = first - 1_I4P + sorted(values(first:last, 3), nan_last=.true.)
          first = last + 1_I4P
       enddo
       values = values(order, :)
