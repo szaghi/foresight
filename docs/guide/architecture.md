@@ -69,10 +69,12 @@ flowchart TD
   encoder of the images (RFC 1950 and 1951: LZ77 through hash chains, then dynamic Huffman codes or stored blocks,
   whichever is smaller), pure and without module state, so that threads compress at once and every compiler writes the
   same bytes; `foresight_png`'s inflate reads it back in its test.
-- **System** (`foresight_sys`, `foresight_fingerprint`): the libc calls standard Fortran lacks (`rename` for atomic
-  rewrites, `fopen` and `remove` to drop a file that could not be written, `nanosleep` between the cycles of the watch
-  mode and for `pause`, `popen` for `system()` and backquotes), and the cheap file fingerprints that tell the
-  watch mode a file changed.
+- **System** (`foresight_sys`, `foresight_buffer`, `foresight_fingerprint`): the libc calls standard Fortran lacks
+  (`rename` for atomic rewrites via stateless unique temporary paths `temp_file_path`, `fopen` and `remove` to drop a
+  file that could not be written, `nanosleep`/`Sleep` between the cycles of the watch mode and for `pause`, `popen` for
+  `system()` and backquotes), the shared geometrically doubling `byte_buffer` (`integer(I1P)` storage avoiding
+  quadratic string growth, nvfortran deferred-length bugs, and multi-megabyte stack temporaries across SVG, PDF,
+  script datablocks, and `command_output`), and the cheap file fingerprints that tell the watch mode a file changed.
 
 ## Design decisions
 

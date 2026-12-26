@@ -15,6 +15,7 @@ module foresight_sys
 !< macOS x86_64/aarch64). `file_bytes` opens in binary mode (`rb`) and uses 64-bit `_fseeki64`/`_ftelli64` on `_WIN32`.
 use, intrinsic :: iso_c_binding, only : c_associated, c_char, c_int, c_int32_t, c_int64_t, c_intptr_t, c_loc, c_long, &
                                         c_null_char, c_ptr, c_size_t
+use foresight_buffer, only : byte_buffer
 use penf, only : I4P, I8P
 
 implicit none
@@ -194,6 +195,7 @@ contains
    integer(I4P),                  intent(out) :: status  !< Exit status, -1 if it did not run.
    integer(c_size_t), parameter               :: CHUNK = 4096_c_size_t !< Bytes read at once.
    character(kind=c_char)                     :: buffer(CHUNK) !< Bytes read.
+   type(byte_buffer)                          :: acc     !< Accumulated output.
    type(c_ptr)                                :: stream  !< Pipe.
    integer(c_size_t)                          :: n       !< Bytes read.
    integer(c_int)                             :: code    !< Wait status.
@@ -212,9 +214,10 @@ contains
          do k = 1_I4P, int(n, I4P)
             piece(k:k) = buffer(k)
          enddo
-         output = output//piece
+         call acc%put(piece)
       endblock
    enddo
+   output = acc%to_string()
    code = c_pclose(stream)
    if (code == -1_c_int) return
    ! the exit status of a normal exit (WEXITSTATUS), else (a signal) the wait status

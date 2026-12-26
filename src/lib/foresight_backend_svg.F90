@@ -9,6 +9,7 @@ module foresight_backend_svg
 !< interactive viewer regenerates are `<g class="fs-...">` groups. The second y axis and the mirror settings add their
 !< attributes only when active or not the default, so a plain panel reads the same as before them.
 use foresight_backend, only : arrow_head, axes_view, backend_object, sized_head
+use foresight_buffer, only : byte_buffer
 use foresight_enhanced, only : has_markup, markup_svg, markup_width
 use foresight_format, only : fixed, int_str, latin1_utf8, real_str, xml_escape
 use foresight_png, only : png_base64
@@ -61,11 +62,11 @@ type, extends(backend_object) :: backend_svg
    character(len=:), allocatable :: file          !< Final output file.
    character(len=:), allocatable :: tmp_file      !< File being written.
    real(R8P)                     :: area(4) = 0.0_R8P !< Current plot area: left, top, width, height [px].
-   character(len=:), allocatable :: caps          !< Error bar caps of the current plot area, pixel overlay.
-   character(len=:), allocatable :: marks         !< Point type markers of the current plot area, pixel overlay.
+   type(byte_buffer)             :: caps          !< Error bar caps of the current plot area, pixel overlay.
+   type(byte_buffer)             :: marks         !< Point type markers of the current plot area, pixel overlay.
    logical                       :: spill = .false. !< A marker of the current plot area crosses its border.
-   character(len=:), allocatable :: heads         !< Arrowheads of the current plot area, pixel overlay.
-   character(len=:), allocatable :: labels        !< Text labels of the data of the current plot area, pixel overlay.
+   type(byte_buffer)             :: heads         !< Arrowheads of the current plot area, pixel overlay.
+   type(byte_buffer)             :: labels        !< Text labels of the data of the current plot area, pixel overlay.
    integer(I4P)                  :: patterns = 0_I4P !< Fill pattern definitions written.
    character(len=:), allocatable :: pattern_key   !< Key of the last pattern definition (pattern, color, space).
    integer(I4P)                  :: series = 0_I4P !< Series of the open group, 0 for none.
@@ -110,6 +111,7 @@ type, extends(backend_object) :: backend_svg
       procedure, pass(self) :: output_unit !< Unit of the open stream.
       procedure, pass(self) :: put         !< Write a line.
       procedure, pass(self), private :: put_part    !< Write a part of a line.
+      procedure, pass(self), private :: put_buffer  !< Write a byte buffer in fixed chunks.
       procedure, pass(self), private :: write_pairs !< Write coordinate pairs.
       procedure, pass(self), private :: glyph_group !< A text drawn from the glyphs (`fontglyphs`).
       procedure, pass(self)          :: glyph_defs  !< The definitions of the glyphs drawn (the HTML device's too).
@@ -277,7 +279,13 @@ contains
 
    if (present(pt)) then
       if (pt >= 0_I4P) then
-         call self%put(marker_element(x, y, self%theme%map(color), diameter, pt, line_width))
+         block
+            type(byte_buffer) :: buf !< Marker path element.
+
+            call append_marker_element(buf, x, y, self%theme%map(color), diameter, pt, line_width)
+            call self%put_buffer(buf)
+            call self%put('')
+         endblock
          return
       endif
    endif
@@ -404,11 +412,11 @@ contains
    real(R8P),          intent(in)    :: height !< Height [px].
 
    self%area = [x, y, width, height]
-   self%caps = ''
-   self%marks = ''
+   call self%caps%clear
+   call self%marks%clear
    self%spill = .false.
-   self%heads = ''
-   self%labels = ''
+   call self%heads%clear
+   call self%labels%clear
    ! the glow is applied in page pixels, around the plot area and its overlays: inside, the unit square would scale it
    if (self%theme%glow) call self%put('<g class="fs-glow" filter="url(#fs-glow)">')
    call self%put('<svg class="fs-plot" x="'//px(x)//'" y="'//px(y)//'" width="'//px(width)//'" height="'//px(height)// &
@@ -426,23 +434,24 @@ contains
    call overlay('fs-heads', self%heads)
    call overlay('fs-labels', self%labels)
    if (self%theme%glow) call self%put('</g>')
-   self%caps = ''
-   self%marks = ''
-   self%heads = ''
-   self%labels = ''
+   call self%caps%clear
+   call self%marks%clear
+   call self%heads%clear
+   call self%labels%clear
    contains
       subroutine overlay(name, content)
       !< Overlay `name` holding `content`, nothing if empty.
-      character(len=*), intent(in) :: name    !< Overlay class.
-      character(len=*), intent(in) :: content !< Elements.
+      character(len=*),  intent(in) :: name    !< Overlay class.
+      type(byte_buffer), intent(in) :: content !< Elements.
 
-      if (len(content) == 0) return
+      if (content%length() == 0_I4P) return
       ! markers are drawn whole across the border (gnuplot `unset clip points`): only their overlay overflows
       call self%put('<svg class="'//name//'" x="'//px(self%area(1))//'" y="'//px(self%area(2))//'" width="'// &
                     px(self%area(3))//'" height="'//px(self%area(4))//'" viewBox="0 0 '//px(self%area(3))//' '// &
                     px(self%area(4))//'" overflow="'//trim(merge('visible', 'hidden ', &
                     name == 'fs-marks' .and. self%spill))//'">')
-      call self%put(content//'</svg>')
+      call self%put_buffer(content)
+      call self%put('</svg>')
       endsubroutine overlay
    endsubroutine end_plot_area
 
@@ -489,10 +498,9 @@ contains
          ! the widest marker (the diamond) reaches 1.414 half widths from its centre, plus half its line
          if (any(min(x, 1.0_R8P - x) * self%area(3) < 0.71_R8P * diameter + 0.5_R8P * width .or. &
                  min(y, 1.0_R8P - y) * self%area(4) < 0.71_R8P * diameter + 0.5_R8P * width)) self%spill = .true.
-         ! appended by substrings, not `marks//element`: ifx makes that temporary on the stack, megabytes for a large
-         ! scatter (a SIGSEGV with an 8 MB stack at 8e4 markers)
-         call append_marks(self, marker_element(x * self%area(3), (1.0_R8P - y) * self%area(4), &
-                                                self%theme%map(color), diameter, pt, width, self%series))
+         call append_marker_element(self%marks, x * self%area(3), (1.0_R8P - y) * self%area(4), &
+                                    self%theme%map(color), diameter, pt, width, self%series)
+         call self%marks%put_line('')
          return
       endif
    endif
@@ -536,7 +544,7 @@ contains
    enddo
    call self%put('"/>')
    h = 0.5_R8P * cap
-   if (self%series > 0_I4P) self%caps = self%caps//'<g'//series_attribute(self%series)//'>'//new_line('a')
+   if (self%series > 0_I4P) call self%caps%put_line('<g'//series_attribute(self%series)//'>')
    do i = 1_I4P, size(x1, kind=I4P)
       do e = 1_I4P, 2_I4P
          if (e == 1_I4P) then
@@ -545,17 +553,17 @@ contains
             p = [x2(i) * self%area(3), (1.0_R8P - y2(i)) * self%area(4)]
          endif
          if (vertical) then
-            self%caps = self%caps//'<line x1="'//px(p(1) - h)//'" y1="'//px(p(2))//'" x2="'//px(p(1) + h)// &
-                        '" y2="'//px(p(2))//'" stroke="'//self%theme%map(color)//'" stroke-width="'//px(line_width)// &
-                       '"/>'//new_line('a')
+            call self%caps%put_line('<line x1="'//px(p(1) - h)//'" y1="'//px(p(2))//'" x2="'//px(p(1) + h)// &
+                                    '" y2="'//px(p(2))//'" stroke="'//self%theme%map(color)//'" stroke-width="'// &
+                                    px(line_width)//'"/>')
          else
-            self%caps = self%caps//'<line x1="'//px(p(1))//'" y1="'//px(p(2) - h)//'" x2="'//px(p(1))// &
-                        '" y2="'//px(p(2) + h)//'" stroke="'//self%theme%map(color)//'" stroke-width="'// &
-                       px(line_width)//'"/>'//new_line('a')
+            call self%caps%put_line('<line x1="'//px(p(1))//'" y1="'//px(p(2) - h)//'" x2="'//px(p(1))// &
+                                    '" y2="'//px(p(2) + h)//'" stroke="'//self%theme%map(color)//'" stroke-width="'// &
+                                    px(line_width)//'"/>')
          endif
       enddo
    enddo
-   if (self%series > 0_I4P) self%caps = self%caps//'</g>'//new_line('a')
+   if (self%series > 0_I4P) call self%caps%put_line('</g>')
    endsubroutine data_bars
 
    function pattern_fill(self, fill, unit, line_width) result(paint)
@@ -651,14 +659,14 @@ contains
    enddo
    call self%put('"/>')
    if (head == 0_I4P) return
-   if (self%series > 0_I4P) self%heads = self%heads//'<g'//series_attribute(self%series)//'>'//new_line('a')
+   if (self%series > 0_I4P) call self%heads%put_line('<g'//series_attribute(self%series)//'>')
    do i = 1_I4P, size(x1, kind=I4P)
       p(:, 1) = [x1(i) * self%area(3), (1.0_R8P - y1(i)) * self%area(4)]
       p(:, 2) = [x2(i) * self%area(3), (1.0_R8P - y2(i)) * self%area(4)]
       if (head == 1_I4P .or. head == 3_I4P) call add_head(p(:, 1), p(:, 2))
       if (head == 2_I4P .or. head == 3_I4P) call add_head(p(:, 2), p(:, 1))
    enddo
-   if (self%series > 0_I4P) self%heads = self%heads//'</g>'//new_line('a')
+   if (self%series > 0_I4P) call self%heads%put_line('</g>')
    contains
       subroutine add_head(tail, tip)
       !< Queue the head at `tip` of the shaft from `tail`.
@@ -675,11 +683,11 @@ contains
       points = px(barbs(1, 1))//','//px(barbs(2, 1))//' '//px(tip(1))//','//px(tip(2))//' '//px(barbs(1, 2))//','// &
                px(barbs(2, 2))
       if (filled) then
-         self%heads = self%heads//'<polygon points="'//points//'" fill="'//self%theme%map(color)//'" stroke="'// &
-                      self%theme%map(color)//'" stroke-width="'//px(line_width)//'"/>'//new_line('a')
+         call self%heads%put_line('<polygon points="'//points//'" fill="'//self%theme%map(color)//'" stroke="'// &
+                                  self%theme%map(color)//'" stroke-width="'//px(line_width)//'"/>')
       else
-         self%heads = self%heads//'<polyline points="'//points//'" fill="none" stroke="'//self%theme%map(color)// &
-                      '" stroke-width="'//px(line_width)//'"/>'//new_line('a')
+         call self%heads%put_line('<polyline points="'//points//'" fill="none" stroke="'//self%theme%map(color)// &
+                                  '" stroke-width="'//px(line_width)//'"/>')
       endif
       endsubroutine add_head
    endsubroutine data_arrows
@@ -728,9 +736,9 @@ contains
 
    plain = text
    if (self%latin1) plain = latin1_utf8(text)
-   self%marks = self%marks//'<circle class="fs-hover" cx="'//px(x * self%area(3))//'" cy="'// &
-                px((1.0_R8P - y) * self%area(4))//'" r="'//px(0.5_R8P * max(diameter, 8.0_R8P))// &
-                '" fill="transparent"><title>'//xml_escape(plain)//'</title></circle>'//new_line('a')
+   call self%marks%put_line('<circle class="fs-hover" cx="'//px(x * self%area(3))//'" cy="'// &
+                            px((1.0_R8P - y) * self%area(4))//'" r="'//px(0.5_R8P * max(diameter, 8.0_R8P))// &
+                            '" fill="transparent"><title>'//xml_escape(plain)//'</title></circle>')
    endsubroutine hover
 
    subroutine data_label(self, x, y, string, anchor, rotate, color, dx, dy)
@@ -788,9 +796,9 @@ contains
    else
       line = line//'>'//xml_escape(string)//'</text>'
    endif
-   self%labels = self%labels//line//new_line('a')
-   if (self%glyphs) self%labels = self%labels//self%glyph_group(p(1), p(2), string, anchor, '', -rotate, &
-                                                                self%theme%map(color))//new_line('a')
+   call self%labels%put_line(line)
+   if (self%glyphs) call self%labels%put_line(self%glyph_group(p(1), p(2), string, anchor, '', -rotate, &
+                                                               self%theme%map(color)))
    endsubroutine data_label_raw
 
    function textbox_attribute(self) result(attribute)
@@ -1193,6 +1201,15 @@ contains
    write(self%unit, '(A)', advance='no', iostat=self%iostat, iomsg=self%iomsg) part
    endsubroutine put_part
 
+   subroutine put_buffer(self, buf)
+   !< Write the contents of `buf` in fixed chunks without allocating a large temporary string.
+   class(backend_svg), intent(inout) :: self !< Device.
+   type(byte_buffer),  intent(in)    :: buf  !< Buffer.
+
+   if (self%discard .or. self%iostat /= 0_I4P) return
+   call buf%write_formatted(self%unit, self%iostat, self%iomsg)
+   endsubroutine put_buffer
+
    ! private procedures
    subroutine write_pairs(self, x, y, ndec, prefix, suffix)
    !< Write `prefix x,y suffix` for each point, space separated, `PAIRS_PER_LINE` per line, without final newline.
@@ -1216,40 +1233,22 @@ contains
    enddo
    endsubroutine write_pairs
 
-   subroutine append_marks(self, element)
-   !< The markers' element and a newline appended to the overlay's `marks`, by substrings (no temporary of their sum).
-   class(backend_svg), intent(inout) :: self    !< Device.
-   character(len=*),   intent(in)    :: element !< Element.
-   character(len=:), allocatable     :: grown   !< The marks with the element.
-   integer(I4P)                      :: n       !< Characters of the marks before.
-
-   n = 0_I4P
-   if (allocated(self%marks)) n = len(self%marks, kind=I4P)
-   allocate(character(len=n + len(element) + 1) :: grown)
-   if (n > 0_I4P) grown(1:n) = self%marks
-   grown(n + 1:n + len(element)) = element
-   grown(n + len(element) + 1:) = new_line('a')
-   self%marks = grown ! (not move_alloc: nvfortran gives a deferred-length TO a wrong length, #3 bug 22)
-   endsubroutine append_marks
-
-   function marker_element(x, y, color, width_px, pt, line_width, series) result(element)
-   !< One `<path>` of the markers of gnuplot point type `pt`, `width_px` px wide, centred on the points (`x`, `y`) [px]:
-   !< the filled shapes (the odd types from 5, and the dot) are filled with `color`, the others stroked only.
-   real(R8P),        intent(in)           :: x(:)       !< Abscissae [px].
-   real(R8P),        intent(in)           :: y(:)       !< Ordinates [px].
-   character(len=*), intent(in)           :: color      !< Color.
-   real(R8P),        intent(in)           :: width_px   !< Marker width [px].
-   integer(I4P),     intent(in)           :: pt         !< gnuplot point type, >= 0.
-   real(R8P),        intent(in), optional :: line_width !< Line width [px], default gnuplot's (`marker_line`).
-   integer(I4P),     intent(in), optional :: series     !< Series number, 0 or absent for none.
-   character(len=:), allocatable          :: element    !< Path element.
-   character(len=:), allocatable          :: d          !< Path data.
-   character(len=:), allocatable          :: head       !< The element up to its path data.
-   character(len=:), allocatable          :: fill       !< Fill color or none.
-   character(len=:), allocatable          :: width      !< Line width text.
-   integer(I4P)                           :: shape      !< Shape: 0 the dot, 1..15.
-   integer(I4P)                           :: used       !< Characters of `d` in use.
-   integer(I4P)                           :: i          !< Counter.
+   subroutine append_marker_element(buf, x, y, color, width_px, pt, line_width, series)
+   !< Append one `<path>` of the markers of gnuplot point type `pt`, `width_px` px wide, centred on (`x`, `y`) [px] to
+   !< `buf`: the filled shapes (the odd types from 5, and the dot) are filled with `color`, the others stroked only.
+   type(byte_buffer), intent(inout)        :: buf        !< Destination buffer.
+   real(R8P),         intent(in)           :: x(:)       !< Abscissae [px].
+   real(R8P),         intent(in)           :: y(:)       !< Ordinates [px].
+   character(len=*),  intent(in)           :: color      !< Color.
+   real(R8P),         intent(in)           :: width_px   !< Marker width [px].
+   integer(I4P),      intent(in)           :: pt         !< gnuplot point type, >= 0.
+   real(R8P),         intent(in), optional :: line_width !< Line width [px], default gnuplot's (`marker_line`).
+   integer(I4P),      intent(in), optional :: series     !< Series number, 0 or absent for none.
+   character(len=:), allocatable           :: head       !< The element up to its path data.
+   character(len=:), allocatable           :: fill       !< Fill color or none.
+   character(len=:), allocatable           :: width      !< Line width text.
+   integer(I4P)                            :: shape      !< Shape: 0 the dot, 1..15.
+   integer(I4P)                            :: i          !< Counter.
 
    shape = 0_I4P
    if (pt > 0_I4P) shape = modulo(pt - 1_I4P, 15_I4P) + 1_I4P
@@ -1257,38 +1256,17 @@ contains
    if (shape == 0_I4P .or. modulo(shape, 2_I4P) == 1_I4P .and. shape >= 5_I4P) fill = color
    width = px(marker_line(width_px, pt))
    if (present(line_width)) width = px(line_width)
-   ! grown by doubling: a marker per point, never quadratic
-   allocate(character(len=256) :: d)
-   used = 0_I4P
-   do i = 1_I4P, size(x, kind=I4P)
-      call append(marker_path(x(i), y(i), 0.5_R8P * width_px, shape))
-   enddo
    head = '<path'
    if (present(series)) then
       if (series > 0_I4P) head = head//series_attribute(series)
    endif
    head = head//' fill="'//fill//'" stroke="'//color//'" stroke-width="'//width//'" d="'
-   ! filled by substrings, not one concatenation with `d`: ifx makes that temporary on the stack (megabytes for a large
-   ! scatter: a SIGSEGV with an 8 MB stack at 8e4 markers)
-   allocate(character(len=len(head) + used + 3) :: element)
-   element(1:len(head)) = head
-   element(len(head) + 1:len(head) + used) = d(1:used)
-   element(len(head) + used + 1:) = '"/>'
-   contains
-      subroutine append(piece)
-      !< Append `piece` to `d`.
-      character(len=*), intent(in)  :: piece !< Text.
-      character(len=:), allocatable :: grown !< Larger buffer.
-
-      if (used + len(piece) > len(d)) then
-         allocate(character(len=2 * (used + len(piece))) :: grown)
-         grown(1:used) = d(1:used)
-         d = grown ! (not move_alloc: nvfortran gives a deferred-length TO its old length: every append regrew d, #3 bug 22)
-      endif
-      d(used + 1:used + len(piece)) = piece
-      used = used + len(piece, kind=I4P)
-      endsubroutine append
-   endfunction marker_element
+   call buf%put(head)
+   do i = 1_I4P, size(x, kind=I4P)
+      call buf%put(marker_path(x(i), y(i), 0.5_R8P * width_px, shape))
+   enddo
+   call buf%put('"/>')
+   endsubroutine append_marker_element
 
    elemental function marker_line(width_px, pt) result(width)
    !< gnuplot's svg marker line [px]: the symbols are drawn 0.222 of their half width wide whatever the line width

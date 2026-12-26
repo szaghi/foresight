@@ -12,6 +12,7 @@ module foresight_backend_pdf
 !< `/Symbol` runs), WinAnsi encoded, placed with the compiled-in fonts' metrics. Groups hidden by the layout (a
 !< `visible` false) are not drawn; hypertext, pixmaps and 3D scenes, which need a viewer or a PNG decoder, are left out.
 use foresight_backend, only : arrow_head, axes_view, backend_object, sized_head
+use foresight_buffer, only : byte_buffer
 use foresight_backend_svg, only : marker_line, marker_path, segment_path, DIGIT_PITCH, POINT_OFFSET, SEGMENT_WIDTH, &
                                   SLANT
 use foresight_deflate, only : deflate, DEFLATE_FAST
@@ -138,10 +139,12 @@ type, extends(backend_object) :: backend_pdf
       procedure, pass(self) :: canvas_inset !< The cairo terminals' canvas: 1 pt less than the page.
       ! private helpers
       procedure, pass(self), private :: emit         !< Write to a destination buffer.
+      procedure, pass(self), private :: emit_buffer  !< Write a byte buffer to a destination buffer.
       procedure, pass(self), private :: text_face    !< Face of the texts written now.
       procedure, pass(self), private :: draw_text    !< A text at a pixel point, into a destination.
       procedure, pass(self), private :: tex_put      !< A text of the LaTeX picture (cairolatex).
       procedure, pass(self), private :: paint_path   !< Fill and stroke a path, into a destination.
+      procedure, pass(self), private :: paint_path_buf !< Fill and stroke a buffered path, into a destination.
       procedure, pass(self), private :: color_op     !< Fill or stroke color operator (with its opacity state).
       procedure, pass(self), private :: alpha_state  !< Graphics state of an opacity.
       procedure, pass(self), private :: add_object   !< Append a whole object, return its number.
@@ -613,20 +616,18 @@ contains
    real(R8P),          intent(in)    :: line_width !< Stroke width [px].
    real(R8P),          intent(in)    :: cap        !< Cap length [px].
    logical,            intent(in)    :: vertical   !< Vertical bars (horizontal caps), else horizontal.
-   character(len=:), allocatable     :: bars       !< Path of the bars.
-   character(len=:), allocatable     :: ends       !< Path of the caps.
+   type(byte_buffer)                 :: bars       !< Path of the bars.
+   type(byte_buffer)                 :: ends       !< Path of the caps.
    real(R8P)                         :: p(2)       !< Bar end [px].
    real(R8P)                         :: h          !< Half cap length [px].
    integer(I4P)                      :: i          !< Counter.
    integer(I4P)                      :: e          !< End counter.
 
    if (size(x1) == 0) return
-   bars = ''
-   ends = ''
    h = 0.5_R8P * cap
    do i = 1_I4P, size(x1, kind=I4P)
-      bars = bars//point(page_x1(self, x1(i)), page_y1(self, y1(i)))//' m '// &
-             point(page_x1(self, x2(i)), page_y1(self, y2(i)))//' l'//new_line('a')
+      call bars%put_line(point(page_x1(self, x1(i)), page_y1(self, y1(i)))//' m '// &
+                         point(page_x1(self, x2(i)), page_y1(self, y2(i)))//' l')
       do e = 1_I4P, 2_I4P
          if (e == 1_I4P) then
             p = [page_x1(self, x1(i)), page_y1(self, y1(i))]
@@ -634,14 +635,14 @@ contains
             p = [page_x1(self, x2(i)), page_y1(self, y2(i))]
          endif
          if (vertical) then
-            ends = ends//point(p(1) - h, p(2))//' m '//point(p(1) + h, p(2))//' l'//new_line('a')
+            call ends%put_line(point(p(1) - h, p(2))//' m '//point(p(1) + h, p(2))//' l')
          else
-            ends = ends//point(p(1), p(2) - h)//' m '//point(p(1), p(2) + h)//' l'//new_line('a')
+            call ends%put_line(point(p(1), p(2) - h)//' m '//point(p(1), p(2) + h)//' l')
          endif
       enddo
    enddo
-   call self%paint_path(CONTENT, bars, 'none', 1.0_R8P, self%theme%map(color), line_width, '', 0_I4P)
-   call self%paint_path(CAPS, ends, 'none', 1.0_R8P, self%theme%map(color), line_width, '', 0_I4P)
+   call self%paint_path_buf(CONTENT, bars, 'none', 1.0_R8P, self%theme%map(color), line_width, '', 0_I4P)
+   call self%paint_path_buf(CAPS, ends, 'none', 1.0_R8P, self%theme%map(color), line_width, '', 0_I4P)
    endsubroutine data_bars
 
    subroutine data_polygon(self, x, y, fill, opacity, stroke, line_width, ghost)
@@ -801,17 +802,16 @@ contains
    real(R8P),          intent(in)    :: line_width !< Stroke width [px].
    integer(I4P),       intent(in)    :: head       !< Heads: 0 none, 1 end, 2 start, 3 both.
    logical,            intent(in)    :: filled     !< Filled heads.
-   character(len=:), allocatable     :: shafts     !< Path of the shafts.
+   type(byte_buffer)                 :: shafts     !< Path of the shafts.
    real(R8P)                         :: p(2, 2)    !< Tail and tip [px].
    integer(I4P)                      :: i          !< Counter.
 
    if (size(x1) == 0) return
-   shafts = ''
    do i = 1_I4P, size(x1, kind=I4P)
-      shafts = shafts//point(page_x1(self, x1(i)), page_y1(self, y1(i)))//' m '// &
-               point(page_x1(self, x2(i)), page_y1(self, y2(i)))//' l'//new_line('a')
+      call shafts%put_line(point(page_x1(self, x1(i)), page_y1(self, y1(i)))//' m '// &
+                           point(page_x1(self, x2(i)), page_y1(self, y2(i)))//' l')
    enddo
-   call self%paint_path(CONTENT, shafts, 'none', 1.0_R8P, self%theme%map(color), line_width, '', 0_I4P)
+   call self%paint_path_buf(CONTENT, shafts, 'none', 1.0_R8P, self%theme%map(color), line_width, '', 0_I4P)
    if (head == 0_I4P) return
    do i = 1_I4P, size(x1, kind=I4P)
       p(:, 1) = [page_x1(self, x1(i)), page_y1(self, y1(i))]
@@ -897,6 +897,27 @@ contains
       call add_text(self%page_bytes, self%page_used, (text))
    endselect
    endsubroutine emit
+
+   subroutine emit_buffer(self, destination, buf)
+   !< Append the bytes of `buf` to the `destination` buffer, unless inside a hidden group.
+   class(backend_pdf), intent(inout) :: self        !< Device.
+   integer(I4P),       intent(in)    :: destination !< CONTENT, CAPS, MARKS, HEADS or LABELS.
+   type(byte_buffer),  intent(in)    :: buf         !< Bytes to append.
+
+   if (.not. self%visible() .or. buf%length() == 0_I4P) return
+   select case (destination)
+   case (CAPS)
+      call add_buf(self%caps_bytes, self%caps_used, buf)
+   case (MARKS)
+      call add_buf(self%marks_bytes, self%marks_used, buf)
+   case (HEADS)
+      call add_buf(self%heads_bytes, self%heads_used, buf)
+   case (LABELS)
+      call add_buf(self%labels_bytes, self%labels_used, buf)
+   case default
+      call add_buf(self%page_bytes, self%page_used, buf)
+   endselect
+   endsubroutine emit_buffer
 
    pure function visible(self) result(shown_now)
    !< Whether drawing is shown: no hidden group open.
@@ -1264,8 +1285,70 @@ contains
    else
       operator = 'S'
    endif
-   call self%emit(destination, state//new_line('a')//path//new_line('a')//operator//' Q'//new_line('a'))
+   call self%emit(destination, state//new_line('a'))
+   call self%emit(destination, path)
+   call self%emit(destination, new_line('a')//operator//' Q'//new_line('a'))
    endsubroutine paint_path
+
+   subroutine paint_path_buf(self, destination, path, fill, opacity, stroke, line_width, dasharray, join)
+   !< Fill and stroke a buffered path `path` into `destination`, without assembling a single concatenated string.
+   class(backend_pdf), intent(inout) :: self        !< Device.
+   integer(I4P),       intent(in)    :: destination !< Destination buffer.
+   type(byte_buffer),  intent(in)    :: path        !< Path operators.
+   character(len=*),   intent(in)    :: fill        !< Fill color, a pattern fill, or `none`.
+   real(R8P),          intent(in)    :: opacity     !< Fill opacity.
+   character(len=*),   intent(in)    :: stroke      !< Stroke color or `none`.
+   real(R8P),          intent(in)    :: line_width  !< Stroke width [px].
+   character(len=*),   intent(in)    :: dasharray   !< SVG dash array, empty for solid.
+   integer(I4P),       intent(in)    :: join        !< Line join.
+   character(len=:), allocatable     :: state       !< Graphics state operators.
+   character(len=:), allocatable     :: operator    !< Painting operator.
+   character(len=:), allocatable     :: pattern     !< Pattern resource, empty for none.
+   character(len=:), allocatable     :: color       !< Pattern color.
+   integer(I4P)                      :: kind        !< Pattern number, 0 for a plain color.
+   logical                           :: filled      !< Filled.
+   logical                           :: stroked     !< Stroked.
+
+   if (.not. self%visible()) return
+   call pattern_parts(fill, kind, color)
+   filled = trim(fill) /= 'none' .and. trim(fill) /= 'transparent' .and. opacity > 0.0_R8P
+   stroked = trim(stroke) /= 'none' .and. trim(stroke) /= 'transparent' .and. line_width > 0.0_R8P
+   if (.not. (filled .or. stroked)) return
+   state = 'q'
+   pattern = ''
+   if (filled) then
+      if (kind > 0_I4P) then
+         pattern = self%pattern_name(kind, self%theme%map(color), line_width)
+         state = state//' /Pattern cs /'//pattern//' scn'
+      else
+         state = state//' '//self%color_op(fill, .false.)
+         if (opacity < 1.0_R8P) state = state//' /'//self%alpha_state(opacity, .false.)//' gs'
+      endif
+   endif
+   if (stroked) then
+      state = state//' '//self%color_op(stroke, .true.)//' '//num(self%line_scale * line_width)//' w'
+      select case (trim(self%cap))
+      case ('rounded')
+         state = state//' 1 J 1 j'
+      case ('square')
+         state = state//' 2 J'
+         if (join == 1_I4P) state = state//' 1 j'
+      case default
+         if (join == 1_I4P) state = state//' 1 j'
+      endselect
+      if (len(dasharray) > 0) state = state//' ['//dashes(dasharray, self%dash_scale * self%line_scale)//'] 0 d'
+   endif
+   if (filled .and. stroked) then
+      operator = 'B'
+   elseif (filled) then
+      operator = 'f'
+   else
+      operator = 'S'
+   endif
+   call self%emit(destination, state//new_line('a'))
+   call self%emit_buffer(destination, path)
+   call self%emit(destination, new_line('a')//operator//' Q'//new_line('a'))
+   endsubroutine paint_path_buf
 
    function color_op(self, color, stroke) result(op)
    !< `r g b rg` (or `RG` for a `stroke`) of the color `color`, `#rrggbbaa` with its opacity state; unknown colors black.
@@ -1515,21 +1598,20 @@ contains
    real(R8P),          intent(in)    :: diameter    !< Marker width [px].
    integer(I4P),       intent(in)    :: pt          !< Point type, >= 0.
    real(R8P),          intent(in)    :: line_width  !< Line width [px].
-   character(len=:), allocatable     :: d           !< Path.
+   type(byte_buffer)                 :: d           !< Path.
    integer(I4P)                      :: shape       !< Shape: 0 the dot, 1..15.
    integer(I4P)                      :: i           !< Counter.
 
    if (size(x) == 0) return
    shape = 0_I4P
    if (pt > 0_I4P) shape = modulo(pt - 1_I4P, 15_I4P) + 1_I4P
-   d = ''
    do i = 1_I4P, size(x, kind=I4P)
-      d = d//svg_path(marker_path(x(i), y(i), 0.5_R8P * diameter, shape))
+      call d%put(svg_path(marker_path(x(i), y(i), 0.5_R8P * diameter, shape)))
    enddo
    if (shape == 0_I4P .or. modulo(shape, 2_I4P) == 1_I4P .and. shape >= 5_I4P) then
-      call self%paint_path(destination, d, color, 1.0_R8P, color, line_width, '', 0_I4P)
+      call self%paint_path_buf(destination, d, color, 1.0_R8P, color, line_width, '', 0_I4P)
    else
-      call self%paint_path(destination, d, 'none', 1.0_R8P, color, line_width, '', 0_I4P)
+      call self%paint_path_buf(destination, d, 'none', 1.0_R8P, color, line_width, '', 0_I4P)
    endif
    endsubroutine markers
 
@@ -1774,16 +1856,16 @@ contains
    real(R8P),          intent(in)    :: y(:)        !< Ordinates [px].
    character(len=*),   intent(in)    :: color       !< Color.
    real(R8P),          intent(in)    :: diameter    !< Diameter [px].
-   character(len=:), allocatable     :: d           !< Path.
+   type(byte_buffer)                 :: d           !< Path.
    integer(I4P)                      :: i           !< Counter.
 
    if (size(x) == 0 .or. trim(color) == 'none') return
-   d = ''
    do i = 1_I4P, size(x, kind=I4P)
-      d = d//point(x(i), y(i))//' m '//point(x(i), y(i))//' l'//new_line('a')
+      call d%put_line(point(x(i), y(i))//' m '//point(x(i), y(i))//' l')
    enddo
-   call self%emit(destination, 'q '//self%color_op(color, .true.)//' '//num(diameter)//' w 1 J'//new_line('a')//d// &
-                  'S Q'//new_line('a'))
+   call self%emit(destination, 'q '//self%color_op(color, .true.)//' '//num(diameter)//' w 1 J'//new_line('a'))
+   call self%emit_buffer(destination, d)
+   call self%emit(destination, 'S Q'//new_line('a'))
    endsubroutine round_dots
 
    subroutine polygon_at(self, x, y, fill, opacity, stroke, line_width, ghost)
@@ -2275,6 +2357,34 @@ contains
    buffer(used + 1_I4P:used + size(bytes, kind=I4P)) = bytes
    used = used + size(bytes, kind=I4P)
    endsubroutine add_bytes
+
+   pure subroutine add_buf(buffer, used, src)
+   !< Append the bytes of `src` to `buffer(1:used)`, grown by doubling (element-wise for nvfortran 26.9 -O2).
+   integer(I1P), allocatable, intent(inout) :: buffer(:) !< Buffer.
+   integer(I4P),              intent(inout) :: used      !< Bytes in use.
+   type(byte_buffer),         intent(in)    :: src       !< Source buffer.
+   integer(I1P), allocatable                :: grown(:)  !< Larger buffer.
+   integer(I4P)                             :: k         !< Byte index.
+   integer(I4P)                             :: n         !< Source byte count.
+
+   n = src%used
+   if (n <= 0_I4P) return
+   if (.not. allocated(buffer)) then
+      allocate(buffer(max(4096_I4P, 2_I4P * n)))
+      used = 0_I4P
+   endif
+   if (used + n > size(buffer, kind=I4P)) then
+      allocate(grown(2_I4P * (used + n)))
+      do k = 1_I4P, used
+         grown(k) = buffer(k)
+      enddo
+      call move_alloc(grown, buffer)
+   endif
+   do k = 1_I4P, n
+      buffer(used + k) = src%data(k)
+   enddo
+   used = used + n
+   endsubroutine add_buf
 
    pure subroutine add_text(buffer, used, text)
    !< Append the characters of `text` to `buffer(1:used)`, grown by doubling.

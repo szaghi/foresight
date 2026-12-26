@@ -164,6 +164,7 @@ use foresight_style, only : dash_table, default_color, fill_style, &
                             WITH_XYERRORBARS, WITH_XYERRORLINES, WITH_YERRORBARS, WITH_YERRORLINES, &
                             WITH_POINTS, WITH_LINESPOINTS, WITH_LINES
 use foresight_png, only : base64_encode, png_read
+use foresight_buffer, only : byte_buffer
 use foresight_hulls, only : concave_hull, convex_hull, delaunay_triangles, expand_hull
 use foresight_ticks, only : MINOR_AUTO, MINOR_DEFAULT, MINOR_NONE, push, tic_item, tics_object, TICS_NONE
 use foresight_tokens, only : brace_balance, push, split_statements, strip_comment, token_object, tokenize, TOKEN_COMMA, &
@@ -786,14 +787,14 @@ contains
    integer(I4P)                                        :: block_line !< First line of the block.
    character(len=:), allocatable                       :: here_name  !< Datablock being read, empty if none.
    character(len=:), allocatable                       :: here_end   !< Its terminator.
-   character(len=:), allocatable                       :: here_text  !< Its lines.
+   type(byte_buffer)                                   :: here_buf   !< Its lines.
    integer(I4P)                                        :: here_line  !< Its first line.
    logical                                             :: here_function !< A function block, not a datablock.
    character(len=:), allocatable                       :: here_params   !< Its parameter names, comma separated.
    integer(I4P)                                        :: semicolon     !< Last statement separator of the line.
    character(len=:), allocatable                       :: inline_quotes !< Quotes of the inline data items (`'-'`) of
                                                                         !< the pending line, empty if none.
-   character(len=:), allocatable                       :: inline_text   !< Lines of the inline data being read.
+   type(byte_buffer)                                   :: inline_buf    !< Lines of the inline data being read.
    character(len=:), allocatable                       :: pending       !< Line run once its inline data are read.
    character(len=:), allocatable                       :: data_line     !< An inline data line, blanks skipped.
    integer(I4P)                                        :: inline_k      !< Inline data item being read.
@@ -807,13 +808,13 @@ contains
    iostat = 0_I4P
    iomsg = ''
    inline_quotes = ''
-   inline_text = ''
+   call inline_buf%clear
    pending = ''
    inline_k = 0_I4P
    pending_line = 0_I4P
    here_name = ''
    here_end = ''
-   here_text = ''
+   call here_buf%clear
    here_line = 0_I4P
    block = ''
    depth = 0_I4P
@@ -842,8 +843,9 @@ contains
          data_line = trim(adjustl(line))
          if (len(data_line) > 0) then
             if (data_line(1:1) == 'e') then
-               call self%symbols%set_string(inline_name(inline_quotes(inline_k:inline_k), inline_k), inline_text)
-               inline_text = ''
+               call self%symbols%set_string(inline_name(inline_quotes(inline_k:inline_k), inline_k), &
+                                            inline_buf%to_string())
+               call inline_buf%clear
                inline_k = inline_k + 1_I4P
                line = ''
                if (inline_k > len(inline_quotes, kind=I4P)) then
@@ -856,7 +858,7 @@ contains
                cycle
             endif
          endif
-         inline_text = inline_text//line//new_line('a')
+         call inline_buf%put_line(line)
          line = ''
          cycle
       endif
@@ -869,14 +871,18 @@ contains
          endif
          if (index(line, here_end) == 1) then
             if (here_function) then
-               if (len(here_params) > 0) here_text = '#params '//here_params//new_line('a')//here_text
-               call self%symbols%define_block(here_name, here_text)
+               if (len(here_params) > 0) then
+                  call self%symbols%define_block(here_name, '#params '//here_params//new_line('a')//here_buf%to_string())
+               else
+                  call self%symbols%define_block(here_name, here_buf%to_string())
+               endif
             else
-               call self%symbols%set_string(here_name, here_text)
+               call self%symbols%set_string(here_name, here_buf%to_string())
             endif
             here_name = ''
+            call here_buf%clear
          else
-            here_text = here_text//line//new_line('a')
+            call here_buf%put_line(line)
          endif
          line = ''
          cycle
@@ -921,13 +927,13 @@ contains
             iomsg = name//':'//int_str(int(first_line, I8P))//': '//iomsg
             return
          endif
-         here_text = ''
+         call here_buf%clear
          here_line = first_line
          line = ''
          cycle
       endif
       if (len(block) == 0 .and. heredoc(line, here_name, here_end)) then
-         here_text = ''
+         call here_buf%clear
          here_line = first_line
          line = ''
          cycle
@@ -939,7 +945,7 @@ contains
             if (heredoc(line(semicolon + 1_I4P:), here_name, here_end)) then
                call take(line(1:semicolon - 1_I4P))
                if (iostat /= 0_I4P) return
-               here_text = ''
+               call here_buf%clear
                here_line = first_line
                line = ''
                cycle
@@ -972,7 +978,7 @@ contains
          call inline_items(line, pending, inline_quotes)
          if (len(inline_quotes) > 0) then
             inline_k = 1_I4P
-            inline_text = ''
+            call inline_buf%clear
             pending_line = first_line
             line = ''
             cycle
@@ -4886,18 +4892,22 @@ contains
          ! the point whole (gnuplot's), at its cell's place: a regular grid for the image
          grid(3:, j * shape(1) + i + 1_I4P) = values(p, 3:)
       enddo
-      lines = ''
-      do p = 1_I4P, size(grid, 2, kind=I4P)
-         do f = 1_I4P, size(grid, 1, kind=I4P)
-            if (ieee_is_finite(grid(f, p))) then
-               lines = lines//exact_real(grid(f, p))
-            else
-               lines = lines//'NaN'
-            endif
-            if (f < size(grid, 1, kind=I4P)) lines = lines//' '
+      block
+         type(byte_buffer) :: lines_buf !< Grid lines.
+
+         do p = 1_I4P, size(grid, 2, kind=I4P)
+            do f = 1_I4P, size(grid, 1, kind=I4P)
+               if (ieee_is_finite(grid(f, p))) then
+                  call lines_buf%put(exact_real(grid(f, p)))
+               else
+                  call lines_buf%put('NaN')
+               endif
+               if (f < size(grid, 1, kind=I4P)) call lines_buf%put(' ')
+            enddo
+            call lines_buf%put_line('')
          enddo
-         lines = lines//new_line('a')
-      enddo
+         lines = lines_buf%to_string()
+      endblock
       deallocate(grid)
       self%binary_count = self%binary_count + 1_I4P
       name = '$__sparse'//int_str(int(self%binary_count, I8P))
@@ -10405,6 +10415,7 @@ contains
       !< without), `set samples` of them or by the interval; `'++'` a grid over urange (`set samples`) and vrange
       !< (`set isosamples`, the second value) or the ranges given, v from its maximum, scan lines apart.
       character(len=:), allocatable, intent(out) :: rows  !< Rows.
+      type(byte_buffer)                          :: buf   !< Accumulated rows.
       real(R8P)                                  :: lo    !< First sample.
       real(R8P)                                  :: hi    !< Last sample.
       real(R8P)                                  :: step  !< Interval.
@@ -10471,7 +10482,7 @@ contains
             do j = 0_I4P, MAX_ROWS
                t = lo + real(j, R8P) * step
                if (t < min(lo, hi) .or. t > max(lo, hi)) exit
-               rows = rows//gnuplot_real(t)//new_line('a')
+               call buf%put_line(gnuplot_real(t))
             enddo
          else
             if (logx) then
@@ -10483,7 +10494,7 @@ contains
             do j = 0_I4P, self%samples - 1_I4P
                t = lo + real(j, R8P) * step
                if (logx) t = 10.0_R8P**t
-               rows = rows//gnuplot_real(t)//new_line('a')
+               call buf%put_line(gnuplot_real(t))
             enddo
          endif
       else
@@ -10500,18 +10511,19 @@ contains
             endif
          enddo
          do jv = 0_I4P, counts(2) - 1_I4P
-            if (jv > 0_I4P) rows = rows//new_line('a')
+            if (jv > 0_I4P) call buf%put_line('')
             t = ends(2, 2) - real(jv, R8P) * steps(2)
             if (jv == counts(2) - 1_I4P) t = ends(1, 2)
             do j = 0_I4P, counts(1) - 1_I4P
                if (j == counts(1) - 1_I4P) then
-                  rows = rows//gnuplot_real(ends(2, 1))//' '//gnuplot_real(t)//new_line('a')
+                  call buf%put_line(gnuplot_real(ends(2, 1))//' '//gnuplot_real(t))
                else
-                  rows = rows//gnuplot_real(ends(1, 1) + real(j, R8P) * steps(1))//' '//gnuplot_real(t)//new_line('a')
+                  call buf%put_line(gnuplot_real(ends(1, 1) + real(j, R8P) * steps(1))//' '//gnuplot_real(t))
                endif
             enddo
          enddo
       endif
+      rows = buf%to_string()
       endsubroutine pseudo_rows
 
       subroutine inline_range(text, axis)
