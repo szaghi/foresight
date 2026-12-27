@@ -369,14 +369,14 @@ contains
    integer(I4P),                  intent(out) :: iostat
    character(len=:), allocatable, intent(out) :: iomsg
    character(len=:), allocatable              :: d
-   integer(I4P)                               :: rc
+   integer(I4P)                               :: rc, cstat
 
    iostat = 0_I4P
    iomsg = ''
    d = trim(adjustl(dir))
    if (len(d) == 0 .or. d == '.') return
-   call execute_command_line('mkdir -p "'//d//'"', exitstat=rc)
-   if (rc /= 0_I4P) then
+   call execute_command_line('mkdir -p "'//d//'"', exitstat=rc, cmdstat=cstat)
+   if (cstat /= 0_I4P .or. rc /= 0_I4P) then
       iostat = 1_I4P
       iomsg = 'batch: failed to create directory "'//d//'"'
    endif

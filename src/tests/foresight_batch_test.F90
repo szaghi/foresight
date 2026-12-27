@@ -11,13 +11,14 @@ use foresight_png, only : png_read
 implicit none
 character(len=*), parameter :: WORK_ROOT = 'build/foresight_batch_test'
 logical                     :: all_ok
+integer(I4P)                :: rc_clean, cstat_clean
 
 all_ok = .true.
 call check_orbit_geometry(all_ok)
 call check_orbit_12frames(all_ok)
 call check_transient_12frames(all_ok)
 call check_parsers(all_ok)
-call execute_command_line('rm -rf "'//WORK_ROOT//'"')
+call execute_command_line('rm -rf "'//WORK_ROOT//'"', exitstat=rc_clean, cmdstat=cstat_clean)
 
 if (all_ok) then
    write(output_unit, '(A)') 'foresight_batch_test: all 4 checks passed.'
@@ -68,13 +69,13 @@ contains
    type(orbit_spec_object)       :: orb
    type(batch_manifest_object)   :: man, man2
    integer(I4P), allocatable     :: rgba1(:,:,:), rgba4(:,:,:), rgba(:,:,:)
-   integer(I4P)                  :: i, j, k, ios, w, h, diff_px, rc
+   integer(I4P)                  :: i, j, k, ios, w, h, diff_px, rc, cstat
    character(len=:), allocatable :: msg, odir, fname, gif_path
    logical                       :: have_ff, ex
    character(len=6)              :: magic
 
    odir = WORK_ROOT//'/orbit'
-   call execute_command_line('rm -rf "'//odir//'"')
+   call execute_command_line('rm -rf "'//odir//'"', exitstat=rc, cmdstat=cstat)
    do k = 1_I4P, N
       z = -1.5_R8P + 3.0_R8P * real(k - 1_I4P, R8P) / real(N - 1_I4P, R8P)
       do j = 1_I4P, N
@@ -137,8 +138,8 @@ contains
    endif
 
    ! Optional ffmpeg smoke check
-   call execute_command_line('command -v ffmpeg >/dev/null 2>&1', exitstat=rc)
-   have_ff = (rc == 0_I4P)
+   call execute_command_line('command -v ffmpeg >/dev/null 2>&1', exitstat=rc, cmdstat=cstat)
+   have_ff = (cstat == 0_I4P .and. rc == 0_I4P)
    if (have_ff) then
       gif_path = odir//'/orbit.gif'
       call encode_animation(odir, 'orbit', gif_path, ios, msg, fps=12_I4P)
@@ -173,14 +174,14 @@ contains
    real(R8P),                    allocatable :: times(:), times_s(:)
    type(batch_manifest_object)               :: man, man2
    integer(I4P),                 allocatable :: rgba1(:,:,:), rgba7(:,:,:), rgba(:,:,:)
-   integer(I4P)                              :: step, i, j, k, ios, w, h, diff_px
+   integer(I4P)                              :: step, i, j, k, ios, w, h, diff_px, rc, cstat
    real(R8P)                                 :: xc, yc, x, y, tval
    character(len=:), allocatable             :: cdir, odir, msg, ckpt, script, fname
    character(len=1), parameter               :: nl = new_line('a')
 
    cdir = WORK_ROOT//'/ckpts'
    odir = WORK_ROOT//'/transient'
-   call execute_command_line('rm -rf "'//cdir//'" "'//odir//'"')
+   call execute_command_line('rm -rf "'//cdir//'" "'//odir//'"', exitstat=rc, cmdstat=cstat)
    call ensure_directory(cdir, ios, msg)
    if (ios /= 0_I4P) then
       write(error_unit, '(A)') '  FAIL ensure_directory: '//msg

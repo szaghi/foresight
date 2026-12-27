@@ -19,7 +19,7 @@ use mpi_f08
 
 implicit none
 character(len=*), parameter :: WORK = 'build/foresight_mpi_batch_test'
-integer                     :: me, nprocs, mpi_err, lok, gok
+integer                     :: me, nprocs, mpi_err, lok, gok, rc, cstat
 logical                     :: ok
 
 call MPI_Init(mpi_err)
@@ -27,7 +27,7 @@ call MPI_Comm_rank(MPI_COMM_WORLD, me, mpi_err)
 call MPI_Comm_size(MPI_COMM_WORLD, nprocs, mpi_err)
 
 ok = .true.
-if (me == 0) call execute_command_line('rm -rf "'//WORK//'"')
+if (me == 0) call execute_command_line('rm -rf "'//WORK//'"', exitstat=rc, cmdstat=cstat)
 call MPI_Barrier(MPI_COMM_WORLD, mpi_err)
 
 call check_mpi_orbit(ok)
@@ -35,7 +35,7 @@ call check_mpi_transient(ok)
 call check_mpi_hdfor_shared(ok)
 
 call MPI_Barrier(MPI_COMM_WORLD, mpi_err)
-if (me == 0) call execute_command_line('rm -rf "'//WORK//'"')
+if (me == 0) call execute_command_line('rm -rf "'//WORK//'"', exitstat=rc, cmdstat=cstat)
 
 lok = merge(1, 0, ok)
 call MPI_Allreduce(lok, gok, 1, MPI_INTEGER, MPI_MIN, MPI_COMM_WORLD, mpi_err)
