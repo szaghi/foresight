@@ -452,6 +452,9 @@ contains
    call palette_words(trim(palette_name), pal, err_msg)
 
    call fig%next_panel()
+   call fig%unset_label()
+   call fig%unset_arrow()
+   call fig%unset_object()
    call fig%set_margin('l', x0, screen=.true.)
    call fig%set_margin('r', x0 + w, screen=.true.)
    call fig%set_margin('b', y0, screen=.true.)
