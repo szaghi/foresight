@@ -313,6 +313,18 @@ Rendered purely in Fortran on the CPU (OpenMP-tiled Z-buffer + direct volume ray
 
 ![Headless 3D helical vortex streamtubes colored by speed](/examples/cb_streamtubes_3d.png)
 
+### Batch 3D orbits and transient animations
+
+Generated headlessly in Fortran via `foresight_batch` / `foresight_mpi_batch` (`bash scripts/mesh_figures.sh --iris-batch` and `bash scripts/docs_examples.sh`; see [Animations & Batch](animations) and the [G7 benchmark](comparison#batch-cfd-hpc-benchmark-vs-iris-python-pyvista-g7)):
+
+![Headless 3D IRIS supersonic shock volume 360-degree orbit (240-frame G7 benchmark)](/examples/fig-259-3d-orbit.gif)
+
+![Headless 3D supersonic bow-shock establishment transient (36-frame G7 benchmark)](/examples/fig-259-3d-transient.gif)
+
+![Cookbook 360-degree camera orbit of twin helical Q-criterion vortex tubes](/examples/cb_orbit.gif)
+
+![Cookbook 20-checkpoint von Karman wake transient animation](/examples/cb_transient.gif)
+
 ## 3D plots
 
 splot: surfaces, views, hidden lines, pm3d, lighting, contours, voxels, maps.

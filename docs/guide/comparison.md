@@ -113,6 +113,18 @@ every 2D text is within 0.5 px (svg) and 0.1 bp (cairolatex) of gnuplot's, but f
 - **Images.** gnuplot's svg terminal embeds an image as a small PNG the browser scales smoothly; foresight draws crisp
   cells unless asked (`with image interpolate`, see [Images and palettes](gnuplot/3d#images-and-palettes)).
 
+## Batch CFD-HPC benchmark vs IRIS Python + PyVista (G7)
+
+Measured on an 8-core / 16-thread CPU (`i9-13900KF`, `gfortran 16.2.0 -O2 -fopenmp`, `OpenMPI 5.0.11`) via `bash scripts/mesh_figures.sh --iris-batch` on the IRIS `fig-259` 3D supersonic case (`body.stl` + 5-band `magma` $|\nabla\rho|$ volume + 90° camera-azimuth bow-shock wedge cutaway at `1280×720`):
+
+| Workload (`1280×720`) | `foresight` OpenMP (16T) | `foresight-mpi` (2 ranks × 8T) | Output size (H.264 MP4) | Parity (OMP vs MPI) | IRIS Python + PyVista (CPU OSMesa) |
+| :--- | ---: | ---: | ---: | :---: | :--- |
+| 240-frame 360° 3D orbit | **60.8 s** (3.95 fps, **181 MiB** RSS) | **44.7 s** (5.37 fps, **192 MiB** RSS) | 2.83 MiB | **0 byte diffs** (240 PNGs + `frames.txt`) | ~120–240 s, ~1–2 GiB RSS, requires Python + VTK + PyVista + OSMesa/EGL |
+| 36-frame 3D revolved transient | **7.06 s** (5.10 fps, **115 MiB** RSS) | **3.96 s** (9.10 fps, **127 MiB** RSS) | 0.16 MiB | **0 byte diffs** (36 PNGs + `frames.txt`) | Requires separate Python volume-revolve + PyVista off-screen stack |
+
+- **Zero external runtime graphics stack**: `foresight` runs headlessly on login and compute nodes with no Xvfb, EGL, OSMesa, VTK C++ library, `libhdf5`, or Python environment.
+- **Deterministic HPC parallelism**: OpenMP tiles/blocks and MPI rank-per-frame produce byte-for-byte identical PNGs and `frames.txt` manifests across thread and rank counts.
+
 ## When to use something else
 
 - **A figure laid out by TeX itself** (pgfplots' axes in the paper's own layout engine): pgfplots.
@@ -122,6 +134,6 @@ every 2D text is within 0.5 px (svg) and 0.1 bp (cairolatex) of gnuplot's, but f
 - **Unstructured meshes (`.vtu`) and interactive 3D GUI exploration**: ParaView through
   [VTKFortran](https://github.com/szaghi/VTKFortran), or PyVista from Python. For headless batch post-processing of
   block-structured AMR, rectilinear, and curvilinear CFD meshes — 2D slices, optical shadowgraph/schlieren/interferogram,
-  2D/3D RK4 streamlines and streamtubes, Marching Cubes isosurfaces (`.vtp`), and direct 3D volume raycasting with
-  STL bodies and wedge cutaways — `foresight` runs purely in Fortran with zero Python, `libhdf5`, or OpenGL/EGL
-  ([CFD Fields](mesh), [3D CFD & Rendering](cfd-3d)).
+  2D/3D RK4 streamlines and streamtubes, Marching Cubes isosurfaces (`.vtp`), direct 3D volume raycasting with
+  STL bodies and wedge cutaways, and OpenMP/MPI batch orbits and transients — `foresight` runs purely in Fortran with
+  zero Python, `libhdf5`, or OpenGL/EGL ([CFD Fields](mesh), [3D CFD & Rendering](cfd-3d), [Animations & Batch](animations)).
