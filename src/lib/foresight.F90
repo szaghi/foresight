@@ -7,6 +7,7 @@ use foresight_backend, only : axes_view, backend_object
 use foresight_figure, only : figure_info, figure_object
 use foresight_fit, only : fit, fit_report, fit_result, fit_settings, model_function
 use foresight_fingerprint, only : file_fingerprint
+use foresight_io_vtk, only : is_vtk_file, read_vtk, write_pvd, write_vtk
 use foresight_mesh, only : mesh_block, mesh_field, mesh_object
 use foresight_mesh_fields, only : line_field, slice_field
 use foresight_mesh_slice, only : mesh_line, mesh_plane
@@ -52,6 +53,11 @@ public :: slice_field
 public :: find_step
 public :: STEP_LAST
 public :: xh5f_object
+! expose VTK XML and VTKHDF readers and writers
+public :: is_vtk_file
+public :: read_vtk
+public :: write_pvd
+public :: write_vtk
 ! expose foresight gnuplot-subset interpreter
 public :: script_object
 ! expose gnuplot's time conversions (seconds since 1970 UTC)

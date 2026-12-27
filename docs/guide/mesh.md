@@ -43,7 +43,8 @@ if (iostat /= 0) print '(A)', iomsg
 | Units and constants | `units` of the fields, and the constants of the run (`set_constant`), which expressions of derived fields read |
 
 `set_rectilinear(b, name, x, y, z, [ghosts])` gives a block by the coordinates of its cell faces along each axis, ghosts
-included. `set_curvilinear` declares a curvilinear block: it can be counted, not drawn yet.
+included. `set_curvilinear(b, name, cells, [xyz], [ghosts])` stores a structured curvilinear block with full 3D node
+coordinates `xyz(3, ni+1, nj+1, nk+1)` (ghosts included).
 
 Every call returns `iostat`, 0 or 1 with the reason in `iomsg`: a field of the wrong shape, negative ghosts, a spacing
 that is not positive. `check` looks at the mesh as a whole: a block not given, two blocks of one name, two interiors that
@@ -175,6 +176,30 @@ call checkpoint%load(mesh, [mesh%field_index('r')], wanted, iostat, iomsg)   ! w
   wrong number of layers is refused when it shows: too few make the blocks overlap, too many leave no two of them
   touching. The time is read from the XDMF file (NaN if absent) and the iteration from the HDF5 files.
 - One value per cell: a vector saved as one dataset of four dimensions is refused.
+
+## VTK XML and VTKHDF files
+
+Through [VTKFortran](https://github.com/szaghi/VTKFortran) (XML via FoXy and VTKHDF via pure-Fortran HDFor, zero C
+libraries), foresight reads and writes standard VTK formats directly into and from `mesh_object`:
+
+- **Read (`read_vtk`)**: `.vti` (ImageData), `.vtr` (RectilinearGrid), `.vts` (StructuredGrid), `.pvti`/`.pvtr`/`.pvts`
+  (parallel VTK XML), `.vtm`/`.vthb` (MultiBlockDataSet / XML OverlappingAMR), `.pvd`/`.series` (time series, `step`
+  selects a 1-based step), and `.vtkhdf` (ImageData, RectilinearGrid, StructuredGrid, `OverlappingAMR`,
+  `HyperTreeGrid`, composites, and VTKHDF time series).
+- **Write (`write_vtk`, `write_pvd`)**: `.vti`, `.vtr`, `.vts`, `.vtm`, `.vtkhdf` (single grid, multi-level
+  `OverlappingAMR`, or `MultiBlockDataSet`), and `.pvd`/`.series` collections.
+- **Scripts**: `plot 'FILE' mesh ...` auto-dispatches on the file extension, so `.vtkhdf`, `.vti`, `.vtr`, `.vts`,
+  `.vtm`, and `.pvd` work with the same `mesh` syntax as MOTIOn XH5F checkpoints.
+
+```fortran
+use foresight, only : mesh_object, read_vtk, write_vtk
+call write_vtk('amr.vtkhdf', mesh, iostat, iomsg)
+call read_vtk('amr.vtkhdf', loaded, iostat, iomsg)
+```
+
+<Plot name="cb_vtk_amr" svg :width="600" :height="500" />
+
+The full example is in the [cookbook](/manual/cookbook#vtk-xml-and-vtkhdf-amr-round-trip).
 
 ## How it is checked
 

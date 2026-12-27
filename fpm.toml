@@ -30,6 +30,7 @@ PENF = { git = "https://github.com/szaghi/PENF", branch = "master" }
 StringiFor = { git = "https://github.com/szaghi/StringiFor", branch = "master" }
 BARUCH = { git = "https://github.com/szaghi/BARUCH", branch = "main" }
 HDFor = { git = "https://github.com/szaghi/HDFor", branch = "main" }
+FoXy = { git = "https://github.com/szaghi/FoXy", branch = "master" }
 VTKFortran = { git = "https://github.com/szaghi/VTKFortran", branch = "master" }
 
 [[test]]
@@ -66,6 +67,11 @@ main = "foresight_mesh_test.F90"
 name = "foresight_mesh_script_test"
 source-dir = "src/tests"
 main = "foresight_mesh_script_test.F90"
+
+[[test]]
+name = "foresight_vtk_io_test"
+source-dir = "src/tests"
+main = "foresight_vtk_io_test.F90"
 
 [[test]]
 name = "foresight_multiplot_test"

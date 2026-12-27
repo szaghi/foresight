@@ -34,7 +34,7 @@ integer(I4P), parameter :: MESH_NAME_LEN     = 128_I4P !< Length of block, field
 integer(I4P), parameter :: BLOCK_UNSET       = 0_I4P   !< A block not given yet.
 integer(I4P), parameter :: BLOCK_UNIFORM     = 1_I4P   !< Constant spacing along each axis.
 integer(I4P), parameter :: BLOCK_RECTILINEAR = 2_I4P   !< Coordinates of the cell faces along each axis.
-integer(I4P), parameter :: BLOCK_CURVILINEAR = 3_I4P   !< Coordinates of every node: declared, not used.
+integer(I4P), parameter :: BLOCK_CURVILINEAR = 3_I4P   !< Coordinates of every node (3, ni+1, nj+1, nk+1).
 character(len=1), parameter :: AXIS_NAME(3) = ['x', 'y', 'z'] !< Axis names, for the messages.
 
 type :: mesh_field
@@ -52,14 +52,16 @@ type :: mesh_block
    real(R8P)                     :: hi(3) = 0.0_R8P      !< High corner of the interior.
    real(R8P)                     :: spacing(3) = 0.0_R8P !< Cell sizes (the smallest along an axis if rectilinear).
    real(R8P), allocatable        :: nodes(:,:)           !< Cell faces (face, axis), ghosts included (rectilinear).
+   real(R8P), allocatable        :: xyz(:,:,:,:)         !< Node coordinates (3, ni+1, nj+1, nk+1), ghosts included (curvilinear).
    integer(I4P)                  :: level = -1_I4P       !< Refinement level, -1 unknown.
    integer(I4P)                  :: rank = -1_I4P        !< Rank that owns it, -1 unknown.
    integer(I4P)                  :: file = 0_I4P         !< File it is read from, 0 for none (an adapter's use).
    type(mesh_field), allocatable :: fields(:)            !< Fields, as the mesh's `field_names`.
    contains
-      procedure, pass(self) :: center !< Coordinate of a cell centre.
-      procedure, pass(self) :: middle !< Middle layer of the interior.
-      procedure, pass(self) :: stored !< Cells stored, ghosts included.
+      procedure, pass(self) :: center      !< Coordinate of a cell centre along one axis.
+      procedure, pass(self) :: cell_center !< 3D coordinates of a cell centre (any block kind).
+      procedure, pass(self) :: middle      !< Middle layer of the interior.
+      procedure, pass(self) :: stored      !< Cells stored, ghosts included.
 endtype mesh_block
 
 type :: mesh_object
@@ -99,6 +101,24 @@ contains
       x = self%lo(axis) + (real(i - self%ghosts(1, axis), R8P) - 0.5_R8P) * self%spacing(axis)
    endif
    endfunction center
+
+   pure function cell_center(self, i, j, k) result(p)
+   !< The 3D coordinates of the centre of stored cell `(i, j, k)`, valid for uniform, rectilinear, and curvilinear blocks.
+   class(mesh_block), intent(in) :: self    !< Block.
+   integer(I4P),      intent(in) :: i, j, k !< Stored cell indices.
+   real(R8P)                     :: p(3)    !< Cell centre coordinates.
+
+   if (self%kind == BLOCK_CURVILINEAR .and. allocated(self%xyz)) then
+      p = 0.125_R8P * (self%xyz(:, i,        j,        k       ) + self%xyz(:, i + 1_I4P, j,        k       ) + &
+                       self%xyz(:, i,        j + 1_I4P, k       ) + self%xyz(:, i + 1_I4P, j + 1_I4P, k       ) + &
+                       self%xyz(:, i,        j,        k + 1_I4P) + self%xyz(:, i + 1_I4P, j,        k + 1_I4P) + &
+                       self%xyz(:, i,        j + 1_I4P, k + 1_I4P) + self%xyz(:, i + 1_I4P, j + 1_I4P, k + 1_I4P))
+   else
+      p(1) = self%center(1_I4P, i)
+      p(2) = self%center(2_I4P, j)
+      p(3) = self%center(3_I4P, k)
+   endif
+   endfunction cell_center
 
    pure function middle(self, axis) result(i)
    !< The stored cell of the middle layer of the interior along `axis`: what stands for the block along a null axis.
@@ -247,18 +267,87 @@ contains
    endassociate
    endsubroutine set_rectilinear
 
-   pure subroutine set_curvilinear(self, b, name, cells, iostat, iomsg)
-   !< Declare the curvilinear block `b`: it counts as a block, the filters refuse a mesh holding one.
-   class(mesh_object),            intent(inout) :: self     !< Mesh.
-   integer(I4P),                  intent(in)    :: b        !< Block.
-   character(len=*),              intent(in)    :: name     !< Name.
-   integer(I4P),                  intent(in)    :: cells(3) !< Cells.
-   integer(I4P),                  intent(out)   :: iostat   !< 0 on success.
-   character(len=:), allocatable, intent(out)   :: iomsg    !< What is wrong.
+   pure subroutine set_curvilinear(self, b, name, cells, xyz, ghosts, level, rank, iostat, iomsg)
+   !< Give the curvilinear block `b`: interior cell counts, optional node coordinates `xyz(3, ni_s+1, nj_s+1, nk_s+1)`
+   !< (ghosts included), optional ghost layers, level, and rank.
+   class(mesh_object),            intent(inout)        :: self           !< Mesh.
+   integer(I4P),                  intent(in)           :: b              !< Block.
+   character(len=*),              intent(in)           :: name           !< Name.
+   integer(I4P),                  intent(in)           :: cells(3)       !< Interior cells.
+   real(R8P),                     intent(in), optional :: xyz(:,:,:,:)   !< Node coordinates (3, nx, ny, nz).
+   integer(I4P),                  intent(in), optional :: ghosts(2,3)    !< Ghost layers.
+   integer(I4P),                  intent(in), optional :: level          !< Refinement level.
+   integer(I4P),                  intent(in), optional :: rank           !< Rank that owns it.
+   integer(I4P),                  intent(out)          :: iostat         !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg          !< What is wrong.
+   integer(I4P)                                        :: g(2,3)         !< Ghosts.
+   integer(I4P)                                        :: ns(3), sh(4)   !< Expected and given node shapes.
+   integer(I4P)                                        :: i0, i1, j0, j1, k0, k1 !< Interior node bounds.
+   integer(I4P)                                        :: i, j, k, a     !< Counters.
+   real(R8P)                                           :: ds, hmin(3)    !< Edge length, minimum spacings.
 
-   call self_block(self, b, name, cells, iostat=iostat, iomsg=iomsg)
+   call self_block(self, b, name, cells, ghosts, iostat, iomsg)
    if (iostat /= 0_I4P) return
-   call start_block(self%blocks(b), BLOCK_CURVILINEAR, name, cells)
+   g = 0_I4P
+   if (present(ghosts)) g = ghosts
+   if (present(xyz)) then
+      ns = cells + g(1, :) + g(2, :) + 1_I4P
+      sh = shape(xyz, kind=I4P)
+      if (sh(1) /= 3_I4P .or. any(sh(2:4) /= ns)) then
+         call fail('block '//trim(name)//': curvilinear xyz shape does not match stored cells + 1', iostat, iomsg)
+         return
+      endif
+      if (.not. all(ieee_is_finite(xyz))) then
+         call fail('block '//trim(name)//': curvilinear node coordinates contain non-finite values', iostat, iomsg)
+         return
+      endif
+   endif
+   call start_block(self%blocks(b), BLOCK_CURVILINEAR, name, cells, ghosts, level, rank)
+   if (present(xyz)) then
+      associate(block => self%blocks(b))
+         allocate(block%xyz(3, size(xyz, 2), size(xyz, 3), size(xyz, 4)))
+         block%xyz = xyz
+         i0 = 1_I4P + g(1, 1) ; i1 = i0 + cells(1)
+         j0 = 1_I4P + g(1, 2) ; j1 = j0 + cells(2)
+         k0 = 1_I4P + g(1, 3) ; k1 = k0 + cells(3)
+         do a = 1_I4P, 3_I4P
+            block%lo(a) = minval(xyz(a, i0:i1, j0:j1, k0:k1))
+            block%hi(a) = maxval(xyz(a, i0:i1, j0:j1, k0:k1))
+         enddo
+         hmin = huge(1.0_R8P)
+         do k = k0, k1
+            do j = j0, j1
+               do i = i0, i1 - 1_I4P
+                  ds = norm2(xyz(:, i + 1_I4P, j, k) - xyz(:, i, j, k))
+                  if (ds > 0.0_R8P) hmin(1) = min(hmin(1), ds)
+               enddo
+            enddo
+         enddo
+         do k = k0, k1
+            do j = j0, j1 - 1_I4P
+               do i = i0, i1
+                  ds = norm2(xyz(:, i, j + 1_I4P, k) - xyz(:, i, j, k))
+                  if (ds > 0.0_R8P) hmin(2) = min(hmin(2), ds)
+               enddo
+            enddo
+         enddo
+         do k = k0, k1 - 1_I4P
+            do j = j0, j1
+               do i = i0, i1
+                  ds = norm2(xyz(:, i, j, k + 1_I4P) - xyz(:, i, j, k))
+                  if (ds > 0.0_R8P) hmin(3) = min(hmin(3), ds)
+               enddo
+            enddo
+         enddo
+         do a = 1_I4P, 3_I4P
+            if (hmin(a) < huge(1.0_R8P) * 0.5_R8P) then
+               block%spacing(a) = hmin(a)
+            else
+               block%spacing(a) = max((block%hi(a) - block%lo(a)) / real(cells(a), R8P), 1.0_R8P)
+            endif
+         enddo
+      endassociate
+   endif
    endsubroutine set_curvilinear
 
    pure subroutine set_field(self, b, name, values, iostat, iomsg)
@@ -496,6 +585,7 @@ contains
    block%rank = -1_I4P
    if (present(rank)) block%rank = rank
    if (allocated(block%nodes)) deallocate(block%nodes)
+   if (allocated(block%xyz)) deallocate(block%xyz)
    do f = 1_I4P, size(block%fields, kind=I4P)
       if (allocated(block%fields(f)%v)) deallocate(block%fields(f)%v)
    enddo

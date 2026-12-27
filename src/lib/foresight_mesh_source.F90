@@ -21,6 +21,7 @@ use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_is_nan, ieee_quie
 use foresight_contour, only : contour_object, LEVELS_AUTO, LEVELS_DISCRETE
 use foresight_expression, only : expression_host, symbols_object, value_object
 use foresight_format, only : int_str
+use foresight_io_vtk, only : is_vtk_file, read_vtk
 use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : field_expression, paint_plane, sample_line
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
@@ -243,27 +244,50 @@ contains
    type(mesh_plane)                             :: plane      !< Slice.
    type(mesh_line)                              :: line       !< Line.
    integer(I4P)                                 :: points     !< Points.
+   integer(I4P)                                 :: vtk_step   !< VTK 1-based step (0 = last).
+   logical                                      :: vtk_source !< Input is a VTK XML/VTKHDF file.
    character(len=:), allocatable                :: file       !< File of the checkpoint found.
    integer(I8P)                                 :: found      !< Its iteration.
 
    self%iteration = -1_I8P
-   if (self%has_step) then
-      call find_step(self%file, self%step, file, found, iostat, iomsg)
+   vtk_source = is_vtk_file(self%file)
+   if (vtk_source) then
+      vtk_step = 0_I4P
+      if (self%has_step .and. self%step /= STEP_LAST) vtk_step = int(self%step, I4P)
+      if (self%has_ghosts .and. self%has_null) then
+         call read_vtk(self%file, mesh, iostat, iomsg, step=vtk_step, ghosts=self%ghosts, null_axis=self%null_axis)
+      elseif (self%has_ghosts) then
+         call read_vtk(self%file, mesh, iostat, iomsg, step=vtk_step, ghosts=self%ghosts)
+      elseif (self%has_null) then
+         call read_vtk(self%file, mesh, iostat, iomsg, step=vtk_step, null_axis=self%null_axis)
+      else
+         call read_vtk(self%file, mesh, iostat, iomsg, step=vtk_step)
+      endif
       if (iostat /= 0_I4P) return
-      self%file = file
-      self%iteration = found ! known even if the reading fails: a watch then waits for the next one
-   endif
-   if (self%has_ghosts .and. self%has_null) then
-      call self%checkpoint%open(self%file, mesh, self%ghosts, self%null_axis, iostat, iomsg)
-   elseif (self%has_ghosts) then
-      call self%checkpoint%open(self%file, mesh, self%ghosts, iostat=iostat, iomsg=iomsg)
+      if (allocated(self%checkpoint%files)) deallocate(self%checkpoint%files)
+      allocate(self%checkpoint%files(1))
+      self%checkpoint%files(1) = self%file
+      self%time = mesh%time
+      self%iteration = mesh%iteration
    else
-      call self%checkpoint%open(self%file, mesh, iostat=iostat, iomsg=iomsg)
+      if (self%has_step) then
+         call find_step(self%file, self%step, file, found, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+         self%file = file
+         self%iteration = found ! known even if the reading fails: a watch then waits for the next one
+      endif
+      if (self%has_ghosts .and. self%has_null) then
+         call self%checkpoint%open(self%file, mesh, self%ghosts, self%null_axis, iostat, iomsg)
+      elseif (self%has_ghosts) then
+         call self%checkpoint%open(self%file, mesh, self%ghosts, iostat=iostat, iomsg=iomsg)
+      else
+         call self%checkpoint%open(self%file, mesh, iostat=iostat, iomsg=iomsg)
+      endif
+      if (iostat /= 0_I4P) return
+      self%time = mesh%time
+      self%iteration = mesh%iteration
+      if (self%has_step) self%iteration = found
    endif
-   if (iostat /= 0_I4P) return
-   self%time = mesh%time
-   self%iteration = mesh%iteration
-   if (self%has_step) self%iteration = found
    call expression%compile(self%field, mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
    if (iostat /= 0_I4P) then
       iomsg = self%file//': field '//self%field//': '//iomsg
@@ -276,7 +300,7 @@ contains
       else
          call line%plan(mesh, self%ends(:, 1), self%ends(:, 2), iostat=iostat, iomsg=iomsg)
       endif
-      if (iostat == 0_I4P) call self%checkpoint%load(mesh, expression%needs(), line%cut, iostat, iomsg)
+      if (iostat == 0_I4P .and. .not. vtk_source) call self%checkpoint%load(mesh, expression%needs(), line%cut, iostat, iomsg)
       if (iostat == 0_I4P) call sample_line(mesh, expression, line, iostat, iomsg, host)
       if (iostat == 0_I4P) call line_rows(line, self%rows)
       self%block = 0_I4P
@@ -291,7 +315,7 @@ contains
       else
          call plane%plan(mesh, points=points, iostat=iostat, iomsg=iomsg)
       endif
-      if (iostat == 0_I4P) call self%checkpoint%load(mesh, expression%needs(), plane%cut, iostat, iomsg)
+      if (iostat == 0_I4P .and. .not. vtk_source) call self%checkpoint%load(mesh, expression%needs(), plane%cut, iostat, iomsg)
       if (iostat == 0_I4P) call paint_plane(mesh, expression, plane, iostat, iomsg, host)
       if (iostat == 0_I4P) then
          if (self%show == SHOW_CONTOUR) then

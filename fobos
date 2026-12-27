@@ -31,7 +31,8 @@ BARUCH     = https://github.com/szaghi/BARUCH :: branch=main
 # pure-Fortran HDF5 (szaghi/HDFor) + deflate (zip-fortran): zero C libhdf5 or libz
 HDFor      = https://github.com/szaghi/HDFor :: branch=main
 zip-fortran = https://github.com/jacobwilliams/zip-fortran :: tag=0.8.1 :: use=sources
-# VTK XML + VTKHDF (backed by HDFor via src/hdfor/vtk_fortran_hdf5_hdfor.F90)
+# VTK XML + VTKHDF (backed by HDFor via src/hdfor/vtk_fortran_hdf5_hdfor.F90 and FoXy for XML)
+FoXy       = https://github.com/szaghi/FoXy :: branch=master
 VTKFortran = https://github.com/szaghi/VTKFortran :: branch=master
 
 [modes]
@@ -62,7 +63,7 @@ $NOFMA_NVF   = -Mnofma
 # LFortran does not preprocess .F90 by itself (--cpp) and reallocates on assignment only with --realloc-lhs-arrays
 $CSTATIC_LF  = -c --cpp --realloc-lhs-arrays -DVTKFORTRAN_USE_HDF5
 $OPTIMIZE    = -O2
-$EXDIRS      = PENF/src/tests/ PENF/src/third_party/ PENF/scripts/ PENF/docs/ BeFoR64/src/tests/ BeFoR64/src/third_party/ BeFoR64/scripts/ BeFoR64/docs/ FACE/src/tests/ FACE/src/third_party/ FACE/scripts/ FACE/docs/ StringiFor/src/tests/ StringiFor/src/third_party/ StringiFor/scripts/ StringiFor/docs/ BARUCH/src/tests/ BARUCH/src/third_party/ BARUCH/scripts/ BARUCH/docs/ BARUCH/notes/ HDFor/src/tests/ HDFor/src/tests_mpi/ HDFor/src/tools/ HDFor/src/bench/ HDFor/src/bench_mpi/ HDFor/src/mpi/ HDFor/src/third_party/ HDFor/docs/ HDFor/scripts/ zip-fortran/app/ zip-fortran/test/ zip-fortran/example/ zip-fortran/docs/ VTKFortran/src/pre-lib/ VTKFortran/src/tests/ VTKFortran/src/mpi/ VTKFortran/src/third_party/ VTKFortran/scripts/ VTKFortran/docs/ VTKFortran/references/
+$EXDIRS      = PENF/src/tests/ PENF/src/third_party/ PENF/scripts/ PENF/docs/ BeFoR64/src/tests/ BeFoR64/src/third_party/ BeFoR64/scripts/ BeFoR64/docs/ FACE/src/tests/ FACE/src/third_party/ FACE/scripts/ FACE/docs/ StringiFor/src/tests/ StringiFor/src/third_party/ StringiFor/scripts/ StringiFor/docs/ BARUCH/src/tests/ BARUCH/src/third_party/ BARUCH/scripts/ BARUCH/docs/ BARUCH/notes/ HDFor/src/tests/ HDFor/src/tests_mpi/ HDFor/src/tools/ HDFor/src/bench/ HDFor/src/bench_mpi/ HDFor/src/mpi/ HDFor/src/third_party/ HDFor/docs/ HDFor/scripts/ zip-fortran/app/ zip-fortran/test/ zip-fortran/example/ zip-fortran/docs/ FoXy/src/tests/ FoXy/src/third_party/ FoXy/scripts/ FoXy/docs/ FoXy/benchmarks/ VTKFortran/src/pre-lib/ VTKFortran/src/tests/ VTKFortran/src/mpi/ VTKFortran/src/third_party/ VTKFortran/scripts/ VTKFortran/docs/ VTKFortran/references/
 
 # main modes
 [tests-gnu]

@@ -2366,3 +2366,12 @@ returned, never stopped on.
 <<< @/examples/snippets/cb_script-script.f90{fortran}
 
 <Plot name="cb_script" svg :width="560" :height="320" />
+
+### VTK XML and VTKHDF AMR round-trip
+
+Write a multi-level `mesh_object` as a VTKHDF `OverlappingAMR` file with `write_vtk`, read it back with `read_vtk`, and
+render a mid-plane slice with contours. See [VTK XML and VTKHDF files](/guide/mesh#vtk-xml-and-vtkhdf-files).
+
+<<< @/examples/snippets/cb_vtk_amr-vtkhdf.f90{fortran}
+
+<Plot name="cb_vtk_amr" svg :width="600" :height="500" />
