@@ -24,7 +24,8 @@ use foresight_mesh_xh5f, only : STEP_LAST, xh5f_object
 use foresight_palette, only : gnuplot_color, palette_object, palette_words
 use foresight_png, only : png_write
 use foresight_surface, only : surface_object
-use foresight_volume, only : oblique_to_mesh, plane_to_mesh
+use foresight_volume, only : oblique_to_mesh, plane_to_mesh, volume_object
+use foresight_volume_render, only : raycast_volume_composite, transfer_function_object, volume_render_item
 use penf, only : I4P, R4P, R8P
 #ifdef _OPENMP
 use omp_lib, only : omp_get_max_threads
@@ -38,6 +39,7 @@ public :: mesh3d_item
 public :: parse_hex_rgb
 public :: run_scene_dsl
 public :: scene3d_object
+public :: transfer_function_object
 
 integer(I4P), parameter :: TILE_SIZE = 32_I4P !< Screen tile size in pixels (L1-cache resident).
 real(R8P),    parameter :: PI_R8     = acos(-1.0_R8P)
@@ -113,6 +115,7 @@ type :: scene3d_object
    type(camera3d_object)           :: camera
    integer(I4P)                    :: n_meshes = 0_I4P
    type(mesh3d_item),  allocatable :: meshes(:)
+   type(volume_render_item)        :: vol_item
    ! Last rendered G-buffer (exposed for volume raycaster Z-buffer interop in step 6.4)
    real(R4P),          allocatable :: last_zbuf(:,:)    !< Linear view-space depth `(W, H)` (`Z_INF` on bg).
    real(R4P),          allocatable :: last_rgb(:,:,:)   !< Opaque shaded RGB `(3, W, H)` in `0..1`.
@@ -124,6 +127,7 @@ type :: scene3d_object
       procedure, pass(self) :: add_isosurface  !< Add an `isosurface_object` (solid or scalar-colored).
       procedure, pass(self) :: add_plane       !< Add an axis-aligned `mesh_plane` as a colored 3D sheet.
       procedure, pass(self) :: add_oblique     !< Add an arbitrary `mesh_oblique_plane` as a colored 3D sheet.
+      procedure, pass(self) :: add_volume      !< Attach a 3D translucent `volume_object` for direct raycasting.
       procedure, pass(self) :: render_opaque   !< Rasterize opaque meshes into `rgb(3,w,h)` and `zbuf(w,h)`.
       procedure, pass(self) :: render          !< Render full scene into 8-bit `rgba(4, width, height)`.
       procedure, pass(self) :: save            !< Render scene and write standalone PNG via `png_write`.
@@ -182,6 +186,7 @@ contains
    class(scene3d_object), intent(inout) :: self !< Scene.
 
    self%n_meshes = 0_I4P
+   call self%vol_item%free()
    if (allocated(self%meshes)) deallocate(self%meshes)
    if (allocated(self%last_zbuf)) deallocate(self%last_zbuf)
    if (allocated(self%last_rgb)) deallocate(self%last_rgb)
@@ -363,6 +368,26 @@ contains
       call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc)
    endif
    endsubroutine add_oblique
+
+   subroutine add_volume(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
+                         cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only)
+   !< Attach a 3D translucent `volume_object` to `self` for direct volume raycasting composited against the Z-buffer.
+   class(scene3d_object),          intent(inout)        :: self
+   type(volume_object),            intent(in)           :: vol
+   type(transfer_function_object), intent(in)           :: tf
+   real(R8P),                      intent(in), optional :: sample_step
+   logical,                        intent(in), optional :: shade
+   real(R8P),                      intent(in), optional :: ambient, diffuse, specular, shininess
+   logical,                        intent(in), optional :: jitter
+   logical,                        intent(in), optional :: cutaway
+   integer(I4P),                   intent(in), optional :: cutaway_axis
+   real(R8P),                      intent(in), optional :: cutaway_angle
+   logical,                        intent(in), optional :: cutaway_bow_only
+
+   call self%vol_item%setup(vol, tf, sample_step=sample_step, shade=shade, ambient=ambient, diffuse=diffuse, &
+                            specular=specular, shininess=shininess, jitter=jitter, cutaway=cutaway, &
+                            cutaway_axis=cutaway_axis, cutaway_angle=cutaway_angle, cutaway_bow_only=cutaway_bow_only)
+   endsubroutine add_volume
 
    subroutine render_opaque(self, w, h, rgb, zbuf)
    !< Rasterize all opaque triangle meshes at resolution `(w, h)` into `rgb(3, w, h)` (`0..1`) and `zbuf(w, h)`.
@@ -647,7 +672,11 @@ contains
          hvec = lkey + vdir
          hvec = hvec / max(sqrt(sum(hvec * hvec)), 1.0e-20_R4P)
          ndh = max(0.0_R4P, dot_product(nvec, hvec))
-         spec_v = spc * (ndh**shi) * merge(1.0_R4P, 0.0_R4P, ndl1 > 0.0_R4P)
+         if (ndl1 > 0.0_R4P .and. ndh > 1.0e-3_R4P) then
+            spec_v = spc * (ndh**shi)
+         else
+            spec_v = 0.0_R4P
+         endif
 
          r_c = abuf(1, px, py) * (amb * ao + dif * (0.78_R4P * ndl1 + 0.22_R4P * ndl2) * (0.5_R4P + 0.5_R4P * ao) + &
                                   0.08_R4P * rim) + spec_v
@@ -686,6 +715,11 @@ contains
    endif
 
    call self%render_opaque(rw, rh, rgb, zbuf)
+   if (self%vol_item%active) then
+      call raycast_volume_composite(self%vol_item, self%camera%position, self%camera%right, self%camera%cam_up, &
+                                    self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
+                                    self%camera%eff_ortho, self%camera%eff_near, rw, rh, rgb, zbuf)
+   endif
 
    allocate(rgba(4, w, h))
    if (self%ssaa) then
@@ -810,7 +844,8 @@ contains
       has_s = scene%meshes(m)%mat%use_scalar .and. allocated(scene%meshes(m)%scalars)
       allocate(vx(nv), vy(nv), vz(nv), vnx(nv), vny(nv), vnz(nv))
 
-      !$omp parallel do default(none) shared(nv, scene, m, cx, cy, cz, rx, ry, rz, ux, uy, uz, fx, fy, fz, vx, vy, vz, vnx, vny, vnz) &
+      !$omp parallel do default(none) &
+      !$omp shared(nv, scene, m, cx, cy, cz, rx, ry, rz, ux, uy, uz, fx, fy, fz, vx, vy, vz, vnx, vny, vnz) &
       !$omp private(iv) schedule(static)
       do iv = 1_I4P, nv
          vx(iv)  = (scene%meshes(m)%vertices(1, iv) - cx) * rx + &
@@ -1016,6 +1051,10 @@ contains
    type(mesh_object)                          :: mesh
    type(mesh_plane)                           :: mpl
    type(mesh_oblique_plane)                   :: opl
+   type(volume_object)                        :: dvol
+   type(transfer_function_object)             :: dtf
+   real(R8P)                                  :: vsp, vcut_ang, vsmp, vmlo(3), vmhi(3), vgmax
+   logical                                    :: vcut, viris
 
    iostat = 0_I4P
    iomsg = ''
@@ -1246,6 +1285,44 @@ contains
          call sc%save(out_file, iostat, iomsg)
          if (iostat /= 0_I4P) return
          rendered = .true.
+
+      case ('volume')
+         path = '' ; fexpr = '' ; pal = 'magma' ; vsp = 0.0_R8P ; vsmp = 0.5_R8P ; vcut = .false. ; vcut_ang = 90.0_R8P
+         viris = .true.
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('mesh')     ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('field')    ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('palette')  ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('spacing')  ; vsp = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('step')     ; vsmp = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('cutaway')
+               vcut = .true. ; i = i + 1_I4P
+               if (i <= nw) then
+                  if (is_numeric_word(words(i))) then
+                     vcut_ang = parse_num(words(i), iostat, iomsg) ; i = i + 1_I4P
+                  endif
+               endif
+            case ('linear')   ; viris = .false. ; i = i + 1_I4P
+            case default ; i = i + 1_I4P
+            endselect
+            if (iostat /= 0_I4P) return
+         enddo
+         call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+         call mesh%bounds(vmlo, vmhi)
+         if (vsp <= 0.0_R8P) vsp = maxval(vmhi - vmlo) / 64.0_R8P
+         call dvol%pool_mesh(mesh, fexpr, vmlo, vmhi, [vsp, vsp, vsp], iostat, iomsg, mode='max')
+         if (iostat /= 0_I4P) return
+         vgmax = dvol%percentile(99.8_R8P, positive_only=.true.)
+         call dvol%to_u8(max(vgmax, 1.0e-12_R8P), k_log=20.0_R8P)
+         if (viris) then
+            call dtf%set_iris_shock_preset(palette=pal)
+         else
+            call dtf%init(palette=pal, unit_distance=0.25_R8P)
+            call dtf%set_piecewise([0.0_R8P, 0.2_R8P, 1.0_R8P], [0.0_R8P, 0.05_R8P, 0.6_R8P])
+         endif
+         call sc%add_volume(dvol, dtf, sample_step=vsmp, cutaway=vcut, cutaway_angle=vcut_ang, cutaway_bow_only=.false.)
 
       case default
          iostat = 1_I4P ; iomsg = 'scene: unknown directive "'//trim(words(1))//'"' ; return

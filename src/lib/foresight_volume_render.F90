@@ -1,0 +1,613 @@
+!< foresight_volume_render, direct 3D volume raycaster with Z-buffer interop, Gaussian bands, brick skipping, and cutaway.
+module foresight_volume_render
+!< foresight_volume_render, direct 3D volume raycaster with Z-buffer interop, Gaussian bands, brick skipping, and cutaway.
+!<
+!< Renders translucent 3D scalar volumes (`volume_object`) composited front-to-back over an opaque Z-buffer (`rgb`, `zbuf`)
+!< produced by `foresight_render3d`:
+!< - Piecewise-linear + Gaussian-band opacity transfer functions (`transfer_function_object`), including IRIS's exact
+!<   5-band magma shock preset (`set_iris_shock_preset`) and Beer-Lambert extinction mode (`set_extinction`).
+!< - 8x8x8 brick max-value acceleration structure with 3D slab empty-space skipping.
+!< - Exact opaque Z-buffer termination (`t_end = min(t_exit, zbuf / cos_theta)`) guaranteeing zero bleed-through behind
+!<   opaque STL bodies and Q-criterion isosurfaces.
+!< - Soft 3D gradient Blinn-Phong shading, deterministic per-pixel ray jitter (thread-count invariant), and zero-trig
+!<   camera-azimuth wedge cutaway (optionally restricted to `vol%bow_band`).
+use foresight_palette, only : palette_object, palette_words
+use foresight_volume, only : volume_object
+use penf, only : I1P, I4P, I8P, R4P, R8P
+
+implicit none
+private
+public :: raycast_volume_composite
+public :: transfer_function_object
+public :: volume_render_item
+
+integer(I4P), parameter :: BRICK_SIZE = 8_I4P !< Empty-space skipping brick width [voxels].
+real(R8P),    parameter :: PI_R8      = acos(-1.0_R8P)
+real(R4P),    parameter :: Z_INF      = 1.0e30_R4P
+
+type :: transfer_function_object
+   !< 256-entry color + Beer-Lambert opacity/extinction transfer function.
+   real(R4P)    :: lut_rgb(3, 0:255) = 0.0_R4P  !< RGB color (`0..1`) per 8-bit value `0..255`.
+   real(R4P)    :: lut_alpha(0:255)  = 0.0_R4P  !< Opacity at `unit_distance` (`0..1`).
+   real(R4P)    :: lut_sigma(0:255)  = 0.0_R4P  !< Precomputed Beer-Lambert extinction `-ln(1-alpha)/unit_distance`.
+   real(R4P)    :: unit_distance     = 0.06_R4P !< Reference optical distance (IRIS default `0.06`).
+   integer(I4P) :: min_visible_u8    = 256_I4P  !< Lowest index `0..255` with `lut_sigma > 0` (for brick skip).
+   contains
+      procedure, pass(self) :: init                  !< Initialize palette and linear ramp.
+      procedure, pass(self) :: set_palette           !< Populate `lut_rgb` from any named foresight palette.
+      procedure, pass(self) :: set_piecewise         !< Set piecewise-linear opacity knots over `[0, 1]`.
+      procedure, pass(self) :: add_gaussian_band     !< Overlay a Gaussian opacity band `max(op, peak*exp(...))`.
+      procedure, pass(self) :: set_iris_shock_preset !< Configure IRIS's 5-band magma shock transfer function.
+      procedure, pass(self) :: set_extinction        !< Set direct linear Beer-Lambert extinction `sigma(u8)`.
+      procedure, pass(self) :: update_extinction     !< Recompute `lut_sigma` and `min_visible_u8` from `lut_alpha`.
+endtype transfer_function_object
+
+type :: volume_render_item
+   !< Volume data + transfer function + shading/cutaway parameters + brick max acceleration grid.
+   logical                         :: active = .false.
+   integer(I4P)                    :: nx = 0_I4P, ny = 0_I4P, nz = 0_I4P
+   real(R4P)                       :: lo(3) = 0.0_R4P, hi(3) = 0.0_R4P, spacing(3) = 1.0_R4P, inv_sp(3) = 1.0_R4P
+   integer(I1P),       allocatable :: u8(:,:,:)        !< Unsigned 8-bit volume `(nx, ny, nz)`.
+   logical,            allocatable :: bow_band(:,:,:)  !< Optional bow-shock band mask.
+   logical                         :: has_bow = .false.
+   integer(I4P)                    :: nbx = 0_I4P, nby = 0_I4P, nbz = 0_I4P
+   integer(I4P),       allocatable :: brick_max(:,:,:) !< Max `u8` per 8x8x8 brick (padded for trilinear footprint).
+   type(transfer_function_object)  :: tf
+   real(R4P)                       :: sample_step      = 0.5_R4P  !< Step size in voxels (e.g. `0.5`, HQ `0.25`).
+   logical                         :: shade            = .true.   !< Enable 3D gradient shading.
+   real(R4P)                       :: ambient          = 0.50_R4P !< IRIS VTK ambient.
+   real(R4P)                       :: diffuse          = 0.55_R4P !< IRIS VTK diffuse.
+   real(R4P)                       :: specular         = 0.12_R4P !< IRIS VTK specular.
+   real(R4P)                       :: shininess        = 20.0_R4P !< IRIS VTK specular power.
+   logical                         :: jitter           = .true.   !< Deterministic per-pixel ray start jitter.
+   logical                         :: cutaway          = .false.  !< Enable camera-azimuth wedge cutaway.
+   integer(I4P)                    :: cutaway_axis     = 1_I4P    !< Symmetry axis (`1=x`, `2=y`, `3=z`).
+   real(R4P)                       :: cutaway_angle    = 90.0_R4P !< Full wedge opening angle [deg].
+   logical                         :: cutaway_bow_only = .true.   !< Apply cutaway only where `bow_band` is true.
+   contains
+      procedure, pass(self) :: free  !< Release volume copy and brick grid.
+      procedure, pass(self) :: setup !< Populate from `volume_object` and build 8x8x8 brick acceleration grid.
+endtype volume_render_item
+
+contains
+   subroutine init(self, palette, unit_distance)
+   !< Initialize transfer function with named palette (default `'magma'`) and zero opacity.
+   class(transfer_function_object), intent(inout)        :: self
+   character(len=*),                intent(in), optional :: palette
+   real(R8P),                       intent(in), optional :: unit_distance
+   character(len=:), allocatable                         :: pname
+
+   pname = 'magma'
+   if (present(palette)) then
+      if (len_trim(palette) > 0) pname = trim(palette)
+   endif
+   call self%set_palette(pname)
+   self%lut_alpha = 0.0_R4P
+   self%unit_distance = 0.06_R4P
+   if (present(unit_distance)) self%unit_distance = real(max(unit_distance, 1.0e-6_R8P), R4P)
+   call self%update_extinction()
+   endsubroutine init
+
+   subroutine set_palette(self, palette)
+   !< Populate 256-entry `lut_rgb` from any named `foresight` palette.
+   class(transfer_function_object), intent(inout) :: self
+   character(len=*),                intent(in)    :: palette
+   type(palette_object)                           :: pal
+   character(len=:), allocatable                  :: err
+   integer(I4P)                                   :: i
+   real(R8P)                                      :: c(3)
+
+   call palette_words(trim(palette), pal, err)
+   do i = 0_I4P, 255_I4P
+      c = pal%rgb1(real(i, R8P) / 255.0_R8P)
+      self%lut_rgb(:, i) = real(c, R4P)
+   enddo
+   endsubroutine set_palette
+
+   pure subroutine set_piecewise(self, knots_x, knots_op)
+   !< Set piecewise-linear opacity transfer function over normalized scalar `x in [0, 1]`.
+   class(transfer_function_object), intent(inout) :: self
+   real(R8P),                       intent(in)    :: knots_x(:), knots_op(:)
+   integer(I4P)                                   :: nk, i, k
+   real(R8P)                                      :: x, t, op
+
+   nk = min(size(knots_x, kind=I4P), size(knots_op, kind=I4P))
+   if (nk < 1_I4P) return
+   do i = 0_I4P, 255_I4P
+      x = real(i, R8P) / 255.0_R8P
+      if (x <= knots_x(1)) then
+         op = knots_op(1)
+      elseif (x >= knots_x(nk)) then
+         op = knots_op(nk)
+      else
+         op = knots_op(nk)
+         do k = 1_I4P, nk - 1_I4P
+            if (x >= knots_x(k) .and. x <= knots_x(k + 1_I4P)) then
+               t = (x - knots_x(k)) / max(knots_x(k + 1_I4P) - knots_x(k), 1.0e-30_R8P)
+               op = (1.0_R8P - t) * knots_op(k) + t * knots_op(k + 1_I4P)
+               exit
+            endif
+         enddo
+      endif
+      self%lut_alpha(i) = real(min(max(op, 0.0_R8P), 0.9999_R8P), R4P)
+   enddo
+   call self%update_extinction()
+   endsubroutine set_piecewise
+
+   pure subroutine add_gaussian_band(self, center, peak, width)
+   !< Overlay a contour-like Gaussian opacity band `max(op, peak * exp(-0.5*((x - center)/width)^2))`.
+   class(transfer_function_object), intent(inout) :: self
+   real(R8P),                       intent(in)    :: center, peak, width
+   integer(I4P)                                   :: i
+   real(R8P)                                      :: x, g
+
+   if (width <= 0.0_R8P) return
+   do i = 0_I4P, 255_I4P
+      x = real(i, R8P) / 255.0_R8P
+      g = peak * exp(-0.5_R8P * ((x - center) / width)**2)
+      self%lut_alpha(i) = max(self%lut_alpha(i), real(min(max(g, 0.0_R8P), 0.9999_R8P), R4P))
+   enddo
+   call self%update_extinction()
+   endsubroutine add_gaussian_band
+
+   subroutine set_iris_shock_preset(self, palette, unit_distance)
+   !< Configure IRIS's exact 5-band magma shock transfer function (`album3d_volume_render.py`).
+   class(transfer_function_object), intent(inout)        :: self
+   character(len=*),                intent(in), optional :: palette
+   real(R8P),                       intent(in), optional :: unit_distance
+   real(R8P), parameter :: BANDS(5) = [0.50_R8P, 0.60_R8P, 0.70_R8P, 0.80_R8P, 0.90_R8P]
+   integer(I4P)         :: k
+
+   call self%init(palette=palette, unit_distance=unit_distance)
+   call self%set_piecewise([0.0_R8P, 0.42_R8P, 0.72_R8P, 1.0_R8P], [0.0_R8P, 0.0_R8P, 0.08_R8P, 0.50_R8P])
+   do k = 1_I4P, 5_I4P
+      call self%add_gaussian_band(BANDS(k), 0.75_R8P, 0.012_R8P)
+   enddo
+   endsubroutine set_iris_shock_preset
+
+   subroutine set_extinction(self, sigma_max, palette)
+   !< Configure exact linear Beer-Lambert extinction `sigma(u8) = sigma_max * (u8 / 255)` (ideal for analytic slabs).
+   class(transfer_function_object), intent(inout)        :: self
+   real(R8P),                       intent(in)           :: sigma_max
+   character(len=*),                intent(in), optional :: palette
+   integer(I4P)                                          :: i
+   real(R8P)                                             :: s
+
+   call self%init(palette=palette, unit_distance=1.0_R8P)
+   self%min_visible_u8 = 256_I4P
+   do i = 0_I4P, 255_I4P
+      s = max(sigma_max, 0.0_R8P) * real(i, R8P) / 255.0_R8P
+      self%lut_sigma(i) = real(s, R4P)
+      self%lut_alpha(i) = real(1.0_R8P - exp(-s), R4P)
+      if (self%lut_sigma(i) > 1.0e-6_R4P .and. self%min_visible_u8 > i) self%min_visible_u8 = i
+   enddo
+   endsubroutine set_extinction
+
+   pure subroutine update_extinction(self)
+   !< Precompute `lut_sigma(i) = -ln(1 - lut_alpha(i)) / unit_distance` and `min_visible_u8`.
+   class(transfer_function_object), intent(inout) :: self
+   integer(I4P)                                   :: i
+   real(R4P)                                      :: inv_d, a
+
+   inv_d = 1.0_R4P / max(self%unit_distance, 1.0e-6_R4P)
+   self%min_visible_u8 = 256_I4P
+   do i = 0_I4P, 255_I4P
+      a = min(max(self%lut_alpha(i), 0.0_R4P), 0.9999_R4P)
+      if (a > 1.0e-5_R4P) then
+         self%lut_sigma(i) = -log(1.0_R4P - a) * inv_d
+         if (self%min_visible_u8 > i) self%min_visible_u8 = i
+      else
+         self%lut_sigma(i) = 0.0_R4P
+      endif
+   enddo
+   endsubroutine update_extinction
+
+   pure subroutine free(self)
+   !< Release volume buffers and brick acceleration grid.
+   class(volume_render_item), intent(inout) :: self
+
+   self%active = .false.
+   self%has_bow = .false.
+   self%nx = 0_I4P ; self%ny = 0_I4P ; self%nz = 0_I4P
+   if (allocated(self%u8)) deallocate(self%u8)
+   if (allocated(self%bow_band)) deallocate(self%bow_band)
+   if (allocated(self%brick_max)) deallocate(self%brick_max)
+   endsubroutine free
+
+   subroutine setup(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
+                    cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only)
+   !< Load `vol` (`u8` if allocated, else linearly quantized `v`), attach `tf`, and build 8x8x8 brick max grid.
+   class(volume_render_item),      intent(inout)        :: self
+   type(volume_object),            intent(in)           :: vol
+   type(transfer_function_object), intent(in)           :: tf
+   real(R8P),                      intent(in), optional :: sample_step
+   logical,                        intent(in), optional :: shade
+   real(R8P),                      intent(in), optional :: ambient, diffuse, specular, shininess
+   logical,                        intent(in), optional :: jitter
+   logical,                        intent(in), optional :: cutaway
+   integer(I4P),                   intent(in), optional :: cutaway_axis
+   real(R8P),                      intent(in), optional :: cutaway_angle
+   logical,                        intent(in), optional :: cutaway_bow_only
+   integer(I4P)                                         :: nx, ny, nz, bx, by, bz, i0, i1, j0, j1, k0, k1, i, j, k, mx, v8
+   real(R4P)                                            :: vmax, inv_v
+
+   call self%free()
+   if (allocated(vol%u8)) then
+      nx = size(vol%u8, 1, kind=I4P)
+      ny = size(vol%u8, 2, kind=I4P)
+      nz = size(vol%u8, 3, kind=I4P)
+      if (nx < 2_I4P .or. ny < 2_I4P .or. nz < 2_I4P) return
+      allocate(self%u8(nx, ny, nz))
+      self%u8 = vol%u8
+   elseif (allocated(vol%v)) then
+      nx = size(vol%v, 1, kind=I4P)
+      ny = size(vol%v, 2, kind=I4P)
+      nz = size(vol%v, 3, kind=I4P)
+      if (nx < 2_I4P .or. ny < 2_I4P .or. nz < 2_I4P) return
+      vmax = max(maxval(vol%v), 1.0e-30_R4P)
+      inv_v = 255.0_R4P / vmax
+      allocate(self%u8(nx, ny, nz))
+      do k = 1_I4P, nz
+         do j = 1_I4P, ny
+            do i = 1_I4P, nx
+               v8 = min(255_I4P, max(0_I4P, nint(vol%v(i, j, k) * inv_v, I4P)))
+               self%u8(i, j, k) = int(merge(v8 - 256_I4P, v8, v8 > 127_I4P), I1P)
+            enddo
+         enddo
+      enddo
+   else
+      return
+   endif
+
+   self%nx = nx ; self%ny = ny ; self%nz = nz
+   self%lo = real(vol%lo, R4P)
+   self%spacing = real(vol%spacing, R4P)
+   self%hi = self%lo + real([nx, ny, nz], R4P) * self%spacing
+   self%inv_sp = 1.0_R4P / max(self%spacing, 1.0e-30_R4P)
+   self%tf = tf
+
+   if (allocated(vol%bow_band)) then
+      if (size(vol%bow_band, 1, kind=I4P) == nx .and. size(vol%bow_band, 2, kind=I4P) == ny .and. &
+          size(vol%bow_band, 3, kind=I4P) == nz) then
+         allocate(self%bow_band(nx, ny, nz))
+         self%bow_band = vol%bow_band
+         self%has_bow = .true.
+      endif
+   endif
+
+   self%sample_step = 0.5_R4P ; if (present(sample_step)) self%sample_step = real(max(sample_step, 0.05_R8P), R4P)
+   self%shade = .true. ; if (present(shade)) self%shade = shade
+   if (present(ambient)) self%ambient = real(ambient, R4P)
+   if (present(diffuse)) self%diffuse = real(diffuse, R4P)
+   if (present(specular)) self%specular = real(specular, R4P)
+   if (present(shininess)) self%shininess = real(shininess, R4P)
+   self%jitter = .true. ; if (present(jitter)) self%jitter = jitter
+   self%cutaway = .false. ; if (present(cutaway)) self%cutaway = cutaway
+   self%cutaway_axis = 1_I4P ; if (present(cutaway_axis)) self%cutaway_axis = min(max(cutaway_axis, 1_I4P), 3_I4P)
+   self%cutaway_angle = 90.0_R4P ; if (present(cutaway_angle)) self%cutaway_angle = real(max(cutaway_angle, 0.0_R8P), R4P)
+   self%cutaway_bow_only = self%has_bow
+   if (present(cutaway_bow_only)) self%cutaway_bow_only = cutaway_bow_only .and. self%has_bow
+
+   ! Build 8x8x8 brick max-value grid (padded by +1 voxel to cover trilinear footprint safely)
+   self%nbx = (nx + BRICK_SIZE - 1_I4P) / BRICK_SIZE
+   self%nby = (ny + BRICK_SIZE - 1_I4P) / BRICK_SIZE
+   self%nbz = (nz + BRICK_SIZE - 1_I4P) / BRICK_SIZE
+   allocate(self%brick_max(self%nbx, self%nby, self%nbz))
+   !$omp parallel do default(none) shared(self, nx, ny, nz) private(bx, by, bz, i0, i1, j0, j1, k0, k1, i, j, k, mx, v8) &
+   !$omp schedule(static)
+   do bz = 1_I4P, self%nbz
+      k0 = max(1_I4P, (bz - 1_I4P) * BRICK_SIZE)
+      k1 = min(nz, bz * BRICK_SIZE + 1_I4P)
+      do by = 1_I4P, self%nby
+         j0 = max(1_I4P, (by - 1_I4P) * BRICK_SIZE)
+         j1 = min(ny, by * BRICK_SIZE + 1_I4P)
+         do bx = 1_I4P, self%nbx
+            i0 = max(1_I4P, (bx - 1_I4P) * BRICK_SIZE)
+            i1 = min(nx, bx * BRICK_SIZE + 1_I4P)
+            mx = 0_I4P
+            do k = k0, k1
+               do j = j0, j1
+                  do i = i0, i1
+                     v8 = iand(int(self%u8(i, j, k), I4P), 255_I4P)
+                     if (v8 > mx) mx = v8
+                  enddo
+               enddo
+            enddo
+            self%brick_max(bx, by, bz) = mx
+         enddo
+      enddo
+   enddo
+   !$omp end parallel do
+   self%active = .true.
+   endsubroutine setup
+
+   subroutine raycast_volume_composite(vol, cam_pos, cam_right, cam_up, cam_fwd, fov_deg, is_ortho, ortho_scale, eff_near, &
+                                       w, h, rgb, zbuf)
+   !< Direct front-to-back volume raycaster compositing `vol` over opaque `(rgb, zbuf)` with exact Z-buffer termination.
+   !<
+   !< OpenMP-parallel over image rows (`default(none)`, `schedule(dynamic, 4)`), 100% bit-identical across thread counts.
+   type(volume_render_item), intent(in)    :: vol
+   real(R8P),                intent(in)    :: cam_pos(3), cam_right(3), cam_up(3), cam_fwd(3)
+   real(R8P),                intent(in)    :: fov_deg, ortho_scale, eff_near
+   logical,                  intent(in)    :: is_ortho
+   integer(I4P),             intent(in)    :: w, h
+   real(R4P),                intent(inout) :: rgb(3, w, h)
+   real(R4P),                intent(in)    :: zbuf(w, h)
+   real(R4P)                               :: cpos(3), cr(3), cu(3), cf(3), zn, hw, hh, inv_fy, inv_so
+   real(R4P)                               :: step_w, vlo(3), vhi(3), vsp(3), inv_sp(3), bsize_w(3)
+   real(R4P)                               :: lkey_w(3), cam_az(2), cos_cut, c_axis_c(2)
+   integer(I4P)                            :: nx, ny, nz, nbx, nby, nbz, min_vis, cut_a1, cut_a2
+   logical                                 :: do_shade, do_jit, do_cut, cut_bow
+   ! Thread-private loop variables
+   integer(I4P)                            :: px, py, i0, j0, k0, i1, j1, k1, bx, by, bz, lut_i, nsteps, st
+   integer(I4P)                            :: ic, jc, kc, im, ip, jm, jp, km, kp
+   real(R4P)                               :: sx, sy, ro(3), rd(3), inv_rd(3), cos_th, t_op, t_en, t_ex, t_st, t_ed
+   real(R4P)                               :: t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, t, t_next, dt, t_skip
+   real(R4P)                               :: acc_r, acc_g, acc_b, acc_a, one_ma, p(3), fx, fy, fz, tx, ty, tz
+   real(R4P)                               :: s000, s100, s010, s110, s001, s101, s011, s111, sval, sig, alpha_s
+   real(R4P)                               :: c_s(3), gx, gy, gz, g2, inv_g, ndl, hvec(3), ndh, shade_f, spec_f
+   real(R4P)                               :: jit_f, u_c, v_c, r_uv, b_ex_x, b_ex_y, b_ex_z, blo_w(3), bhi_w(3)
+   integer(I4P)                            :: hval
+   integer(I8P)                            :: h64
+
+   if (.not. vol%active .or. vol%tf%min_visible_u8 > 255_I4P) return
+
+   nx = vol%nx ; ny = vol%ny ; nz = vol%nz
+   nbx = vol%nbx ; nby = vol%nby ; nbz = vol%nbz
+   vlo = vol%lo ; vhi = vol%hi ; vsp = vol%spacing ; inv_sp = vol%inv_sp
+   bsize_w = real(BRICK_SIZE, R4P) * vsp
+   min_vis = vol%tf%min_visible_u8
+   step_w = vol%sample_step * minval(vsp)
+
+   cpos = real(cam_pos, R4P)
+   cr = real(cam_right, R4P) ; cu = real(cam_up, R4P) ; cf = real(cam_fwd, R4P)
+   zn = real(eff_near, R4P)
+   hw = 0.5_R4P * real(w, R4P) ; hh = 0.5_R4P * real(h, R4P)
+   inv_fy = real(tan(0.5_R8P * min(max(fov_deg, 1.0_R8P), 170.0_R8P) * PI_R8 / 180.0_R8P) / (0.5_R8P * real(h, R8P)), R4P)
+   inv_so = real(max(ortho_scale, 1.0e-12_R8P) / (0.5_R8P * real(h, R8P)), R4P)
+
+   ! Key light direction in world space (matches render3d studio upper-right key light)
+   lkey_w = 0.42_R4P * cr + 0.55_R4P * cu - 0.72_R4P * cf
+   lkey_w = lkey_w / max(sqrt(sum(lkey_w * lkey_w)), 1.0e-20_R4P)
+
+   do_shade = vol%shade
+   do_jit = vol%jitter
+   do_cut = vol%cutaway .and. vol%cutaway_angle > 0.0_R4P
+   cut_bow = vol%cutaway_bow_only .and. vol%has_bow
+   select case (vol%cutaway_axis)
+   case (1_I4P) ; cut_a1 = 2_I4P ; cut_a2 = 3_I4P
+   case (2_I4P) ; cut_a1 = 1_I4P ; cut_a2 = 3_I4P
+   case default ; cut_a1 = 1_I4P ; cut_a2 = 2_I4P
+   endselect
+   c_axis_c = 0.0_R4P
+   cam_az = [cpos(cut_a1) - c_axis_c(1), cpos(cut_a2) - c_axis_c(2)]
+   r_uv = sqrt(cam_az(1) * cam_az(1) + cam_az(2) * cam_az(2))
+   if (r_uv > 1.0e-12_R4P) then
+      cam_az = cam_az / r_uv
+   else
+      cam_az = [1.0_R4P, 0.0_R4P]
+   endif
+   cos_cut = real(cos(0.5_R8P * real(vol%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
+
+   !$omp parallel do default(none) &
+   !$omp shared(w, h, rgb, zbuf, vol, nx, ny, nz, nbx, nby, nbz, vlo, vhi, vsp, inv_sp, bsize_w, min_vis, step_w, &
+   !$omp        cpos, cr, cu, cf, zn, hw, hh, inv_fy, inv_so, is_ortho, lkey_w, do_shade, do_jit, do_cut, cut_bow, &
+   !$omp        cut_a1, cut_a2, cam_az, cos_cut, c_axis_c) &
+   !$omp private(px, py, sx, sy, ro, rd, inv_rd, cos_th, t_op, t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, &
+   !$omp         t_en, t_ex, t_st, t_ed, acc_r, acc_g, acc_b, acc_a, one_ma, hval, h64, jit_f, t, t_next, dt, p, &
+   !$omp         fx, fy, fz, bx, by, bz, blo_w, bhi_w, b_ex_x, b_ex_y, b_ex_z, t_skip, i0, j0, k0, i1, j1, k1, &
+   !$omp         tx, ty, tz, s000, s100, s010, s110, s001, s101, s011, s111, sval, lut_i, sig, alpha_s, c_s, &
+   !$omp         ic, jc, kc, im, ip, jm, jp, km, kp, gx, gy, gz, g2, inv_g, ndl, hvec, ndh, shade_f, spec_f, &
+   !$omp         u_c, v_c, r_uv, nsteps, st) &
+   !$omp schedule(dynamic, 4)
+   do py = 1_I4P, h
+      sy = hh - (real(py, R4P) - 0.5_R4P)
+      do px = 1_I4P, w
+         sx = (real(px, R4P) - 0.5_R4P) - hw
+         if (is_ortho) then
+            ro = cpos + (sx * inv_so) * cr + (sy * inv_so) * cu
+            rd = cf
+            cos_th = 1.0_R4P
+         else
+            ro = cpos
+            rd = (sx * inv_fy) * cr + (sy * inv_fy) * cu + cf
+            cos_th = 1.0_R4P / sqrt(rd(1) * rd(1) + rd(2) * rd(2) + rd(3) * rd(3))
+            rd = rd * cos_th
+         endif
+
+         ! Ray-AABB intersection with [vlo, vhi] (safe against rd == 0 under -Ktrap=fp / -ffpe-trap=zero)
+         if (abs(rd(1)) > 1.0e-12_R4P) then
+            inv_rd(1) = 1.0_R4P / rd(1)
+            t0x = (vlo(1) - ro(1)) * inv_rd(1) ; t1x = (vhi(1) - ro(1)) * inv_rd(1)
+         else
+            inv_rd(1) = 0.0_R4P
+            if (ro(1) < vlo(1) .or. ro(1) > vhi(1)) cycle
+            t0x = -Z_INF ; t1x = Z_INF
+         endif
+         if (abs(rd(2)) > 1.0e-12_R4P) then
+            inv_rd(2) = 1.0_R4P / rd(2)
+            t0y = (vlo(2) - ro(2)) * inv_rd(2) ; t1y = (vhi(2) - ro(2)) * inv_rd(2)
+         else
+            inv_rd(2) = 0.0_R4P
+            if (ro(2) < vlo(2) .or. ro(2) > vhi(2)) cycle
+            t0y = -Z_INF ; t1y = Z_INF
+         endif
+         if (abs(rd(3)) > 1.0e-12_R4P) then
+            inv_rd(3) = 1.0_R4P / rd(3)
+            t0z = (vlo(3) - ro(3)) * inv_rd(3) ; t1z = (vhi(3) - ro(3)) * inv_rd(3)
+         else
+            inv_rd(3) = 0.0_R4P
+            if (ro(3) < vlo(3) .or. ro(3) > vhi(3)) cycle
+            t0z = -Z_INF ; t1z = Z_INF
+         endif
+         tmin = max(min(t0x, t1x), max(min(t0y, t1y), min(t0z, t1z)))
+         tmax = min(max(t0x, t1x), min(max(t0y, t1y), max(t0z, t1z)))
+         if (tmax <= tmin .or. tmax <= zn) cycle
+
+         ! Exact Z-buffer termination: never march past opaque geometry!
+         if (zbuf(px, py) < Z_INF * 0.5_R4P) then
+            t_op = zbuf(px, py) / cos_th
+         else
+            t_op = Z_INF
+         endif
+         t_st = max(tmin, zn)
+         t_ed = min(tmax, t_op)
+         if (t_ed <= t_st + 1.0e-6_R4P) cycle
+
+         acc_r = 0.0_R4P ; acc_g = 0.0_R4P ; acc_b = 0.0_R4P ; acc_a = 0.0_R4P
+
+         ! Deterministic per-pixel hash jitter (overflow-free 64-bit SplitMix, thread-count invariant)
+         if (do_jit) then
+            h64 = ieor(int(px, I8P) * 73856093_I8P, int(py, I8P) * 19349663_I8P)
+            h64 = ieor(h64, ishft(h64, -13_I4P))
+            h64 = mod(abs(h64) * 2654435761_I8P, 2147483647_I8P)
+            hval = int(iand(ieor(h64, ishft(h64, -11_I4P)), 65535_I8P), I4P)
+            jit_f = (real(hval, R4P) + 0.5_R4P) / 65536.0_R4P
+         else
+            jit_f = 0.5_R4P
+         endif
+
+         t = t_st
+         nsteps = int((t_ed - t_st) / step_w, I4P) + 4_I4P
+         st = 0_I4P
+         do while (t < t_ed .and. st < nsteps)
+            st = st + 1_I4P
+            if (st == 1_I4P) then
+               t_next = min(t + jit_f * step_w, t_ed)
+            else
+               t_next = min(t + step_w, t_ed)
+            endif
+            dt = t_next - t
+            if (dt <= 1.0e-7_R4P) exit
+
+            ! Sample at midpoint of interval [t, t_next]
+            p = ro + (t + 0.5_R4P * dt) * rd
+            fx = (p(1) - vlo(1)) * inv_sp(1)
+            fy = (p(2) - vlo(2)) * inv_sp(2)
+            fz = (p(3) - vlo(3)) * inv_sp(3)
+
+            ! 8x8x8 brick empty-space skip
+            bx = min(max(int(floor(fx), I4P) / BRICK_SIZE + 1_I4P, 1_I4P), nbx)
+            by = min(max(int(floor(fy), I4P) / BRICK_SIZE + 1_I4P, 1_I4P), nby)
+            bz = min(max(int(floor(fz), I4P) / BRICK_SIZE + 1_I4P, 1_I4P), nbz)
+            if (vol%brick_max(bx, by, bz) < min_vis) then
+               blo_w(1) = vlo(1) + real(bx - 1_I4P, R4P) * bsize_w(1)
+               blo_w(2) = vlo(2) + real(by - 1_I4P, R4P) * bsize_w(2)
+               blo_w(3) = vlo(3) + real(bz - 1_I4P, R4P) * bsize_w(3)
+               bhi_w = blo_w + bsize_w
+               b_ex_x = merge((bhi_w(1) - ro(1)) * inv_rd(1), (blo_w(1) - ro(1)) * inv_rd(1), rd(1) >= 0.0_R4P)
+               b_ex_y = merge((bhi_w(2) - ro(2)) * inv_rd(2), (blo_w(2) - ro(2)) * inv_rd(2), rd(2) >= 0.0_R4P)
+               b_ex_z = merge((bhi_w(3) - ro(3)) * inv_rd(3), (blo_w(3) - ro(3)) * inv_rd(3), rd(3) >= 0.0_R4P)
+               if (abs(rd(1)) <= 1.0e-12_R4P) b_ex_x = Z_INF
+               if (abs(rd(2)) <= 1.0e-12_R4P) b_ex_y = Z_INF
+               if (abs(rd(3)) <= 1.0e-12_R4P) b_ex_z = Z_INF
+               t_skip = min(b_ex_x, min(b_ex_y, b_ex_z))
+               t = max(t_next, min(t_skip + 1.0e-4_R4P * step_w, t_ed))
+               cycle
+            endif
+
+            ! Camera-azimuth wedge cutaway (zero-trig dot test)
+            if (do_cut) then
+               u_c = p(cut_a1) - c_axis_c(1)
+               v_c = p(cut_a2) - c_axis_c(2)
+               r_uv = sqrt(u_c * u_c + v_c * v_c)
+               if (r_uv > 1.0e-6_R4P .and. (u_c * cam_az(1) + v_c * cam_az(2)) > r_uv * cos_cut) then
+                  if (.not. cut_bow) then
+                     t = t_next
+                     cycle
+                  else
+                     ic = min(max(int(floor(fx), I4P) + 1_I4P, 1_I4P), nx)
+                     jc = min(max(int(floor(fy), I4P) + 1_I4P, 1_I4P), ny)
+                     kc = min(max(int(floor(fz), I4P) + 1_I4P, 1_I4P), nz)
+                     if (vol%bow_band(ic, jc, kc)) then
+                        t = t_next
+                        cycle
+                     endif
+                  endif
+               endif
+            endif
+
+            ! Trilinear sample at cell-centered coordinates (center i sits at fx = i - 0.5)
+            fx = fx + 0.5_R4P ; fy = fy + 0.5_R4P ; fz = fz + 0.5_R4P
+            i0 = min(max(int(floor(fx), I4P), 1_I4P), nx)
+            i1 = min(i0 + 1_I4P, nx)
+            tx = min(max(fx - real(i0, R4P), 0.0_R4P), 1.0_R4P)
+            j0 = min(max(int(floor(fy), I4P), 1_I4P), ny)
+            j1 = min(j0 + 1_I4P, ny)
+            ty = min(max(fy - real(j0, R4P), 0.0_R4P), 1.0_R4P)
+            k0 = min(max(int(floor(fz), I4P), 1_I4P), nz)
+            k1 = min(k0 + 1_I4P, nz)
+            tz = min(max(fz - real(k0, R4P), 0.0_R4P), 1.0_R4P)
+
+            s000 = real(iand(int(vol%u8(i0, j0, k0), I4P), 255_I4P), R4P)
+            s100 = real(iand(int(vol%u8(i1, j0, k0), I4P), 255_I4P), R4P)
+            s010 = real(iand(int(vol%u8(i0, j1, k0), I4P), 255_I4P), R4P)
+            s110 = real(iand(int(vol%u8(i1, j1, k0), I4P), 255_I4P), R4P)
+            s001 = real(iand(int(vol%u8(i0, j0, k1), I4P), 255_I4P), R4P)
+            s101 = real(iand(int(vol%u8(i1, j0, k1), I4P), 255_I4P), R4P)
+            s011 = real(iand(int(vol%u8(i0, j1, k1), I4P), 255_I4P), R4P)
+            s111 = real(iand(int(vol%u8(i1, j1, k1), I4P), 255_I4P), R4P)
+            sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
+                                     ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
+                   tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
+                                     ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+
+            lut_i = min(255_I4P, max(0_I4P, nint(sval, I4P)))
+            sig = vol%tf%lut_sigma(lut_i)
+            if (sig > 1.0e-6_R4P) then
+               alpha_s = 1.0_R4P - exp(-sig * dt)
+               c_s = vol%tf%lut_rgb(:, lut_i)
+
+               if (do_shade) then
+                  ic = min(max(nint(fx, I4P), 1_I4P), nx)
+                  jc = min(max(nint(fy, I4P), 1_I4P), ny)
+                  kc = min(max(nint(fz, I4P), 1_I4P), nz)
+                  im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
+                  jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
+                  km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
+                  gx = real(iand(int(vol%u8(ip, jc, kc), I4P), 255_I4P) - iand(int(vol%u8(im, jc, kc), I4P), 255_I4P), R4P)
+                  gy = real(iand(int(vol%u8(ic, jp, kc), I4P), 255_I4P) - iand(int(vol%u8(ic, jm, kc), I4P), 255_I4P), R4P)
+                  gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
+                  g2 = gx * gx + gy * gy + gz * gz
+                  if (g2 > 1.0_R4P) then
+                     inv_g = 1.0_R4P / sqrt(g2)
+                     gx = gx * inv_g ; gy = gy * inv_g ; gz = gz * inv_g
+                     ! Two-sided gradient shading (flip normal toward viewer -rd)
+                     if (-(gx * rd(1) + gy * rd(2) + gz * rd(3)) < 0.0_R4P) then
+                        gx = -gx ; gy = -gy ; gz = -gz
+                     endif
+                     ndl = max(0.0_R4P, gx * lkey_w(1) + gy * lkey_w(2) + gz * lkey_w(3))
+                     hvec = lkey_w - rd
+                     hvec = hvec / max(sqrt(hvec(1)*hvec(1) + hvec(2)*hvec(2) + hvec(3)*hvec(3)), 1.0e-20_R4P)
+                     ndh = max(0.0_R4P, gx * hvec(1) + gy * hvec(2) + gz * hvec(3))
+                     shade_f = vol%ambient + vol%diffuse * ndl
+                     if (ndl > 0.0_R4P .and. ndh > 1.0e-3_R4P) then
+                        spec_f = vol%specular * (ndh**vol%shininess)
+                     else
+                        spec_f = 0.0_R4P
+                     endif
+                     c_s = min(1.0_R4P, c_s * shade_f + spec_f)
+                  endif
+               endif
+
+               one_ma = 1.0_R4P - acc_a
+               acc_r = acc_r + one_ma * alpha_s * c_s(1)
+               acc_g = acc_g + one_ma * alpha_s * c_s(2)
+               acc_b = acc_b + one_ma * alpha_s * c_s(3)
+               acc_a = acc_a + one_ma * alpha_s
+               if (acc_a >= 0.995_R4P) exit
+            endif
+            t = t_next
+         enddo
+
+         if (acc_a > 0.0_R4P) then
+            one_ma = 1.0_R4P - acc_a
+            rgb(1, px, py) = min(1.0_R4P, max(0.0_R4P, acc_r + one_ma * rgb(1, px, py)))
+            rgb(2, px, py) = min(1.0_R4P, max(0.0_R4P, acc_g + one_ma * rgb(2, px, py)))
+            rgb(3, px, py) = min(1.0_R4P, max(0.0_R4P, acc_b + one_ma * rgb(3, px, py)))
+         endif
+      enddo
+   enddo
+   !$omp end parallel do
+   endsubroutine raycast_volume_composite
+endmodule foresight_volume_render

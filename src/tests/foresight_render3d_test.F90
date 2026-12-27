@@ -10,10 +10,11 @@ program foresight_render3d_test
 use foresight_figure, only : figure_object
 use foresight_isosurface, only : isosurface_object
 use foresight_png, only : png_read
-use foresight_render3d, only : scene3d_object
+use foresight_render3d, only : scene3d_object, transfer_function_object
 use foresight_script, only : script_object
 use foresight_surface, only : surface_object
-use penf, only : I4P, I8P, R8P
+use foresight_volume, only : volume_object
+use penf, only : I1P, I4P, I8P, R4P, R8P
 #ifdef _OPENMP
 use omp_lib, only : omp_get_max_threads
 #endif
@@ -26,12 +27,16 @@ call check_depth_occlusion(nfail)
 call check_shading_ssao_embed(nfail)
 call check_500k_benchmark(nfail)
 call check_scene_dsl(nfail)
+call check_beer_lambert_slab(nfail)
+call check_volume_zero_bleed(nfail)
+call check_volume_cutaway(nfail)
+call check_volume_300_benchmark(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 4 checks passed.'
+print '(A)', 'foresight_render3d_test: all 8 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -293,6 +298,241 @@ contains
       print '(A,I4,A,I4,A,I6)', '  ok scene { ... } DSL via script_object: ', rw, 'x', rh, ' nonbg_px=', n_nonbg
    endif
    endsubroutine check_scene_dsl
+
+   subroutine check_beer_lambert_slab(nfail)
+   !< Uniform absorbing slab of thickness L=2.0 with constant sigma=0.75 (unshaded black absorber on white bg):
+   !< rendered intensity must match exact Beer-Lambert transmittance exp(-sigma*L) to <= 1e-3.
+   integer(I4P), intent(inout) :: nfail
+   type(volume_object)         :: vol
+   type(transfer_function_object) :: tf
+   type(scene3d_object)        :: sc
+   integer(I4P), allocatable   :: rgba(:,:,:)
+   real(R8P)                   :: exact_t, got_t, err_t
+   integer(I4P)                :: ios
+   character(len=:), allocatable :: msg
+
+   call vol%init(16_I4P, 16_I4P, 16_I4P, [-1.0_R8P, -1.0_R8P, -1.0_R8P], [0.125_R8P, 0.125_R8P, 0.125_R8P])
+   allocate(vol%u8(16, 16, 16))
+   vol%u8 = -1_I1P ! 255 unsigned everywhere
+
+   call tf%set_extinction(0.75_R8P, palette='gray')
+   tf%lut_rgb = 0.0_R4P ! pure black absorber so final color = (1 - A) * bg = exp(-sigma * L)
+
+   call sc%init(width=64_I4P, height=64_I4P, background='#ffffff', ssao=.false.)
+   call sc%set_camera([0.0_R8P, 0.0_R8P, 4.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], up=[0.0_R8P, 1.0_R8P, 0.0_R8P], &
+                      orthographic=.true., ortho_scale=1.5_R8P)
+   call sc%add_volume(vol, tf, sample_step=0.5_R8P, shade=.false., jitter=.false.)
+   call sc%render(rgba, ios, msg)
+
+   exact_t = exp(-0.75_R8P * 2.0_R8P)
+   got_t = real(sc%last_rgb(1, 32, 32), R8P)
+   err_t = abs(got_t - exact_t)
+   if (ios /= 0_I4P .or. err_t > 1.0e-3_R8P) then
+      print '(A,I4,3ES12.4)', 'FAIL check_beer_lambert_slab:', ios, got_t, exact_t, err_t
+      nfail = nfail + 1_I4P
+   else
+      print '(A,F8.5,A,F8.5,A,ES9.2)', '  ok Beer-Lambert slab: got=', got_t, ' exact=', exact_t, ' err=', err_t
+   endif
+   endsubroutine check_beer_lambert_slab
+
+   subroutine check_volume_zero_bleed(nfail)
+   !< Opaque blue quad at z = +2.0 strictly in front of bright red volume in z in [-1, +1]:
+   !< pixels on the opaque quad must have ZERO difference vs opaque-only render (0 bleed-through).
+   integer(I4P), intent(inout) :: nfail
+   type(volume_object)         :: vol
+   type(transfer_function_object) :: tf
+   type(isosurface_object)     :: quad
+   type(scene3d_object)        :: sc_op, sc_both
+   integer(I4P), allocatable   :: r_op(:,:,:), r_both(:,:,:)
+   real(R8P)                   :: vq(3, 4), nq(3, 4)
+   integer(I4P)                :: tris(3, 2), px, py, bleed, vol_vis, ios
+   character(len=:), allocatable :: msg
+
+   vq(:, 1) = [-0.5_R8P, -0.5_R8P, 2.0_R8P] ; vq(:, 2) = [ 0.5_R8P, -0.5_R8P, 2.0_R8P]
+   vq(:, 3) = [ 0.5_R8P,  0.5_R8P, 2.0_R8P] ; vq(:, 4) = [-0.5_R8P,  0.5_R8P, 2.0_R8P]
+   nq = 0.0_R8P ; nq(3, :) = 1.0_R8P
+   tris(:, 1) = [1, 2, 3] ; tris(:, 2) = [1, 3, 4]
+   call quad%set_mesh(vq, tris, normals=nq)
+
+   call vol%init(16_I4P, 16_I4P, 16_I4P, [-1.2_R8P, -1.2_R8P, -1.0_R8P], [0.15_R8P, 0.15_R8P, 0.125_R8P])
+   allocate(vol%u8(16, 16, 16))
+   vol%u8 = -1_I1P
+   call tf%set_extinction(2.0_R8P, palette='magma')
+   tf%lut_rgb(1, :) = 1.0_R4P ; tf%lut_rgb(2, :) = 0.05_R4P ; tf%lut_rgb(3, :) = 0.05_R4P
+
+   call sc_op%init(width=128_I4P, height=128_I4P, background='#ffffff', ssao=.false.)
+   call sc_op%set_camera([0.0_R8P, 0.0_R8P, 5.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], up=[0.0_R8P, 1.0_R8P, 0.0_R8P], &
+                         orthographic=.true., ortho_scale=1.5_R8P)
+   call sc_op%add_isosurface(quad, color='#1040e0', ambient=0.8_R8P, diffuse=0.2_R8P, specular=0.0_R8P)
+   call sc_op%render(r_op, ios, msg)
+
+   call sc_both%init(width=128_I4P, height=128_I4P, background='#ffffff', ssao=.false.)
+   call sc_both%set_camera([0.0_R8P, 0.0_R8P, 5.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], up=[0.0_R8P, 1.0_R8P, 0.0_R8P], &
+                           orthographic=.true., ortho_scale=1.5_R8P)
+   call sc_both%add_isosurface(quad, color='#1040e0', ambient=0.8_R8P, diffuse=0.2_R8P, specular=0.0_R8P)
+   call sc_both%add_volume(vol, tf, sample_step=0.5_R8P, shade=.false., jitter=.false.)
+   call sc_both%render(r_both, ios, msg)
+
+   bleed = 0_I4P
+   do py = 48_I4P, 80_I4P
+      do px = 48_I4P, 80_I4P
+         if (any(r_both(1:3, px, py) /= r_op(1:3, px, py))) bleed = bleed + 1_I4P
+      enddo
+   enddo
+   vol_vis = 0_I4P
+   do py = 50_I4P, 78_I4P
+      do px = 92_I4P, 108_I4P
+         if (r_both(1, px, py) > r_both(3, px, py) + 100_I4P) vol_vis = vol_vis + 1_I4P
+      enddo
+   enddo
+   if (ios /= 0_I4P .or. bleed /= 0_I4P .or. vol_vis < 200_I4P) then
+      print '(A,3I6)', 'FAIL check_volume_zero_bleed:', ios, bleed, vol_vis
+      nfail = nfail + 1_I4P
+   else
+      print '(A,I5)', '  ok volume Z-buffer interop: 0 bleed-through pixels, surrounding volume_px=', vol_vis
+   endif
+   endsubroutine check_volume_zero_bleed
+
+   subroutine check_volume_cutaway(nfail)
+   !< Cylindrical shock shell around opaque core: 90 deg camera-azimuth wedge opens the front of the shell to expose core.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: N = 48_I4P
+   type(volume_object)         :: vol
+   type(transfer_function_object) :: tf
+   type(surface_object)        :: core
+   type(scene3d_object)        :: sc_full, sc_cut
+   real(R8P), allocatable      :: sv(:,:,:)
+   integer(I4P), allocatable   :: r_full(:,:,:), r_cut(:,:,:)
+   real(R8P)                   :: y, z, r, sp(3), lo(3)
+   integer(I4P)                :: i, j, k, ios, diff_center, side_shell
+   character(len=:), allocatable :: msg
+
+   lo = [-1.2_R8P, -1.2_R8P, -1.2_R8P] ; sp = 2.4_R8P / real(N, R8P)
+   call vol%init(N, N, N, lo, sp)
+   allocate(vol%u8(N, N, N), vol%bow_band(N, N, N))
+   vol%u8 = 0_I1P ; vol%bow_band = .false.
+   do k = 1_I4P, N
+      z = vol%center(3_I4P, k)
+      do j = 1_I4P, N
+         y = vol%center(2_I4P, j)
+         r = hypot(y, z)
+         if (abs(r - 0.85_R8P) < 0.14_R8P) then
+            vol%u8(:, j, k) = -26_I1P ! 230
+            vol%bow_band(:, j, k) = .true.
+         endif
+      enddo
+   enddo
+   call make_box_surface([-0.4_R8P, -0.25_R8P, -0.25_R8P], [0.4_R8P, 0.25_R8P, 0.25_R8P], sv)
+   call core%set_triangles(sv, ios, msg)
+   call tf%set_extinction(6.0_R8P, palette='magma')
+   tf%lut_rgb(1, :) = 0.95_R4P ; tf%lut_rgb(2, :) = 0.25_R4P ; tf%lut_rgb(3, :) = 0.05_R4P
+
+   call sc_full%init(width=128_I4P, height=128_I4P, background='#ffffff', ssao=.false.)
+   call sc_full%set_camera([0.0_R8P, -4.0_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc_full%add_surface(core, color='#1040c0', ambient=0.7_R8P, diffuse=0.3_R8P, specular=0.0_R8P)
+   call sc_full%add_volume(vol, tf, sample_step=0.5_R8P, shade=.false., cutaway=.false.)
+   call sc_full%render(r_full, ios, msg)
+
+   call sc_cut%init(width=128_I4P, height=128_I4P, background='#ffffff', ssao=.false.)
+   call sc_cut%set_camera([0.0_R8P, -4.0_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc_cut%add_surface(core, color='#1040c0', ambient=0.7_R8P, diffuse=0.3_R8P, specular=0.0_R8P)
+   call sc_cut%add_volume(vol, tf, sample_step=0.5_R8P, shade=.false., cutaway=.true., &
+                          cutaway_axis=1_I4P, cutaway_angle=90.0_R8P, cutaway_bow_only=.true.)
+   call sc_cut%render(r_cut, ios, msg)
+
+   ! Center pixel (64,64) sees orange shell in full view, unobstructed blue core in cutaway view
+   diff_center = (r_cut(3, 64, 64) - r_cut(1, 64, 64)) - (r_full(3, 64, 64) - r_full(1, 64, 64))
+   ! Upper limb (64, 30) still shows orange shell in cutaway view
+   side_shell = r_cut(1, 64, 30) - r_cut(3, 64, 30)
+   if (ios /= 0_I4P .or. diff_center < 60_I4P .or. side_shell < 40_I4P) then
+      print '(A,3I6)', 'FAIL check_volume_cutaway:', ios, diff_center, side_shell
+      nfail = nfail + 1_I4P
+   else
+      print '(A,I4,A,I4)', '  ok 90-deg wedge cutaway: center_blue_gain=', diff_center, ' limb_shell_red=', side_shell
+   endif
+   endsubroutine check_volume_cutaway
+
+   subroutine check_volume_300_benchmark(nfail)
+   !< 300^3 shock volume + STL body + 90 deg cutaway at 1280x720: assert < 3.0 s on 8+ threads & print vcksum.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: N = 300_I4P
+   type(volume_object)         :: vol
+   type(transfer_function_object) :: tf
+   type(surface_object)        :: body
+   type(scene3d_object)        :: sc
+   real(R8P), allocatable      :: sv(:,:,:)
+   integer(I4P), allocatable   :: rgba(:,:,:)
+   real(R8P)                   :: lo(3), sp(3), x, y, z, r, r_sh, g, elapsed
+   integer(I4P)                :: i, j, k, v8, ios, nthreads, n_nonbg
+   integer(I8P)                :: t0, t1, rate, vcksum
+   character(len=:), allocatable :: msg
+
+   lo = [-0.5_R8P, -3.0_R8P, -3.0_R8P]
+   sp = [6.0_R8P / real(N, R8P), 6.0_R8P / real(N, R8P), 6.0_R8P / real(N, R8P)]
+   call vol%init(N, N, N, lo, sp)
+   allocate(vol%u8(N, N, N), vol%bow_band(N, N, N))
+   vol%u8 = 0_I1P ; vol%bow_band = .false.
+   do k = 1_I4P, N
+      z = lo(3) + (real(k, R8P) - 0.5_R8P) * sp(3)
+      do j = 1_I4P, N
+         y = lo(2) + (real(j, R8P) - 0.5_R8P) * sp(2)
+         r = hypot(y, z)
+         do i = 1_I4P, N
+            x = lo(1) + (real(i, R8P) - 0.5_R8P) * sp(1)
+            if (x > 0.0_R8P) then
+               r_sh = 0.25_R8P + 0.52_R8P * x
+               if (abs(r - r_sh) < 0.22_R8P) then
+                  g = exp(-((r - r_sh) / 0.08_R8P)**2)
+                  v8 = min(255_I4P, max(0_I4P, nint(240.0_R8P * g, I4P)))
+                  vol%u8(i, j, k) = int(merge(v8 - 256_I4P, v8, v8 > 127_I4P), I1P)
+                  vol%bow_band(i, j, k) = .true.
+               elseif (x > 2.2_R8P .and. r < 0.65_R8P) then
+                  g = 0.72_R8P * exp(-(r / 0.45_R8P)**2) * (0.6_R8P + 0.4_R8P * sin(4.0_R8P * x) * cos(3.0_R8P * y))
+                  v8 = min(255_I4P, max(0_I4P, nint(230.0_R8P * g, I4P)))
+                  vol%u8(i, j, k) = int(merge(v8 - 256_I4P, v8, v8 > 127_I4P), I1P)
+               endif
+            endif
+         enddo
+      enddo
+   enddo
+
+   call make_box_surface([0.1_R8P, -0.35_R8P, -0.35_R8P], [2.2_R8P, 0.35_R8P, 0.35_R8P], sv)
+   call body%set_triangles(sv, ios, msg)
+   call tf%set_iris_shock_preset(palette='magma')
+
+   call sc%init(width=1280_I4P, height=720_I4P, background='#ffffff', ssao=.false.)
+   call sc%set_camera([-6.5_R8P, -7.5_R8P, 3.2_R8P], [2.4_R8P, 0.0_R8P, 0.0_R8P], fov_deg=30.0_R8P)
+   call sc%add_surface(body, color='#5a5a5a', specular=0.4_R8P)
+   call sc%add_volume(vol, tf, sample_step=0.5_R8P, shade=.true., cutaway=.true., &
+                      cutaway_axis=1_I4P, cutaway_angle=90.0_R8P, cutaway_bow_only=.true.)
+
+   call system_clock(t0, rate)
+   call sc%render(rgba, ios, msg)
+   call system_clock(t1)
+   elapsed = real(t1 - t0, R8P) / real(max(rate, 1_I8P), R8P)
+
+   nthreads = 1_I4P
+#ifdef _OPENMP
+   nthreads = omp_get_max_threads()
+#endif
+
+   vcksum = 0_I8P ; n_nonbg = 0_I4P
+   do j = 1_I4P, 720_I4P
+      do i = 1_I4P, 1280_I4P
+         if (rgba(1, i, j) < 252_I4P .or. rgba(2, i, j) < 252_I4P .or. rgba(3, i, j) < 252_I4P) n_nonbg = n_nonbg + 1_I4P
+         vcksum = mod(vcksum * 131_I8P + int(rgba(1, i, j), I8P) * 65536_I8P + &
+                      int(rgba(2, i, j), I8P) * 256_I8P + int(rgba(3, i, j), I8P), 2147483647_I8P)
+      enddo
+   enddo
+
+   if (ios /= 0_I4P .or. n_nonbg < 50000_I4P .or. (nthreads >= 8_I4P .and. elapsed >= 3.0_R8P)) then
+      print '(A,I4,I8,F8.3,I4)', 'FAIL check_volume_300_benchmark:', ios, n_nonbg, elapsed, nthreads
+      nfail = nfail + 1_I4P
+   else
+      print '(A,I2,A,F6.3,A,I8,A,I10)', '  ok 300^3 volume+STL+90deg cutaway 1280x720: threads=', nthreads, &
+            ' time=', elapsed, 's nonbg=', n_nonbg, ' vcksum=', vcksum
+   endif
+   endsubroutine check_volume_300_benchmark
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)

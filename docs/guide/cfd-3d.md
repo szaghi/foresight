@@ -67,4 +67,18 @@ scene {
 
 ![Headless 3D helical vortex streamtubes colored by speed](/examples/cb_streamtubes_3d.png)
 
+## Direct Volume Raycasting with Z-Buffer Interop and Wedge Cutaway
+
+`transfer_function_object` (`foresight_volume_render`, re-exported by `foresight_render3d` and `foresight`) and `scene3d_object%add_volume` composite translucent 3D scalar volumes directly against the opaque Z-buffer produced by the mesh rasterizer:
+
+- **Piecewise + Gaussian-band transfer functions**: `set_piecewise`, `add_gaussian_band`, `set_iris_shock_preset` (reproducing IRIS's 5-band `magma` shock ramp on white), and `set_extinction` (exact Beer–Lambert extinction).
+- **8×8×8 brick empty-space skipping**: skips freestream bricks via slab intersection and terminates early at $\alpha \ge 0.995$.
+- **Exact Z-buffer termination**: rays stop strictly at `zbuf(px, py) / cos_theta`, guaranteeing zero bleed-through behind opaque STL bodies and $Q$-criterion isosurfaces.
+- **Camera-azimuth wedge cutaway**: opens a configurable wedge (default 90°) toward the camera about the symmetry axis, optionally restricted to `vol%bow_band` so inner wake structures stay whole.
+- **Gradient shading & deterministic jitter**: central-difference 3D volume normals with two-sided Blinn–Phong lighting and thread-independent per-pixel jitter.
+
+![Headless 3D shock volume with 5-band magma transfer function, opaque body, and 90-degree wedge cutaway](/examples/cb_volume_shock.png)
+
+![Composite 3D Q-criterion wake isosurface inside translucent conical shock volume](/examples/cb_volume_q_composite.png)
+
 See also [Simulation Meshes](/guide/mesh) for `mesh_object` loading and derived field operators (`q_criterion`, `lambda2`, `omega_criterion`, `vorticity`, `helicity`), and [Optical Flow Visualization](/guide/optical) for 2D/3D line-of-sight shadowgraph, schlieren, and interferogram rendering.
