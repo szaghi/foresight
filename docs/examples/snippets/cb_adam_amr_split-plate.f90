@@ -1,0 +1,12 @@
+call plate_begin(fig, 920_I4P, 760_I4P, background='#f0f0f2', multiplot=.true.)
+call plate_split(fig, sch_inv, rho, xs, ys, top_palette='gray', bot_palette='inferno', &
+                 top_range=[0.0_R8P, 1.0_R8P], bot_range=[1.4_R8P, 9.2_R8P])
+call fig%plot(lx0, ly0, with='lines', lc='#d8d8d8', lw=0.55_R8P)
+call fig%plot(lx1, ly1, with='lines', lc='#00c8d8', lw=0.65_R8P)
+call fig%plot(lx2, ly2, with='lines', lc='#e040fb', lw=0.70_R8P)
+call fig%plot(lx3, ly3, with='lines', lc='#2962ff', lw=0.75_R8P)
+call fig%plot(cx, cy, with='filledcurves', lc='#e2c822', fs='solid 1')
+call fig%plot(cx, cy, with='lines', lc='#4a4210', lw=1.2_R8P)
+call plate_colorbar_pill(fig, 0.02_R8P, 0.81_R8P, 0.28_R8P, 0.16_R8P, 'gray',    0.0_R8P, 1.0_R8P, 'Pseudo-schlieren')
+call plate_colorbar_pill(fig, 0.02_R8P, 0.03_R8P, 0.28_R8P, 0.16_R8P, 'inferno', 1.4_R8P, 9.2_R8P, 'Density + AMR grid')
+call fig%save('cb_adam_amr_split.png', iostat=ios, iomsg=msg)

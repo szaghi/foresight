@@ -140,8 +140,12 @@ for src in "$ex"/anim/*.gp; do
   done
 done
 
-# plots: the washi ones as they are, the night ones with -dark before the extension
-find "$run_dir" -maxdepth 1 \( -name '*.svg' -o -name '*.html' -o -name '*.pdf' -o -name '*.tex' -o -name '*.png' -o -name '*.gif' \) -exec cp {} "$public/" \;
+# plots: the washi ones as they are, the night ones with -dark before the extension (skip copied input fixtures)
+find "$run_dir" -maxdepth 1 \( -name '*.svg' -o -name '*.html' -o -name '*.pdf' -o -name '*.tex' -o -name '*.png' -o -name '*.gif' \) | while IFS= read -r f; do
+  b=$(basename "$f")
+  [ -e "$ex/files/$b" ] && continue
+  cp "$f" "$public/"
+done
 for f in "$dark_dir"/*.svg "$dark_dir"/*.html; do
   [ -e "$f" ] || continue
   b=$(basename "$f"); cp "$f" "$public/${b%.*}-dark.${b##*.}"

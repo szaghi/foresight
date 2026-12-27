@@ -161,7 +161,14 @@ def main() -> None:
                     dead += 1
             for name, attrs in PLOT.findall(text):
                 checked += 1
-                ext = ".svg" if re.search(r"\bsvg\b", attrs) else ".html"
+                if re.search(r"\bpng\b", attrs):
+                    ext = ".png"
+                elif re.search(r"\bgif\b", attrs):
+                    ext = ".gif"
+                elif re.search(r"\bsvg\b", attrs):
+                    ext = ".svg"
+                else:
+                    ext = ".html"
                 if not os.path.isfile(os.path.join(docs, "public", "examples", name + ext)):
                     print(f"{rel}:{n}: no plot {name}{ext}")
                     dead += 1

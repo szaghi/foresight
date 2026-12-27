@@ -251,7 +251,16 @@ alternative texts, captions and Markdown tables (<a href="./manual/paths/f-repor
 
 ## Gallery
 
-<p class="fs-lead">A few of the plots foresight draws, two per kind; the <a href="./guide/gallery">gallery</a> has all of them, by category, each with its recipe in the <a href="./manual/cookbook">cookbook</a>.</p>
+<p class="fs-lead">A few of the plots and CFD-HPC visualizations foresight renders; the <a href="./guide/gallery">gallery</a> has all of them, by category, each with its recipe in the <a href="./manual/cookbook">cookbook</a>.</p>
+
+### Headless CFD-HPC post-processing (2D &amp; 3D)
+
+<div class="fs-gallery">
+  <Plot name="cb_adam_3d_composite" png :width="1024" :height="620" caption="3D shock-sphere composite: translucent shock shells, two orthogonal slices, and dual colorbars" />
+  <Plot name="fig-259-3d-orbit" gif :width="480" :height="270" caption="240-frame 360° 3D supersonic shock orbit (44.7 s on 2 MPI ranks × 8 threads)" />
+  <Plot name="cb_adam_amr_split" png :width="920" :height="760" caption="Split inverted pseudo-schlieren and density + 4-level color-coded AMR grid" />
+  <Plot name="cb_iris_interferogram" png :width="820" :height="660" caption="Detached bow wave on a 10° wedge-plate: infinite-fringe interferogram" />
+</div>
 
 ### Data and columns
 

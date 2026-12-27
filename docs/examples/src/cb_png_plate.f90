@@ -1,5 +1,6 @@
 program cb_png_plate
 ! Render a 2D CFD schlieren + Mach contour plate directly to standalone PNG (zero external libraries).
+!run cb_png_plate cb_png_plate
 use foresight, only : figure_object, schlieren_filter, I4P, R8P
 implicit none
 type(figure_object)           :: fig

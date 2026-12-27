@@ -1,0 +1,6 @@
+call trace_streamlines_3d(u, v, w, lo, sp, seeds, lines, step=0.04_R8P, max_length=8.0_R8P)
+call streamlines_to_tubes(lines, radius=0.045_R8P, tube_mesh=tubes, n_sides=12_I4P, scalar_name='speed')
+call sc%init(width=800_I4P, height=560_I4P, background='#ffffff', ssao=.true., ssaa=.true.)
+call sc%set_camera([5.5_R8P, -5.5_R8P, 4.2_R8P], [0.0_R8P, 0.0_R8P, 2.3_R8P], fov_deg=32.0_R8P)
+call sc%add_isosurface(tubes, palette='magma', specular=0.35_R8P)
+call sc%save('cb_streamtubes_3d.png', ios, msg)

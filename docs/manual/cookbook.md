@@ -2438,7 +2438,7 @@ streamlines (`trace_streamlines_even`) over a cylinder wake with strict solid-bo
 Extract a 3D `q_criterion(u, v, w)` isosurface colored by `vorticity(u, v, w)` with `isosurface_object%extract_mesh`
 and render it headlessly on the CPU with `scene3d_object`. See [3D CFD & Rendering](/guide/cfd-3d).
 
-![Headless 3D Taylor-Green Q-criterion isosurface colored by vorticity](/examples/cb_q_isosurface.png)
+<Plot name="cb_q_isosurface" png :width="960" :height="640" caption="Headless 3D Taylor-Green Q-criterion isosurface colored by vorticity" />
 
 ### 3D RK4 Bishop-frame streamtubes
 
@@ -2446,4 +2446,115 @@ Integrate 3D streamlines through a swirling vortex core with `trace_streamlines_
 tubes via `streamlines_to_tubes`, and render headlessly with SSAO and 2×2 SSAA. See
 [3D CFD & Rendering](/guide/cfd-3d).
 
-![Headless 3D helical vortex streamtubes colored by speed](/examples/cb_streamtubes_3d.png)
+<Plot name="cb_streamtubes_3d" png :width="960" :height="640" caption="Headless 3D helical vortex streamtubes colored by speed" />
+
+### Standalone pure-Fortran PNG CFD plate
+
+Render a 2D bow-shock schlieren plate directly to PNG (`set terminal png` / `fig%save('*.png')`) via
+`foresight_backend_png` with anti-aliased lines and compiled-in font outlines — zero `libcairo`, `libpng`, or `libz`.
+See [Output Formats](/guide/output-formats#png).
+
+<<< @/examples/snippets/cb_png_plate-pngplate.f90{fortran}
+
+<Plot name="cb_png_plate" png :width="900" :height="520" caption="Standalone pure-Fortran PNG schlieren plate" />
+
+### Split Mach / schlieren plate with AMR outlines and colorbar pill
+
+Compose an IRIS-style full-bleed split plate (`plate_split`) with Mach number (`magma`) on top, mirrored grayscale
+schlieren on bottom, AMR block outlines (`mesh_block_outlines`), solid body silhouette (`plate_body_overlay`), and a
+translucent colorbar pill (`plate_colorbar_pill`). See [Publication CFD plates](/guide/mesh#publication-cfd-plates).
+
+<<< @/examples/snippets/cb_cfd_split-split.f90{fortran}
+
+<Plot name="cb_cfd_split" png :width="900" :height="420" caption="Split Mach and mirrored schlieren CFD plate with AMR blocks and colorbar pill" />
+
+### Annotated schlieren plate with zoomed apex inset
+
+Pair a full-bleed `magma` schlieren field with callout arrows, sonic line, and a zoomed apex inset panel
+(`plate_inset`). See [Publication CFD plates](/guide/mesh#publication-cfd-plates).
+
+<<< @/examples/snippets/cb_cfd_inset-inset.f90{fortran}
+
+<Plot name="cb_cfd_inset" png :width="900" :height="500" caption="Annotated schlieren flow plate with zoomed apex inset" />
+
+### Half-schlieren / half-density plate with multi-level color-coded AMR grid
+
+Inspired by ADAM's `z-slice-sch-rho-grid`: inverted grayscale pseudo-schlieren on the upper half, `inferno` density
+overlaid with 4-level color-coded adaptive quadtree blocks (white, cyan, magenta, royal blue by level) on the lower
+half, opaque sphere body, and dual colorbar pills. See [Publication CFD plates](/guide/mesh#publication-cfd-plates).
+
+<<< @/examples/snippets/cb_adam_amr_split-plate.f90{fortran}
+
+<Plot name="cb_adam_amr_split" png :width="920" :height="760" caption="Shock-sphere split plate: inverted pseudo-schlieren (top) and density + 4-level color-coded AMR grid (bottom)" />
+
+### Full-bleed infinite-fringe Mach–Zehnder interferogram
+
+Inspired by IRIS `fig-256` (Van Dyke fig. 256): high-contrast infinite-fringe interferogram (`interferogram_filter`) of
+a detached bow wave ahead of a 10° wedge-plate, finished with deterministic `film_grain` and a `.loop` body overlay.
+See [Optical Flow Visualization](/guide/optical).
+
+<<< @/examples/snippets/cb_iris_interferogram-plate.f90{fortran}
+
+<Plot name="cb_iris_interferogram" png :width="820" :height="660" caption="Detached bow wave over a 10-degree wedge-plate: infinite-fringe interferogram with film grain" />
+
+### Photographic schlieren plate with grain, vignette, and wake streamlines
+
+Inspired by IRIS `fig-259`: horizontal knife-edge photographic schlieren enhanced with `film_grain` and `vignette`
+(top), paired with power-clustered supersonic inflow streamlines (`seed_inflow_rake`) and Jobard–Lefer base-wake
+recirculation streamlines (`trace_streamlines_even`) over grayscale schlieren (bottom). See
+[Optical Flow Visualization](/guide/optical) and [Streamlines](/guide/mesh#streamlines-on-uniform-and-amr-slices).
+
+<<< @/examples/snippets/cb_iris_schlieren_plate-plate.f90{fortran}
+
+<Plot name="cb_iris_schlieren_plate" png :width="960" :height="700" caption="Photographic schlieren with film grain & vignette (top) and clustered inflow + wake streamlines (bottom)" />
+
+### 3D shock volume with 5-band magma transfer function and wedge cutaway
+
+Revolve a meridian $|\nabla\rho|$ slice (`volume_object%revolve_slice`), clean the body skin, blur, log-quantize,
+detect the bow shock band, and raycast with IRIS's 5-band `magma` transfer function and a 90° camera-azimuth cutaway
+against an opaque triangulated body. See
+[Direct Volume Raycasting](/guide/cfd-3d#direct-volume-raycasting-with-z-buffer-interop-and-wedge-cutaway).
+
+<<< @/examples/snippets/cb_volume_shock-render.f90{fortran}
+
+<Plot name="cb_volume_shock" png :width="960" :height="560" caption="Headless 3D shock volume with 5-band magma transfer function, opaque body, and 90-degree wedge cutaway" />
+
+### 3D composite: Q-criterion wake isosurface inside translucent shock volume
+
+Combine an opaque Marching Cubes $Q$-criterion wake isosurface (`add_isosurface`) with a translucent 3D shock volume
+(`add_volume`) using exact Z-buffer ray termination so zero volume bleeds through opaque surfaces. See
+[Direct Volume Raycasting](/guide/cfd-3d#direct-volume-raycasting-with-z-buffer-interop-and-wedge-cutaway).
+
+<<< @/examples/snippets/cb_volume_q_composite-render.f90{fortran}
+
+<Plot name="cb_volume_q_composite" png :width="960" :height="560" caption="Composite 3D Q-criterion wake isosurface inside translucent conical shock volume" />
+
+### 3D shock-sphere composite with orthogonal back-wall slices and dual colorbars
+
+Inspired by ADAM's `3D-view-11`: combine an opaque metallic sphere, translucent 3D bow-shock volume shells, and two
+orthogonal 3D back-wall slices (`sc%add_plane`: `magma` schlieren floor and `vik` temperature + AMR grid rear wall),
+embedded in `figure_object` (`sc%embed_in_figure`) with dual translucent colorbar pills. See
+[3D CFD & Rendering](/guide/cfd-3d).
+
+<<< @/examples/snippets/cb_adam_3d_composite-render.f90{fortran}
+
+<Plot name="cb_adam_3d_composite" png :width="1024" :height="620" caption="3D shock-sphere composite: opaque sphere, translucent shock shells, two orthogonal back-wall slices, and dual colorbar pills" />
+
+### 360° 3D camera orbit animation
+
+Orbit a preloaded `scene3d_object` through 360° with `orbit_spec_object` and `render_orbit`, writing numbered PNGs,
+`frames.txt`, and an animated GIF via `encode_animation`. See [Animations & Batch](/guide/animations).
+
+<<< @/examples/snippets/cb_orbit.f90{fortran}
+
+<Plot name="cb_orbit" gif :width="480" :height="320" caption="360-degree camera orbit of twin helical Q-criterion vortex tubes" />
+
+### Multi-checkpoint transient wake animation
+
+Auto-discover a VTK checkpoint series with `discover_checkpoints`, evaluate a script template per step with
+`render_transient_script`, and encode the resulting transient sequence with `encode_animation`. See
+[Animations & Batch](/guide/animations).
+
+<<< @/examples/snippets/cb_transient.f90{fortran}
+
+<Plot name="cb_transient" gif :width="480" :height="270" caption="20-checkpoint von Karman wake transient sequence" />

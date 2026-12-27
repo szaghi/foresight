@@ -56,7 +56,12 @@
 
 <table>
 <tr>
-<td width="33%"><a href="https://szaghi.github.io/foresight/guide/gallery#headless-3d-cfd-volumes-and-q-criterion-wakes"><img src="docs/public/examples/fig-259-3d-orbit.gif" alt="Headless 3D IRIS supersonic shock volume 360-degree orbit"></a><br><sub><b>Headless 3D CFD</b>: 240-frame 360° orbit in 44.7 s (2 MPI ranks × 8 OpenMP threads, 192 MiB RSS, zero OpenGL/Python)</sub></td>
+<td width="33%"><a href="https://szaghi.github.io/foresight/guide/gallery#headless-3d-cfd-volumes-isosurfaces-streamtubes"><img src="docs/public/examples/cb_adam_3d_composite.png" alt="3D shock-sphere composite with orthogonal back-wall slices and dual colorbars"></a><br><sub><b>3D CFD-HPC composite</b>: translucent shock shells, two orthogonal back-wall slices &amp; dual colorbars (pure Fortran CPU)</sub></td>
+<td width="33%"><a href="https://szaghi.github.io/foresight/guide/gallery#batch-3d-orbits-and-transient-animations"><img src="docs/public/examples/fig-259-3d-orbit.gif" alt="Headless 3D IRIS supersonic shock volume 360-degree orbit"></a><br><sub><b>Batch 3D orbit</b>: 240-frame 360° orbit in 44.7 s (2 MPI ranks × 8 OpenMP threads, 192 MiB RSS)</sub></td>
+<td width="33%"><a href="https://szaghi.github.io/foresight/guide/gallery#cfd-hpc-post-processing-2d-plates-optical-flow"><img src="docs/public/examples/cb_adam_amr_split.png" alt="Split pseudo-schlieren and density with 4-level color-coded AMR grid"></a><br><sub><b>2D AMR &amp; optical plates</b>: inverted schlieren + 4-level color-coded AMR grid, interferograms &amp; streamlines</sub></td>
+</tr>
+<tr>
+<td width="33%"><a href="https://szaghi.github.io/foresight/guide/gallery#cfd-hpc-post-processing-2d-plates-optical-flow"><img src="docs/public/examples/cb_iris_interferogram.png" alt="Infinite-fringe Mach-Zehnder interferogram of a detached bow wave"></a><br><sub><b>Optical flow diagnostics</b>: Mach–Zehnder interferogram, shadowgraph &amp; photographic schlieren</sub></td>
 <td width="33%"><a href="https://szaghi.github.io/foresight/guide/gallery#papers-and-reports"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/public/examples/cb_math-dark.svg"><img src="docs/public/examples/cb_math.svg" alt="Axis labels and key titles in TeX math"></picture></a><br><sub><b>Papers and reports</b>: TeX math in the labels, set as LaTeX sets it</sub></td>
 <td width="33%"><a href="https://szaghi.github.io/foresight/guide/gallery#dashboards-of-the-1980s"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/public/examples/cb_vfd-dark.svg"><img src="docs/public/examples/cb_vfd.svg" alt="A run monitor in the vacuum-fluorescent theme"></picture></a><br><sub><b>Dashboards of the 1980s</b>: a vacuum-fluorescent run monitor</sub></td>
 </tr>

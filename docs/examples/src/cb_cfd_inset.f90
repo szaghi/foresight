@@ -46,7 +46,7 @@ do i = 1_I4P, 40_I4P
    sx(i) = 2.75_R8P - 2.3_R8P * sqrt(max(1.0_R8P - (sy(i) / 2.6_R8P)**2, 0.0_R8P))
 enddo
 
-!snippet inset
+!region inset
 call plate_begin(fig, 900_I4P, 500_I4P, background='#000000', multiplot=.true.)
 call fig%rgbimage(r, g, b, xs, ys)
 call fig%plot(sx, sy, with='lines', lc='#7fb3e6', lw=1.2_R8P, dt=2_I4P)
@@ -64,5 +64,5 @@ call fig%plot(sx, sy, with='lines', lc='#7fb3e6', lw=1.2_R8P, dt=2_I4P)
 call plate_body_overlay(fig, body, color='#d9d4c7')
 call fig%set_label('apex standoff, dashed: M = 1', 0.35_R8P, 1.35_R8P, color='#f3efe4', front=.true.)
 call fig%save('cb_cfd_inset.png')
-!endsnippet
+!endregion inset
 endprogram cb_cfd_inset

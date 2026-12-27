@@ -40,7 +40,7 @@ do j = 1_I4P, NY
       speed(i, j) = hypot(u(i, j), v(i, j))
    enddo
 enddo
-!snippet streamlines
+!region streamlines
 call seed_inflow_rake(-2.4_R8P, -1.85_R8P, 1.85_R8P, 20_I4P, seeds, cluster=1.0_R8P)
 call trace_streamlines(u, v, ext, seeds, sl_in, direction='forward', mask=solid)
 call trace_streamlines_even(u, v, ext, spacing=0.28_R8P, lines=sl_wake, mask=solid, &
@@ -60,5 +60,5 @@ do i = 1_I4P, 65_I4P
 enddo
 call fig%plot(bx, by, with='filledcurves', lc='#1c1e24', fs='solid 1')
 call fig%save('cb_streamlines.svg')
-!endsnippet
+!endregion streamlines
 endprogram cb_streamlines
