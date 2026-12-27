@@ -89,8 +89,12 @@ gfortran -I foresight/lib/mod my_program.f90 foresight/lib/libforesight.a -o my_
 |---|---|
 | `foresight-static-gnu`, `foresight-static-intel` | the static library `libforesight.a` in `lib/` |
 | `foresight-gnu`, `foresight-intel` | the `foresight` command line tool in `bin/` |
+| `foresight-gnu-omp`, `foresight-intel-omp` | OpenMP-parallel `foresight` CLI in `bin/` |
+| `foresight-mpi-gnu`, `foresight-mpi-intel` | optional MPI + OpenMP batch runner `bin-mpi/foresight-mpi` |
 | `tests-gnu`, `tests-intel`, `tests-nvf` | the test programs in `exe/` |
 | `tests-gnu-debug`, `tests-intel-debug`, `tests-nvf-debug` | the tests with runtime checks and floating point traps |
+| `threads-nvf`, `threads-intel`, `threads-gnu-cfd` | OpenMP bit-identity and scaling test (`foresight_threads_test`) |
+| `tests-mpi-gnu`, `tests-mpi-intel` | optional MPI batch & `HDFor`-MPI test (`exe-mpi/foresight_mpi_batch_test`) |
 
 ### With HDF5
 

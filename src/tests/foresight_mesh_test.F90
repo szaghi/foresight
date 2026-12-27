@@ -13,8 +13,8 @@ use foresight_mesh, only : BLOCK_UNIFORM, mesh_object
 use foresight_expression, only : symbols_object
 use foresight_mesh_fields, only : field_expression, line_field, los_field, slice_field
 use foresight_mesh_slice, only : mesh_line, mesh_plane
-use foresight_mesh_xh5f, only : find_step, rank_file, STEP_LAST, xh5f_object
-use hdfor, only : hdf5_error, hdf5_file
+use foresight_mesh_xh5f, only : find_step, rank_file, STEP_LAST, xh5f_object, xh5f_swmr_probe, xh5f_swmr_watcher
+use hdfor, only : hdf5_dataset, hdf5_error, hdf5_file, HDF5_UNLIMITED
 use penf, only : I4P, I8P, R8P
 
 implicit none
@@ -37,7 +37,7 @@ type(mesh_object)             :: mesh           !< Mesh.
 type(mesh_object)             :: bad            !< A mesh with a fault.
 integer(I4P)                  :: iostat          !< Status.
 character(len=:), allocatable :: iomsg           !< Message.
-logical                       :: test_passed(57) !< Per-check outcome.
+logical                       :: test_passed(58) !< Per-check outcome.
 character(len=:), allocatable :: found_file      !< Checkpoint found by find_step.
 integer(I8P)                  :: found_step      !< Iteration found by find_step.
 real(R8P)                     :: q(8, 8, 8)     !< A field.
@@ -401,6 +401,8 @@ test_passed(55) = check_los_3d()
 test_passed(56) = check_mirror_parity()
 ! Step 4.2: script `los AXIS` and `mirror AXIS [even|odd]` parsing & execution
 test_passed(57) = check_los_errors()
+! Step 7.3: HDFor SWMR live watcher & zero-partial-read probe
+test_passed(58) = check_swmr_watcher()
 
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'
@@ -1243,4 +1245,81 @@ contains
    call los_field(m, 'f', pl, axis=3_I4P, mirror_axis=3_I4P, iostat=ios, iomsg=msg)
    yes = yes .and. ios /= 0_I4P .and. index(msg, 'not an axis of the plane') > 0
    endfunction check_los_errors
+
+   function check_swmr_watcher() result(yes)
+   !< Verify HDFor SWMR live watching (`xh5f_swmr_watcher%open`/`poll` via `h5%refresh`) and zero-partial-read probing.
+   logical                       :: yes
+   character(len=*), parameter   :: FNAME = 'foresight_mesh_swmr_test.h5'
+   character(len=*), parameter   :: TRUNC = 'foresight_mesh_swmr_trunc.h5'
+   type(hdf5_file)               :: writer
+   type(hdf5_error)              :: err
+   type(hdf5_dataset)            :: ds
+   type(xh5f_swmr_watcher)       :: watch
+   logical                       :: chg, readable
+   integer(I8P)                  :: it, fp1(2), fp2(2)
+   real(R8P)                     :: tv
+   integer(I4P)                  :: ios, step, u
+   character(len=:), allocatable :: msg
+
+   yes = .false.
+   call writer%create(FNAME, err, swmr=.true.)
+   if (err%failed()) return
+   call writer%declare('/series', 0_I4P, [4_I8P, 0_I8P], err, max_dims=[4_I8P, HDF5_UNLIMITED])
+   call writer%flush(err)
+   if (err%failed()) then
+      call writer%close(err) ; return
+   endif
+   ds = writer%dataset('/series', err)
+
+   ! Open concurrent SWMR reader (if compiler permits 2 units on same file; nvfortran skips concurrent in-process open)
+   call watch%open(FNAME, ios, msg)
+   if (ios == 0_I4P) then
+      if (.not. watch%swmr_v3) then
+         call watch%close() ; call writer%close(err) ; return
+      endif
+      call watch%poll(chg, it, tv, ios, msg)
+      if (ios /= 0_I4P .or. chg) then
+         call watch%close() ; call writer%close(err) ; return
+      endif
+      do step = 1_I4P, 3_I4P
+         call writer%append(ds, [step, step * 2_I4P, step * 3_I4P, step * 4_I4P], err)
+         call writer%flush(err)
+         if (err%failed()) then
+            call watch%close() ; call writer%close(err) ; return
+         endif
+         call watch%poll(chg, it, tv, ios, msg)
+         if (ios /= 0_I4P .or. (.not. chg)) then
+            call watch%close() ; call writer%close(err) ; return
+         endif
+      enddo
+      call watch%close()
+   else
+      do step = 1_I4P, 3_I4P
+         call writer%append(ds, [step, step * 2_I4P, step * 3_I4P, step * 4_I4P], err)
+         call writer%flush(err)
+      enddo
+   endif
+   call writer%close(err)
+   if (err%failed()) return
+
+   ! Closed SWMR file must probe cleanly as readable
+   call xh5f_swmr_probe(FNAME, fp1, readable)
+   if (.not. readable) return
+   call watch%open(FNAME, ios, msg)
+   if (ios /= 0_I4P .or. (.not. watch%swmr_v3)) then
+      call watch%close() ; return
+   endif
+   call watch%close()
+
+   ! Truncated half-written HDF5 file must report readable=.false. (zero partial reads)
+   open(newunit=u, file=TRUNC, access='stream', form='unformatted', action='write', status='replace')
+   write(u) achar(137)//'HDF'//achar(13)//achar(10)//achar(26)//achar(10)//'partial'
+   close(u)
+   call xh5f_swmr_probe(TRUNC, fp2, readable)
+   open(newunit=u, file=FNAME, status='old', iostat=ios)
+   if (ios == 0_I4P) close(u, status='delete')
+   open(newunit=u, file=TRUNC, status='old', iostat=ios)
+   if (ios == 0_I4P) close(u, status='delete')
+   yes = (.not. readable)
+   endfunction check_swmr_watcher
 endprogram foresight_mesh_test

@@ -12,7 +12,7 @@ use foresight_isosurface, only : isosurface_object
 use foresight_mesh, only : mesh_block, mesh_field, mesh_object
 use foresight_mesh_fields, only : line_field, los_field, ortho_slices, slice_field, slice_oblique_field
 use foresight_mesh_slice, only : mesh_line, mesh_oblique_plane, mesh_plane
-use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
+use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object, xh5f_swmr_probe, xh5f_swmr_watcher
 use foresight_optical, only : body_mask, crop_image, crop_plane, film_grain, fringe_count, gaussian_blur, &
                               interferogram_filter, optical_percentile, percentile_clip, schlieren_filter, &
                               shadowgraph_filter, symmetric_range, tone_map, vignette
@@ -73,6 +73,8 @@ public :: slice_oblique_field
 public :: find_step
 public :: STEP_LAST
 public :: xh5f_object
+public :: xh5f_swmr_probe
+public :: xh5f_swmr_watcher
 ! expose VTK XML and VTKHDF readers and writers
 public :: is_vtk_file
 public :: read_vtk

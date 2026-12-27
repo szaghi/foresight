@@ -91,3 +91,23 @@ Every batch run writes `<out-dir>/frames.txt`:
 | `render_orbit` | Render orbit frames with optional `frame_start`/`frame_end`/`frame_step` striding |
 | `render_transient_script` | Evaluate script/scene template across checkpoints with optional striding |
 | `encode_animation` | Optional `ffmpeg` `.mp4` / `.gif` encoder |
+
+## MPI-parallel batch rendering (`foresight-mpi`)
+
+For multi-node HPC clusters and 240+ frame animations, build the optional MPI runner (serial builds remain 100% MPI-free; all MPI code lives under `src/mpi/`):
+
+```bash
+fobis build --mode foresight-mpi-gnu       # GNU OpenMPI + OpenMP -> bin-mpi/foresight-mpi
+fobis build --mode foresight-mpi-intel     # Intel MPI + OpenMP  -> bin-mpi/foresight-mpi
+```
+
+Run rank-per-frame orbits or transients across nodes, combining MPI across frames with OpenMP across tiles/blocks inside each rank:
+
+```bash
+OMP_NUM_THREADS=8 mpirun -np 4 bin-mpi/foresight-mpi \
+  --orbit 240,20 --out-dir orbit_240 --prefix frame --encode orbit.mp4 --fps 24 scene.gp
+```
+
+- Every rank renders its strided subset of frames (`me + 1, n_frames, nprocs`), producing PNGs **byte-for-byte identical** to a serial run.
+- After `MPI_Barrier`, rank 0 writes the complete `frames.txt` manifest and invokes `ffmpeg` for `--encode`.
+- For shared multi-GB XH5F v1 checkpoints, `foresight_mpi_batch:mpi_load_xh5f_shared` opens the file collectively via `HDFor` `mpi_store(comm)` (rank 0 reads & broadcasts HDF5 metadata once; each rank reads its own assigned blocks via independent MPI-IO).

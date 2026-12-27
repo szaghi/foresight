@@ -116,7 +116,14 @@ foresight --watch 10 density.gp
 - `stats` first, then `step MESH_iteration`: the title and the plot are of the same checkpoint even if another arrives
   between the two.
 
-`scripts/check_watch_mesh.sh` checks it: the files of two checkpoints arriving one by one, some cut short.
+### HDFor SWMR live watching
+
+When a solver writes an HDF5/XH5F file in Single-Writer Multiple-Reader mode (`HDFor` `create(..., swmr=.true.)`, superblock v3) and flushes updates incrementally, `foresight --watch` probes watched `.h5`/`.hdf5`/`.vtkhdf` files through `xh5f_swmr_probe` (`HDFor`'s `hdf5_file%refresh`):
+
+- A transient half-written or truncated file reports `readable = .false.` and holds the previous valid fingerprint so the watcher never renders a partial state.
+- For custom Fortran monitors, `xh5f_swmr_watcher` holds an open `hdf5_file` handle and polls complete flushed states via `watch%poll(changed, iteration, time, iostat, iomsg)` without reopening the file on every cycle.
+
+`scripts/check_watch_mesh.sh` checks multi-rank partial arrival and browser zoom retention, and `foresight_mesh_test` (check 58) verifies `HDFor` SWMR incremental flushing and truncated-file rejection.
 
 ## Robustness
 

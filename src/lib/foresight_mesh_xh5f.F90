@@ -18,8 +18,8 @@ use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_is_nan, ieee_quie
 use foresight_format, only : int_str
 use foresight_mesh, only : BLOCK_CURVILINEAR, BLOCK_RECTILINEAR, BLOCK_UNIFORM, MESH_NAME_LEN, mesh_block, mesh_object
 use foresight_sys, only : list_directory
-use hdfor, only : hdf5_error, hdf5_file, is_hdf5
-use penf, only : I4P, I8P, R8P
+use hdfor, only : hdf5_error, hdf5_file, hdf5_info, is_hdf5
+use penf, only : I1P, I4P, I8P, R8P
 
 implicit none
 private
@@ -28,6 +28,8 @@ public :: find_step
 public :: rank_file
 public :: STEP_LAST
 public :: xh5f_object
+public :: xh5f_swmr_probe
+public :: xh5f_swmr_watcher
 public :: XH5F_NEEDS_HDF5
 
 integer(I4P),     parameter :: FILE_NAME_LEN = 1024_I4P !< Length of a file name.
@@ -46,6 +48,25 @@ type :: xh5f_object
       procedure, pass(self) :: open => open_checkpoint !< Read the blocks of a checkpoint.
       procedure, pass(self) :: load                    !< Read fields of blocks.
 endtype xh5f_object
+
+type :: xh5f_swmr_watcher
+   !< Live HDFor SWMR (Single-Writer Multiple-Reader) watcher for an open HDF5/XH5F file.
+   !<
+   !< Holds an open `hdf5_file` handle and polls updates via `h5%refresh(err)` (superblock v3),
+   !< never exposing partial/truncated writes.
+   type(hdf5_file)               :: h5
+   character(len=:), allocatable :: filename
+   logical                       :: is_open = .false.
+   logical                       :: swmr_v3 = .false.
+   integer(I8P)                  :: last_iter = -1_I8P
+   integer(I8P)                  :: last_size = -1_I8P
+   integer(I8P)                  :: last_nkeys = -1_I8P
+   real(R8P)                     :: last_time = 0.0_R8P
+   contains
+      procedure, pass(self) :: open  => swmr_open  !< Attach to an existing HDF5/SWMR file.
+      procedure, pass(self) :: poll  => swmr_poll  !< Call `h5%refresh` and detect a complete flushed update.
+      procedure, pass(self) :: close => swmr_close !< Release the open `hdf5_file` handle.
+endtype xh5f_swmr_watcher
 
 contains
    subroutine open_checkpoint(self, file, mesh, ghosts, null_axis, iostat, iomsg)
@@ -1437,4 +1458,178 @@ contains
    iostat = 1_I4P
    iomsg = message
    endsubroutine fail
+
+   subroutine swmr_open(self, file, iostat, iomsg)
+   !< Open an HDF5/XH5F file for live HDFor SWMR watching (`h5%refresh` on subsequent `poll` calls).
+   class(xh5f_swmr_watcher),      intent(inout) :: self
+   character(len=*),              intent(in)    :: file
+   integer(I4P),                  intent(out)   :: iostat
+   character(len=:), allocatable, intent(out)   :: iomsg
+   type(hdf5_error)                             :: err
+   type(hdf5_info)                              :: about
+   logical                                      :: ex
+
+   call self%close()
+   iostat = 0_I4P ; iomsg = ''
+   inquire(file=trim(file), exist=ex)
+   if (.not. ex) then
+      call fail(trim(file)//': no such file', iostat, iomsg) ; return
+   endif
+   if (.not. is_hdf5(trim(file))) then
+      call fail(trim(file)//': not an HDF5 file, or incomplete', iostat, iomsg) ; return
+   endif
+   call self%h5%open(trim(file), err)
+   if (err%failed()) then
+      call fail(trim(file)//': '//trim(err%message), iostat, iomsg) ; return
+   endif
+   self%filename = trim(file)
+   self%is_open = .true.
+   call self%h5%info('/', about, err)
+   self%swmr_v3 = (.not. err%failed()) .and. (about%superblock == 3_I8P)
+   call swmr_sample_state(self%h5, trim(file), self%last_iter, self%last_time, self%last_size, self%last_nkeys, iostat)
+   if (iostat /= 0_I4P) then
+      call self%close()
+      iomsg = trim(file)//': unreadable HDF5 state'
+   endif
+   endsubroutine swmr_open
+
+   subroutine swmr_poll(self, changed, iteration, time, iostat, iomsg)
+   !< Refresh an open SWMR file via HDFor `h5%refresh`; reports `changed=.true.` only on a complete readable flush.
+   class(xh5f_swmr_watcher),      intent(inout) :: self
+   logical,                       intent(out)   :: changed
+   integer(I8P),                  intent(out)   :: iteration
+   real(R8P),                     intent(out)   :: time
+   integer(I4P),                  intent(out)   :: iostat
+   character(len=:), allocatable, intent(out)   :: iomsg
+   type(hdf5_error)                             :: err
+   type(hdf5_info)                              :: about
+   integer(I8P)                                 :: it_now, sz_now, nk_now
+   real(R8P)                                    :: t_now
+   integer(I4P)                                 :: ios
+
+   changed = .false.
+   iteration = self%last_iter
+   time = self%last_time
+   iostat = 0_I4P ; iomsg = ''
+   if (.not. self%is_open) then
+      call fail('swmr_poll: watcher is not open', iostat, iomsg) ; return
+   endif
+
+   call self%h5%refresh(err)
+   if (err%failed()) return ! transient partial write: keep previous state, never error out
+   call self%h5%info('/', about, err)
+   if (err%failed()) return
+   self%swmr_v3 = (about%superblock == 3_I8P)
+   call swmr_sample_state(self%h5, self%filename, it_now, t_now, sz_now, nk_now, ios)
+   if (ios /= 0_I4P) return
+
+   if (it_now /= self%last_iter .or. sz_now /= self%last_size .or. nk_now /= self%last_nkeys .or. &
+       t_now /= self%last_time) then
+      self%last_iter = it_now
+      self%last_time = t_now
+      self%last_size = sz_now
+      self%last_nkeys = nk_now
+      iteration = it_now
+      time = t_now
+      changed = .true.
+   endif
+   endsubroutine swmr_poll
+
+   subroutine swmr_close(self)
+   !< Close the underlying HDFor SWMR handle if open.
+   class(xh5f_swmr_watcher), intent(inout) :: self
+   type(hdf5_error)                        :: err
+
+   if (self%is_open) then
+      call self%h5%close(err)
+      self%is_open = .false.
+   endif
+   self%swmr_v3 = .false.
+   self%last_iter = -1_I8P
+   self%last_size = -1_I8P
+   self%last_nkeys = -1_I8P
+   self%last_time = 0.0_R8P
+   if (allocated(self%filename)) deallocate(self%filename)
+   endsubroutine swmr_close
+
+   subroutine xh5f_swmr_probe(file, fingerprint, readable)
+   !< Probe an HDF5/SWMR file via HDFor `open`+`refresh`; sets `readable=.false.` on partial/truncated writes.
+   character(len=*), intent(in)  :: file
+   integer(I8P),     intent(out) :: fingerprint(2)
+   logical,          intent(out) :: readable
+   type(hdf5_file)               :: h5
+   type(hdf5_error)              :: err, cerr
+   integer(I8P)                  :: it_now, sz_now, nk_now
+   real(R8P)                     :: t_now
+   integer(I4P)                  :: ios
+   logical                       :: ex
+
+   fingerprint = 0_I8P
+   readable = .false.
+   inquire(file=trim(file), exist=ex)
+   if (.not. ex) return
+   if (.not. is_hdf5(trim(file))) return
+   call h5%open(trim(file), err)
+   if (err%failed()) return
+   call h5%refresh(err)
+   if (.not. err%failed()) then
+      call swmr_sample_state(h5, trim(file), it_now, t_now, sz_now, nk_now, ios)
+      if (ios == 0_I4P) then
+         fingerprint(1) = sz_now
+         fingerprint(2) = it_now * 1315423911_I8P + nk_now * 2654435761_I8P + transfer(t_now, 0_I8P)
+         readable = .true.
+      endif
+   endif
+   call h5%close(cerr)
+   endsubroutine xh5f_swmr_probe
+
+   subroutine swmr_sample_state(h5, file, it_now, t_now, sz_now, nk_now, iostat)
+   !< Inspect readable HDF5 state (superblock + `/xh5f` iteration/time + root dataset count + file size).
+   type(hdf5_file),  intent(inout) :: h5
+   character(len=*), intent(in)    :: file
+   integer(I8P),     intent(out)   :: it_now, sz_now, nk_now
+   real(R8P),        intent(out)   :: t_now
+   integer(I4P),     intent(out)   :: iostat
+   type(hdf5_error)                :: err
+   type(hdf5_info)                 :: about
+   character(len=:), allocatable   :: keys(:)
+   integer(I8P),     allocatable   :: ddims(:)
+   integer(I8P)                    :: sz
+   integer(I4P)                    :: k
+
+   iostat = 0_I4P
+   it_now = 0_I8P ; t_now = 0.0_R8P ; sz_now = 0_I8P ; nk_now = 0_I8P
+   inquire(file=trim(file), size=sz)
+   if (sz <= 0_I8P) then
+      iostat = 1_I4P ; return
+   endif
+   sz_now = sz
+   call h5%info('/', about, err)
+   if (err%failed()) then
+      iostat = 1_I4P ; return
+   endif
+   call h5%names('/', keys, err)
+   if (err%failed()) then
+      iostat = 1_I4P ; return
+   endif
+   if (allocated(keys)) then
+      nk_now = size(keys, kind=I8P)
+      do k = 1_I4P, size(keys, kind=I4P)
+         call h5%dims('/'//trim(keys(k)), ddims, err)
+         if (.not. err%failed() .and. allocated(ddims)) nk_now = nk_now + sum(ddims)
+      enddo
+   endif
+   if (h5%has('/xh5f/time_iteration')) then
+      call h5%read('/xh5f/time_iteration', it_now, err, convert=.true.)
+      if (err%failed()) then
+         iostat = 1_I4P ; return
+      endif
+   endif
+   if (h5%has('/xh5f/time')) then
+      call h5%read('/xh5f/time', t_now, err)
+      if (err%failed()) then
+         iostat = 1_I4P ; return
+      endif
+   endif
+   endsubroutine swmr_sample_state
 endmodule foresight_mesh_xh5f

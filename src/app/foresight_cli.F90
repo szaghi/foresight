@@ -10,8 +10,8 @@ program foresight_cli
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use foresight, only : batch_manifest_object, build_scene_dsl, discover_checkpoints, encode_animation, file_fingerprint, &
                       find_step, FORESIGHT_VERSION, orbit_spec_object, parse_frame_range, parse_orbit_spec_str, &
-                      render_orbit, render_transient_script, scene3d_object, STEP_LAST, I4P, I8P, R8P, script_object, &
-                      sleep_ms, THEMES
+                      render_orbit, render_transient_script, scene3d_object, STEP_LAST, xh5f_swmr_probe, I4P, I8P, R8P, &
+                      script_object, sleep_ms, THEMES
 use foresight_mesh_xh5f, only : FILE_NAME_LEN
 
 implicit none
@@ -312,13 +312,27 @@ contains
    integer(I4P)                  :: iostat      !< Status.
    integer(I4P)                  :: n           !< Data files.
    integer(I4P)                  :: f           !< Counter.
+   integer(I8P)                  :: h5fp(2)     !< HDFor SWMR fingerprint.
+   logical                       :: h5_ok       !< HDFor SWMR file is complete and readable.
+   character(len=:), allocatable :: df          !< Data file path.
 
    n = size(interpreter%data_files, kind=I4P)
    allocate(prints(2, n + 1_I4P + size(newest, kind=I4P)))
    prints = 0_I8P
    prints(:, 1) = file_fingerprint(script)
    do f = 1_I4P, n
-      prints(:, f + 1_I4P) = file_fingerprint(interpreter%data_files(f)%text)
+      df = trim(interpreter%data_files(f)%text)
+      if (is_hdf5_ext(df)) then
+         call xh5f_swmr_probe(df, h5fp, h5_ok)
+         if (h5_ok) then
+            prints(:, f + 1_I4P) = h5fp
+         elseif (allocated(prints) .and. look) then
+            ! Transient partial write under SWMR: hold last valid fingerprint so watch never triggers on half-written H5
+            if (size(prints, 2) >= f + 1_I4P) prints(:, f + 1_I4P) = -1_I8P
+         endif
+      else
+         prints(:, f + 1_I4P) = file_fingerprint(df)
+      endif
    enddo
    do f = 1_I4P, size(newest, kind=I4P)
       if (look) then
@@ -334,10 +348,48 @@ contains
    integer(I8P), intent(in) :: a(:,:) !< First list.
    integer(I8P), intent(in) :: b(:,:) !< Second list.
    logical                  :: equal  !< Identical.
+   integer(I4P)             :: f      !< Column counter.
 
    equal = size(a, 2) == size(b, 2)
-   if (equal) equal = all(a == b)
+   if (equal) then
+      do f = 1_I4P, size(a, 2, kind=I4P)
+         ! `-1` sentinel marks a transient unreadable SWMR HDF5 probe: treat as unchanged until next flush completes
+         if (b(1, f) == -1_I8P .and. b(2, f) == -1_I8P) cycle
+         if (any(a(:, f) /= b(:, f))) then
+            equal = .false.
+            return
+         endif
+      enddo
+   endif
    endfunction all_equal
+
+   pure function is_hdf5_ext(path) result(yes)
+   !< Whether `path` ends with `.h5`, `.hdf5`, or `.vtkhdf` (case-insensitive).
+   character(len=*), intent(in) :: path
+   logical                      :: yes
+   integer(I4P)                 :: n, i, c
+   character(len=8)             :: tail
+
+   yes = .false.
+   n = len_trim(path)
+   if (n < 3_I4P) return
+   tail = ''
+   do i = max(1_I4P, n - 7_I4P), n
+      c = iachar(path(i:i))
+      if (c >= iachar('A') .and. c <= iachar('Z')) c = c + 32_I4P
+      tail = trim(tail)//achar(c)
+   enddo
+   n = len_trim(tail)
+   if (n >= 3_I4P) then
+      if (tail(n - 2_I4P:n) == '.h5') yes = .true.
+   endif
+   if (n >= 5_I4P) then
+      if (tail(n - 4_I4P:n) == '.hdf5') yes = .true.
+   endif
+   if (n >= 7_I4P) then
+      if (tail(n - 6_I4P:n) == '.vtkhdf') yes = .true.
+   endif
+   endfunction is_hdf5_ext
 
    function argument(a) result(arg)
    !< Command line argument `a`.
