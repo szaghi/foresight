@@ -31,7 +31,6 @@ use foresight_markdown, only : markdown_builder
 use foresight_format, only : c_real, decimal_of, decimal_str, fixed, format_check, format_decimal, gnuplot_real, int_str, &
                              real_from_decimal
 use foresight_readout, only : readout_check
-use foresight_render3d, only : run_scene_dsl
 use foresight_png, only : png_base64
 use foresight_sys, only : command_output, sleep_ms
 use foresight_time, only : strptime, time_format_check
@@ -854,7 +853,7 @@ contains
       endif
       return
    case ('scene')
-      call run_scene_dsl(statement, iostat, iomsg)
+      call dispatch_scene_block(statement, iostat, iomsg)
       return
    endselect
    ! gnuplot 6.0's `voxel(x,y,z) = value`, not a function definition
@@ -1562,5 +1561,15 @@ contains
       v = palette_packed(p, host%palette_cb, host%palette_log, z)
    endif
    endsubroutine palette_value
+
+   subroutine dispatch_scene_block(statement, iostat, iomsg)
+   !< Dispatch a `scene { ... }` declarative 3D rendering block without pulling `foresight_render3d` into module scope.
+   use foresight_render3d, only : run_scene_dsl
+   character(len=*),              intent(in)  :: statement !< Raw statement text.
+   integer(I4P),                  intent(out) :: iostat    !< Status code.
+   character(len=:), allocatable, intent(out) :: iomsg     !< Error diagnostic.
+
+   call run_scene_dsl(statement, iostat, iomsg)
+   endsubroutine dispatch_scene_block
 
 endmodule foresight_script
