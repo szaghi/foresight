@@ -10,8 +10,8 @@ use foresight_fingerprint, only : file_fingerprint
 use foresight_io_vtk, only : is_vtk_file, read_vtk, write_pvd, write_vtk
 use foresight_isosurface, only : isosurface_object
 use foresight_mesh, only : mesh_block, mesh_field, mesh_object
-use foresight_mesh_fields, only : line_field, los_field, slice_field
-use foresight_mesh_slice, only : mesh_line, mesh_plane
+use foresight_mesh_fields, only : line_field, los_field, ortho_slices, slice_field, slice_oblique_field
+use foresight_mesh_slice, only : mesh_line, mesh_oblique_plane, mesh_plane
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
 use foresight_optical, only : body_mask, crop_image, crop_plane, film_grain, fringe_count, gaussian_blur, &
                               interferogram_filter, optical_percentile, percentile_clip, schlieren_filter, &
@@ -20,9 +20,11 @@ use foresight_plates, only : mesh_block_outlines, plate_amr_levels, plate_begin,
                              plate_colorbar_pill, plate_inset, plate_scalar_rgb, plate_split
 use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
-use foresight_streamlines, only : mesh_streamlines, seed_inflow_rake, streamline_set, trace_streamlines, &
+use foresight_streamlines, only : mesh_streamlines, mesh_streamlines_3d, seed_inflow_rake, streamline_set, &
+                                  streamline3d_set, streamlines_to_tubes, trace_streamlines, trace_streamlines_3d, &
                                   trace_streamlines_even
 use foresight_surface, only : surface_object
+use foresight_volume, only : oblique_to_mesh, plane_to_mesh, volume_object
 use foresight_sys, only : rename_file, sleep_ms
 use foresight_theme, only : THEMES
 use foresight_time, only : civil_time, strftime, strptime
@@ -57,8 +59,11 @@ public :: mesh_object
 public :: line_field
 public :: los_field
 public :: mesh_line
+public :: mesh_oblique_plane
 public :: mesh_plane
+public :: ortho_slices
 public :: slice_field
+public :: slice_oblique_field
 ! expose the reader of MOTIOn's HDF5 files, the checkpoints of a run
 public :: find_step
 public :: STEP_LAST
@@ -72,12 +77,20 @@ public :: write_vtk
 public :: isosurface_object
 ! expose STL and 2D .loop surface geometry with BVH distance and body masks
 public :: surface_object
-! expose 2D RK4 streamline integration (clustered inflow rake and Jobard-Lefer wake seeding)
+! expose 2D/3D RK4 streamline integration and Bishop-frame streamtubes
 public :: mesh_streamlines
+public :: mesh_streamlines_3d
 public :: seed_inflow_rake
 public :: streamline_set
+public :: streamline3d_set
+public :: streamlines_to_tubes
 public :: trace_streamlines
+public :: trace_streamlines_3d
 public :: trace_streamlines_even
+! expose 3D AMR volume pooling, IRIS volume filters, slice revolution, and plane-to-mesh adapters
+public :: oblique_to_mesh
+public :: plane_to_mesh
+public :: volume_object
 ! expose optical flow visualization presets and composable 2D image filters
 public :: body_mask
 public :: crop_image

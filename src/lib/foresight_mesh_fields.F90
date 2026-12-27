@@ -15,7 +15,7 @@ use foresight_expression_ops, only : FUNCTIONS, OP_ADD, OP_COLUMN, OP_CONSTANT, 
                                      OP_NEGATE, OP_POWER, OP_SUBTRACT
 use foresight_format, only : int_str
 use foresight_mesh, only : BLOCK_CURVILINEAR, BLOCK_RECTILINEAR, mesh_block, mesh_object
-use foresight_mesh_slice, only : mesh_line, mesh_plane
+use foresight_mesh_slice, only : mesh_line, mesh_oblique_plane, mesh_plane
 use penf, only : I4P, I8P, R8P
 
 implicit none
@@ -24,9 +24,11 @@ public :: accumulate_plane_los
 public :: field_expression
 public :: line_field
 public :: los_field
+public :: ortho_slices
 public :: paint_plane
 public :: sample_line
 public :: slice_field
+public :: slice_oblique_field
 
 integer(I4P), parameter :: OP_DDX          = 1_I4P  !< Derivative along x.
 integer(I4P), parameter :: OP_DDY          = 2_I4P  !< Derivative along y.
@@ -1869,4 +1871,54 @@ contains
       endif
    enddo
    endfunction is_operator_name
+
+   subroutine slice_oblique_field(mesh, text, origin, normal, plane, iostat, iomsg, nu, nv, u_hint, width, height, &
+                                  symbols, degrees, host)
+   !< Evaluate `text` on an arbitrary oblique 3D plane defined by `origin` and `normal`.
+   type(mesh_object),             intent(in)              :: mesh      !< Mesh.
+   character(len=*),              intent(in)              :: text      !< Field name or expression.
+   real(R8P),                     intent(in)              :: origin(3) !< Plane center.
+   real(R8P),                     intent(in)              :: normal(3) !< Plane normal.
+   type(mesh_oblique_plane),      intent(out)             :: plane     !< Output oblique slice.
+   integer(I4P),                  intent(out)             :: iostat    !< 0 on success.
+   character(len=:), allocatable, intent(out)             :: iomsg     !< Error message.
+   integer(I4P),                  intent(in),    optional :: nu, nv    !< Grid resolution.
+   real(R8P),                     intent(in),    optional :: u_hint(3) !< Optional u-axis hint.
+   real(R8P),                     intent(in),    optional :: width     !< Extent along u_axis.
+   real(R8P),                     intent(in),    optional :: height    !< Extent along v_axis.
+   type(symbols_object),          intent(in),    optional :: symbols   !< User symbols.
+   logical,                       intent(in),    optional :: degrees   !< Angles in degrees.
+   class(expression_host),        intent(inout), optional :: host      !< Expression host.
+   type(field_expression)                                 :: field     !< Compiled field.
+   real(R8P), allocatable                                 :: v(:,:,:)  !< Block values.
+   integer(I4P)                                           :: b, v_lo(3), layers(2,3) !< Block loop.
+
+   call field%compile(text, mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
+   if (iostat /= 0_I4P) return
+   call plane%plan(mesh, origin, normal, iostat, iomsg, nu=nu, nv=nv, u_hint=u_hint, width=width, height=height)
+   if (iostat /= 0_I4P) return
+   do b = 1_I4P, size(mesh%blocks, kind=I4P)
+      if (.not. plane%cut(b)) cycle
+      call field%on_block_window(mesh, b, plane%window(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg, host)
+      if (iostat /= 0_I4P) return
+      call plane%paint(mesh%blocks(b), v, layers, v_lo=v_lo)
+   enddo
+   endsubroutine slice_oblique_field
+
+   subroutine ortho_slices(mesh, text, center, px, py, pz, iostat, iomsg, points)
+   !< Extract three orthogonal axis-aligned slices (`x=center(1)`, `y=center(2)`, `z=center(3)`) in one call.
+   type(mesh_object),             intent(in)           :: mesh      !< 3D mesh.
+   character(len=*),              intent(in)           :: text      !< Field name or expression.
+   real(R8P),                     intent(in)           :: center(3) !< Intersection point `(x0, y0, z0)`.
+   type(mesh_plane),              intent(out)          :: px, py, pz !< Slices normal to X, Y, Z.
+   integer(I4P),                  intent(out)          :: iostat    !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg     !< Error message.
+   integer(I4P),                  intent(in), optional :: points    !< Max points along an axis.
+
+   call slice_field(mesh, text, px, normal=1_I4P, position=center(1), points=points, iostat=iostat, iomsg=iomsg)
+   if (iostat /= 0_I4P) return
+   call slice_field(mesh, text, py, normal=2_I4P, position=center(2), points=points, iostat=iostat, iomsg=iomsg)
+   if (iostat /= 0_I4P) return
+   call slice_field(mesh, text, pz, normal=3_I4P, position=center(3), points=points, iostat=iostat, iomsg=iomsg)
+   endsubroutine ortho_slices
 endmodule foresight_mesh_fields

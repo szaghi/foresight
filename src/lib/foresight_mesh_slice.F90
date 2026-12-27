@@ -27,6 +27,7 @@ private
 public :: find_cell
 public :: MAX_POINTS
 public :: mesh_line
+public :: mesh_oblique_plane
 public :: mesh_plane
 public :: plane_contours
 
@@ -71,6 +72,24 @@ type :: mesh_line
       procedure, pass(self) :: paint  => paint_line  !< Set the values of the points in a block.
       procedure, pass(self) :: window => window_line !< Cells of a block the line needs.
 endtype mesh_line
+
+type :: mesh_oblique_plane
+   !< The values on an arbitrary oblique 3D plane defined by `origin`, unit `normal`, and orthonormal `(u_axis, v_axis)`.
+   real(R8P)              :: origin(3) = 0.0_R8P                  !< Plane center in 3D space.
+   real(R8P)              :: normal(3) = [0.0_R8P, 0.0_R8P, 1.0_R8P] !< Unit normal vector.
+   real(R8P)              :: u_axis(3) = [1.0_R8P, 0.0_R8P, 0.0_R8P] !< Unit in-plane first axis.
+   real(R8P)              :: v_axis(3) = [0.0_R8P, 1.0_R8P, 0.0_R8P] !< Unit in-plane second axis (`normal x u_axis`).
+   real(R8P)              :: lo(2) = 0.0_R8P                      !< Low `(u, v)` corner relative to `origin`.
+   real(R8P)              :: spacing(2) = 0.0_R8P                 !< Grid spacing `(du, dv)`.
+   integer(I4P)           :: n(2) = 0_I4P                         !< Sample points `(nu, nv)`.
+   logical,   allocatable :: cut(:)                               !< Blocks whose AABB intersects the plane.
+   real(R8P), allocatable :: values(:,:)                          !< Values `(nu, nv)`, NaN outside mesh.
+   contains
+      procedure, pass(self) :: plan   => plan_oblique   !< Build orthonormal basis, cull blocks, size grid.
+      procedure, pass(self) :: paint  => paint_oblique  !< Paint trilinearly interpolated values from a block.
+      procedure, pass(self) :: window => window_oblique !< Cells of a block the oblique plane needs.
+      procedure, pass(self) :: point  => point_oblique  !< 3D coordinates of pixel `(iu, iv)`.
+endtype mesh_oblique_plane
 
 contains
    pure subroutine plan(self, mesh, normal, position, points, iostat, iomsg)
@@ -1160,4 +1179,294 @@ contains
    endif
    call move_alloc(full, self%values)
    endsubroutine mirror
+
+   !--- Oblique 3D plane -----------------------------------------------------------------------------------------------
+
+   pure subroutine plan_oblique(self, mesh, origin, normal, iostat, iomsg, nu, nv, u_hint, width, height)
+   !< Build orthonormal `(u_axis, v_axis, normal)` frame, cull intersecting blocks, and allocate `values(nu, nv) = NaN`.
+   class(mesh_oblique_plane),     intent(inout)        :: self      !< Oblique plane.
+   type(mesh_object),             intent(in)           :: mesh      !< Mesh.
+   real(R8P),                     intent(in)           :: origin(3) !< Plane center.
+   real(R8P),                     intent(in)           :: normal(3) !< Plane normal (non-zero).
+   integer(I4P),                  intent(out)          :: iostat    !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg     !< Error message.
+   integer(I4P),                  intent(in), optional :: nu, nv    !< Sample resolution (default 128).
+   real(R8P),                     intent(in), optional :: u_hint(3) !< Optional hint vector for `u_axis`.
+   real(R8P),                     intent(in), optional :: width     !< Extent along `u_axis` (default tight mesh projection).
+   real(R8P),                     intent(in), optional :: height    !< Extent along `v_axis` (default tight mesh projection).
+   real(R8P)                                           :: nrm, nn(3), uh(3), uu(3), vv(3) !< Frame vectors.
+   real(R8P)                                           :: mlo(3), mhi(3), corner(3), rel(3) !< Mesh corners.
+   real(R8P)                                           :: umin, umax, vmin, vmax, smin, smax, s !< Projections.
+   real(R8P)                                           :: w_u, h_v, tol !< Extents & tolerance.
+   integer(I4P)                                        :: nb, b, cx, cy, cz, n1, n2 !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   if (.not. allocated(mesh%blocks)) then
+      call fail('oblique plane: mesh has no blocks', iostat, iomsg)
+      return
+   endif
+   nb = size(mesh%blocks, kind=I4P)
+   if (nb < 1_I4P) then
+      call fail('oblique plane: mesh has no blocks', iostat, iomsg)
+      return
+   endif
+   if (any(.not. ieee_is_finite(origin)) .or. any(.not. ieee_is_finite(normal))) then
+      call fail('oblique plane: origin and normal must be finite', iostat, iomsg)
+      return
+   endif
+   nrm = sqrt(dot_product(normal, normal))
+   if (nrm <= 1.0e-30_R8P) then
+      call fail('oblique plane: normal vector is zero', iostat, iomsg)
+      return
+   endif
+   nn = normal / nrm
+
+   ! Build orthonormal basis (uu, vv, nn)
+   if (present(u_hint)) then
+      uh = u_hint - dot_product(u_hint, nn) * nn
+   else
+      if (abs(nn(1)) < 0.9_R8P) then
+         uh = [1.0_R8P, 0.0_R8P, 0.0_R8P] - nn(1) * nn
+      else
+         uh = [0.0_R8P, 1.0_R8P, 0.0_R8P] - nn(2) * nn
+      endif
+   endif
+   nrm = sqrt(dot_product(uh, uh))
+   if (nrm <= 1.0e-30_R8P) then
+      if (abs(nn(1)) < 0.9_R8P) then
+         uh = [1.0_R8P, 0.0_R8P, 0.0_R8P] - nn(1) * nn
+      else
+         uh = [0.0_R8P, 1.0_R8P, 0.0_R8P] - nn(2) * nn
+      endif
+      nrm = sqrt(dot_product(uh, uh))
+   endif
+   uu = uh / nrm
+   vv = [nn(2) * uu(3) - nn(3) * uu(2), nn(3) * uu(1) - nn(1) * uu(3), nn(1) * uu(2) - nn(2) * uu(1)]
+
+   self%origin = origin
+   self%normal = nn
+   self%u_axis = uu
+   self%v_axis = vv
+
+   ! Cull blocks whose AABB straddles the infinite plane (signed distance min <= tol and max >= -tol)
+   if (allocated(self%cut)) deallocate(self%cut)
+   allocate(self%cut(nb))
+   self%cut = .false.
+   umin = huge(1.0_R8P) ; umax = -huge(1.0_R8P)
+   vmin = huge(1.0_R8P) ; vmax = -huge(1.0_R8P)
+   do b = 1_I4P, nb
+      mlo = mesh%blocks(b)%lo
+      mhi = mesh%blocks(b)%hi
+      tol = ROUND_OFF * maxval(mesh%blocks(b)%spacing)
+      smin = huge(1.0_R8P)
+      smax = -huge(1.0_R8P)
+      do cz = 0_I4P, 1_I4P
+         do cy = 0_I4P, 1_I4P
+            do cx = 0_I4P, 1_I4P
+               corner = [merge(mhi(1), mlo(1), cx == 1_I4P), &
+                         merge(mhi(2), mlo(2), cy == 1_I4P), &
+                         merge(mhi(3), mlo(3), cz == 1_I4P)]
+               s = dot_product(corner - origin, nn)
+               smin = min(smin, s)
+               smax = max(smax, s)
+            enddo
+         enddo
+      enddo
+      if (smin <= tol .and. smax >= -tol) then
+         self%cut(b) = .true.
+         do cz = 0_I4P, 1_I4P
+            do cy = 0_I4P, 1_I4P
+               do cx = 0_I4P, 1_I4P
+                  corner = [merge(mhi(1), mlo(1), cx == 1_I4P), &
+                            merge(mhi(2), mlo(2), cy == 1_I4P), &
+                            merge(mhi(3), mlo(3), cz == 1_I4P)]
+                  rel = corner - origin
+                  umin = min(umin, dot_product(rel, uu))
+                  umax = max(umax, dot_product(rel, uu))
+                  vmin = min(vmin, dot_product(rel, vv))
+                  vmax = max(vmax, dot_product(rel, vv))
+               enddo
+            enddo
+         enddo
+      endif
+   enddo
+   if (.not. any(self%cut)) then
+      call fail('oblique plane: plane does not intersect any mesh block', iostat, iomsg)
+      return
+   endif
+
+   if (present(width)) then
+      w_u = width
+      umin = -0.5_R8P * w_u
+      umax =  0.5_R8P * w_u
+   else
+      w_u = max(umax - umin, 1.0e-12_R8P)
+   endif
+   if (present(height)) then
+      h_v = height
+      vmin = -0.5_R8P * h_v
+      vmax =  0.5_R8P * h_v
+   else
+      h_v = max(vmax - vmin, 1.0e-12_R8P)
+   endif
+   if (w_u <= 0.0_R8P .or. h_v <= 0.0_R8P) then
+      call fail('oblique plane: width and height must be positive', iostat, iomsg)
+      return
+   endif
+
+   n1 = 128_I4P ; if (present(nu)) n1 = nu
+   n2 = 128_I4P ; if (present(nv)) n2 = nv
+   if (n1 < 1_I4P .or. n2 < 1_I4P) then
+      call fail('oblique plane: nu and nv must be >= 1', iostat, iomsg)
+      return
+   endif
+   self%n = [n1, n2]
+   self%lo = [umin, vmin]
+   self%spacing = [w_u / real(n1, R8P), h_v / real(n2, R8P)]
+   if (allocated(self%values)) deallocate(self%values)
+   allocate(self%values(n1, n2))
+   self%values = ieee_value(1.0_R8P, ieee_quiet_nan)
+   endsubroutine plan_oblique
+
+   pure function point_oblique(self, iu, iv) result(p)
+   !< 3D coordinates of oblique-plane pixel `(iu, iv)`.
+   class(mesh_oblique_plane), intent(in) :: self   !< Oblique plane.
+   integer(I4P),              intent(in) :: iu, iv !< 1-based pixel indices.
+   real(R8P)                             :: p(3)   !< 3D point.
+   real(R8P)                             :: u, v   !< Local plane coordinates.
+
+   u = self%lo(1) + (real(iu, R8P) - 0.5_R8P) * self%spacing(1)
+   v = self%lo(2) + (real(iv, R8P) - 0.5_R8P) * self%spacing(2)
+   p = self%origin + u * self%u_axis + v * self%v_axis
+   endfunction point_oblique
+
+   pure function window_oblique(self, block) result(w)
+   !< Stored cell window `(2, 3)` needed from `block` for oblique plane sampling (interior + 1 ghost).
+   class(mesh_oblique_plane), intent(in) :: self   !< Oblique plane.
+   type(mesh_block),          intent(in) :: block  !< Block.
+   integer(I4P)                          :: w(2,3) !< First and last stored cell per axis.
+   integer(I4P)                          :: n(3), g1(3), c(3), a !< Sizes.
+
+   n = block%stored()
+   g1 = block%ghosts(1, :)
+   c = block%cells
+   do a = 1_I4P, 3_I4P
+      w(1, a) = max(1_I4P, g1(a))
+      w(2, a) = min(n(a), g1(a) + c(a) + 1_I4P)
+   enddo
+   endfunction window_oblique
+
+   pure subroutine paint_oblique(self, block, v, layers, v_lo)
+   !< Paint trilinearly interpolated values from `block` onto all oblique-plane pixels inside `block`'s AABB.
+   class(mesh_oblique_plane), intent(inout)        :: self        !< Oblique plane.
+   type(mesh_block),          intent(in)           :: block       !< Block.
+   real(R8P),                 intent(in)           :: v(:,:,:)    !< Field values in window.
+   integer(I4P),              intent(in)           :: layers(2,3) !< Valid ghost layers.
+   integer(I4P),              intent(in), optional :: v_lo(3)     !< Lower block index of `v(1,1,1)`.
+   integer(I4P)                                    :: off(3), iu, iv, c(3), o(3), a !< Indices.
+   integer(I4P)                                    :: ci(3), oi(3), lim(3), i, j, k !< Clamped indices.
+   real(R8P)                                       :: p(3), t(3), tol(3), val       !< Point, weights, value.
+   real(R8P)                                       :: v00, v10, v01, v11, v0, v1    !< Trilinear scratch.
+
+   off = 0_I4P
+   if (present(v_lo)) off = v_lo - 1_I4P
+   lim = shape(v, kind=I4P)
+   tol = ROUND_OFF * block%spacing
+
+   do iv = 1_I4P, self%n(2)
+      do iu = 1_I4P, self%n(1)
+         p = self%point(iu, iv)
+         if (any(p < block%lo - tol) .or. any(p > block%hi + tol)) cycle
+         if (block%kind == BLOCK_CURVILINEAR .and. allocated(block%xyz)) then
+            call eval_curvilinear_point(block, v, off, lim, p, val)
+            if (ieee_is_finite(val)) self%values(iu, iv) = val
+         else
+            do a = 1_I4P, 3_I4P
+               call find_cell(block, a, p(a), min(layers(:, a), 1_I4P), c(a), o(a), t(a))
+               ci(a) = min(max(c(a) - off(a), 1_I4P), lim(a))
+               oi(a) = min(max(o(a) - off(a), 1_I4P), lim(a))
+            enddo
+            i = ci(1) ; j = ci(2) ; k = ci(3)
+            v00 = (1.0_R8P - t(1)) * v(i, j, k)      + t(1) * v(oi(1), j, k)
+            v10 = (1.0_R8P - t(1)) * v(i, oi(2), k)  + t(1) * v(oi(1), oi(2), k)
+            v01 = (1.0_R8P - t(1)) * v(i, j, oi(3))  + t(1) * v(oi(1), j, oi(3))
+            v11 = (1.0_R8P - t(1)) * v(i, oi(2), oi(3)) + t(1) * v(oi(1), oi(2), oi(3))
+            v0 = (1.0_R8P - t(2)) * v00 + t(2) * v10
+            v1 = (1.0_R8P - t(2)) * v01 + t(2) * v11
+            self%values(iu, iv) = (1.0_R8P - t(3)) * v0 + t(3) * v1
+         endif
+      enddo
+   enddo
+   endsubroutine paint_oblique
+
+   pure subroutine eval_curvilinear_point(block, v, off, lim, p, val)
+   !< Nearest-cell trilinear evaluation of `p(3)` inside a curvilinear block (returns NaN if outside).
+   type(mesh_block), intent(in)  :: block    !< Curvilinear block.
+   real(R8P),        intent(in)  :: v(:,:,:) !< Windowed field values.
+   integer(I4P),     intent(in)  :: off(3), lim(3) !< Window offset & shape.
+   real(R8P),        intent(in)  :: p(3)     !< Query point.
+   real(R8P),        intent(out) :: val      !< Interpolated value (or NaN).
+   integer(I4P)                  :: i, j, k, g1(3), nc(3), it, ii, jj, kk !< Counters.
+   real(R8P)                     :: clo(3), chi(3), xi(3), f(3), jac(3,3), dxi(3), det !< Newton state.
+   real(R8P)                     :: c000(3), c100(3), c010(3), c110(3), c001(3), c101(3), c011(3), c111(3) !< Corners.
+   logical                       :: hit
+
+   val = ieee_value(1.0_R8P, ieee_quiet_nan)
+   g1 = block%ghosts(1, :)
+   nc = block%cells
+   do k = g1(3) + 1_I4P, g1(3) + nc(3)
+      do j = g1(2) + 1_I4P, g1(2) + nc(2)
+         do i = g1(1) + 1_I4P, g1(1) + nc(1)
+            c000 = block%xyz(:, i,        j,        k       )
+            c100 = block%xyz(:, i + 1_I4P, j,        k       )
+            c010 = block%xyz(:, i,        j + 1_I4P, k       )
+            c110 = block%xyz(:, i + 1_I4P, j + 1_I4P, k       )
+            c001 = block%xyz(:, i,        j,        k + 1_I4P)
+            c101 = block%xyz(:, i + 1_I4P, j,        k + 1_I4P)
+            c011 = block%xyz(:, i,        j + 1_I4P, k + 1_I4P)
+            c111 = block%xyz(:, i + 1_I4P, j + 1_I4P, k + 1_I4P)
+            clo = min(min(min(c000, c100), min(c010, c110)), min(min(c001, c101), min(c011, c111)))
+            chi = max(max(max(c000, c100), max(c010, c110)), max(max(c001, c101), max(c011, c111)))
+            if (any(p < clo - 1.0e-10_R8P) .or. any(p > chi + 1.0e-10_R8P)) cycle
+            xi = 0.5_R8P
+            hit = .false.
+            do it = 1_I4P, 8_I4P
+               call hex_map(c000, c100, c010, c110, c001, c101, c011, c111, xi, f, jac)
+               f = f - p
+               if (dot_product(f, f) < 1.0e-22_R8P) then
+                  hit = .true.
+                  exit
+               endif
+               call solve3x3(jac, -f, dxi, det)
+               if (abs(det) <= 1.0e-30_R8P) exit
+               xi = xi + dxi
+               if (any(xi < -0.5_R8P) .or. any(xi > 1.5_R8P)) exit
+            enddo
+            if (hit .and. all(xi >= -1.0e-6_R8P) .and. all(xi <= 1.0_R8P + 1.0e-6_R8P)) then
+               ii = min(max(i - off(1), 1_I4P), lim(1))
+               jj = min(max(j - off(2), 1_I4P), lim(2))
+               kk = min(max(k - off(3), 1_I4P), lim(3))
+               val = v(ii, jj, kk)
+               return
+            endif
+         enddo
+      enddo
+   enddo
+   endsubroutine eval_curvilinear_point
+
+   pure subroutine hex_map(c000, c100, c010, c110, c001, c101, c011, c111, xi, x, jac)
+   !< Trilinear hexahedron map `x(xi)` and its 3x3 Jacobian `dx/dxi`.
+   real(R8P), intent(in)  :: c000(3), c100(3), c010(3), c110(3), c001(3), c101(3), c011(3), c111(3), xi(3)
+   real(R8P), intent(out) :: x(3), jac(3,3)
+   real(R8P)              :: u, v, w, um, vm, wm
+
+   u = xi(1) ; v = xi(2) ; w = xi(3)
+   um = 1.0_R8P - u ; vm = 1.0_R8P - v ; wm = 1.0_R8P - w
+   x = um * vm * wm * c000 + u * vm * wm * c100 + um * v * wm * c010 + u * v * wm * c110 + &
+       um * vm * w  * c001 + u * vm * w  * c101 + um * v * w  * c011 + u * v * w  * c111
+   jac(:, 1) = vm * wm * (c100 - c000) + v * wm * (c110 - c010) + vm * w * (c101 - c001) + v * w * (c111 - c011)
+   jac(:, 2) = um * wm * (c010 - c000) + u * wm * (c110 - c100) + um * w * (c011 - c001) + u * w * (c111 - c101)
+   jac(:, 3) = um * vm * (c001 - c000) + u * vm * (c101 - c100) + um * v * (c011 - c010) + u * v * (c111 - c110)
+   endsubroutine hex_map
 endmodule foresight_mesh_slice

@@ -11,18 +11,23 @@ module foresight_streamlines
 !< - Strict solid-body mask stopping (zero streamline points inside a mask)
 !< - Direct slicing and tracing from a `mesh_object` (`mesh_streamlines`)
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_quiet_nan, ieee_value
-use foresight_mesh, only : mesh_object
-use foresight_mesh_fields, only : slice_field
-use foresight_mesh_slice, only : mesh_plane
+use foresight_isosurface, only : isosurface_object
+use foresight_mesh, only : mesh_block, mesh_object
+use foresight_mesh_fields, only : field_expression, slice_field
+use foresight_mesh_slice, only : find_cell, mesh_plane
 use foresight_surface, only : surface_object
 use penf, only : I4P, R8P
 
 implicit none
 private
 public :: mesh_streamlines
+public :: mesh_streamlines_3d
 public :: seed_inflow_rake
 public :: streamline_set
+public :: streamline3d_set
+public :: streamlines_to_tubes
 public :: trace_streamlines
+public :: trace_streamlines_3d
 public :: trace_streamlines_even
 
 type :: streamline_set
@@ -38,6 +43,21 @@ type :: streamline_set
       procedure, pass(self) :: append_line !< Append one streamline `(lx, ly)` with NaN separator.
       procedure, pass(self) :: trim_arrays !< Trim internal capacity to exact used length.
 endtype streamline_set
+
+type :: streamline3d_set
+   !< Collection of 3D streamlines stored as NaN-separated `p(3, :)` curves with per-point scalar `s(:)`.
+   real(R8P),    allocatable :: p(:,:)     !< NaN-separated 3D positions `(3, npts)`.
+   real(R8P),    allocatable :: s(:)       !< Per-point scalar (e.g. speed `|u|`), NaN at separators.
+   integer(I4P), allocatable :: starts(:)  !< 1-based start index of each streamline.
+   integer(I4P), allocatable :: lengths(:) !< Point count of each streamline.
+   integer(I4P)              :: count = 0_I4P !< Number of 3D streamlines.
+   integer(I4P)              :: npts  = 0_I4P !< Used entries in `p`, `s`.
+   contains
+      procedure, pass(self) :: clear       => clear_3d       !< Reset 3D streamline storage.
+      procedure, pass(self) :: append_line => append_line_3d !< Append one 3D curve `lp(3, n)` + `ls(n)`.
+      procedure, pass(self) :: trim_arrays => trim_arrays_3d !< Trim internal capacity to exact length.
+      procedure, pass(self) :: length      => length_3d      !< Arc length of 3D streamline `idx`.
+endtype streamline3d_set
 
 type :: occ_grid
    !< Jobard-Lefer minimum-separation spatial occupancy grid (flat linked lists).
@@ -920,5 +940,597 @@ contains
    if (used > 0_I4P) tmp(1:used) = a(1:used)
    call move_alloc(tmp, a)
    endsubroutine grow_int
+
+   !--- 3D RK4 Streamlines and Bishop-Frame Streamtubes ----------------------------------------------------------------
+
+   pure subroutine clear_3d(self)
+   !< Reset 3D streamline storage.
+   class(streamline3d_set), intent(inout) :: self !< Collection.
+
+   if (allocated(self%p)) deallocate(self%p)
+   if (allocated(self%s)) deallocate(self%s)
+   if (allocated(self%starts)) deallocate(self%starts)
+   if (allocated(self%lengths)) deallocate(self%lengths)
+   self%count = 0_I4P
+   self%npts = 0_I4P
+   endsubroutine clear_3d
+
+   pure subroutine append_line_3d(self, lp, ls)
+   !< Append a 3D streamline `lp(3, n)` with per-point scalar `ls(n)`.
+   class(streamline3d_set), intent(inout) :: self    !< Collection.
+   real(R8P),               intent(in)    :: lp(:,:) !< Points `(3, n)`.
+   real(R8P),               intent(in)    :: ls(:)   !< Scalars `(n)`.
+   integer(I4P)                           :: n, need, cap, start_idx !< Sizes.
+   real(R8P)                              :: nan_v   !< Quiet NaN.
+   real(R8P), allocatable                 :: gp(:,:) !< Growth scratch.
+
+   n = min(size(lp, 2, kind=I4P), size(ls, kind=I4P))
+   if (n < 2_I4P) return
+   nan_v = ieee_value(1.0_R8P, ieee_quiet_nan)
+
+   need = self%npts + n + merge(1_I4P, 0_I4P, self%count > 0_I4P)
+   if (.not. allocated(self%p)) then
+      cap = max(256_I4P, need)
+      allocate(self%p(3, cap), self%s(cap))
+   elseif (need > size(self%s, kind=I4P)) then
+      cap = max(2_I4P * size(self%s, kind=I4P), need)
+      allocate(gp(3, cap))
+      if (self%npts > 0_I4P) gp(:, 1:self%npts) = self%p(:, 1:self%npts)
+      call move_alloc(gp, self%p)
+      call grow_real(self%s, self%npts, cap)
+   endif
+
+   if (self%count > 0_I4P) then
+      self%npts = self%npts + 1_I4P
+      self%p(:, self%npts) = nan_v
+      self%s(self%npts) = nan_v
+   endif
+   start_idx = self%npts + 1_I4P
+   self%p(:, start_idx:start_idx + n - 1_I4P) = lp(:, 1:n)
+   self%s(start_idx:start_idx + n - 1_I4P) = ls(1:n)
+   self%npts = self%npts + n
+
+   if (.not. allocated(self%starts)) then
+      allocate(self%starts(32), self%lengths(32))
+   elseif (self%count + 1_I4P > size(self%starts, kind=I4P)) then
+      cap = 2_I4P * size(self%starts, kind=I4P)
+      call grow_int(self%starts, self%count, cap)
+      call grow_int(self%lengths, self%count, cap)
+   endif
+   self%count = self%count + 1_I4P
+   self%starts(self%count) = start_idx
+   self%lengths(self%count) = n
+   endsubroutine append_line_3d
+
+   pure subroutine trim_arrays_3d(self)
+   !< Trim internal 3D streamline arrays to exact used length.
+   class(streamline3d_set), intent(inout) :: self !< Collection.
+   real(R8P),    allocatable              :: rp(:,:), rs(:)
+   integer(I4P), allocatable              :: st(:), ln(:)
+
+   if (self%npts == 0_I4P) then
+      call self%clear()
+      allocate(self%p(3, 0), self%s(0), self%starts(0), self%lengths(0))
+      return
+   endif
+   allocate(rp(3, self%npts), rs(self%npts))
+   rp = self%p(:, 1:self%npts)
+   rs = self%s(1:self%npts)
+   call move_alloc(rp, self%p)
+   call move_alloc(rs, self%s)
+   allocate(st(self%count), ln(self%count))
+   st = self%starts(1:self%count)
+   ln = self%lengths(1:self%count)
+   call move_alloc(st, self%starts)
+   call move_alloc(ln, self%lengths)
+   endsubroutine trim_arrays_3d
+
+   pure function length_3d(self, idx) result(arc)
+   !< Euclidean polyline arc length of 3D streamline `idx`.
+   class(streamline3d_set), intent(in) :: self !< Collection.
+   integer(I4P),            intent(in) :: idx  !< 1-based streamline index.
+   real(R8P)                           :: arc  !< Arc length.
+   integer(I4P)                        :: i0, n, k !< Indices.
+   real(R8P)                           :: d(3) !< Segment vector.
+
+   arc = 0.0_R8P
+   if (idx < 1_I4P .or. idx > self%count) return
+   i0 = self%starts(idx)
+   n = self%lengths(idx)
+   do k = i0, i0 + n - 2_I4P
+      d = self%p(:, k + 1_I4P) - self%p(:, k)
+      arc = arc + sqrt(dot_product(d, d))
+   enddo
+   endfunction length_3d
+
+   subroutine trace_streamlines_3d(u, v, w, lo, spacing, seeds, lines, direction, step, max_steps, max_length, &
+                                   min_speed, mask, append)
+   !< Integrate 3D streamlines from `seeds(3, :)` using normalized arc-length RK4 on a uniform 3D velocity grid.
+   !< Cell `(1, 1, 1)` sits at `lo + 0.5 * spacing` (matching `mesh_block` / `volume_object` conventions).
+   real(R8P),               intent(in)           :: u(:,:,:), v(:,:,:), w(:,:,:) !< Velocity `(nx, ny, nz)`.
+   real(R8P),               intent(in)           :: lo(3)        !< Low corner of domain.
+   real(R8P),               intent(in)           :: spacing(3)   !< Cell spacing `(dx, dy, dz)`.
+   real(R8P),               intent(in)           :: seeds(:,:)   !< Seed positions `(3, n_seeds)`.
+   type(streamline3d_set),  intent(inout)        :: lines        !< Output 3D streamlines.
+   character(len=*),        intent(in), optional :: direction    !< `'forward'` (default), `'backward'`, or `'both'`.
+   real(R8P),               intent(in), optional :: step         !< RK4 arc-length step (default `0.25 * minval(spacing)`).
+   integer(I4P),            intent(in), optional :: max_steps    !< Max RK4 steps per branch (default 4000).
+   real(R8P),               intent(in), optional :: max_length   !< Max arc-length per branch (default `4*diag`).
+   real(R8P),               intent(in), optional :: min_speed    !< Stagnation threshold (default `1e-12`).
+   logical,                 intent(in), optional :: mask(:,:,:)  !< Solid mask `.true.` inside solid `(nx, ny, nz)`.
+   logical,                 intent(in), optional :: append       !< Append to `lines` (default `.false.`).
+   integer(I4P)                                  :: nx, ny, nz, nmax, s, dir_mode, nf, nb, nt !< Counts.
+   real(R8P)                                     :: hi(3), ds, max_len, vmin, diag !< Bounds & params.
+   real(R8P), allocatable                        :: fp(:,:), fs(:), bp(:,:), bs(:), cp(:,:), cs(:) !< Branches.
+   logical                                       :: do_append, has_mask !< Flags.
+
+   do_append = .false.
+   if (present(append)) do_append = append
+   if (.not. do_append) call lines%clear()
+
+   nx = size(u, 1, kind=I4P) ; ny = size(u, 2, kind=I4P) ; nz = size(u, 3, kind=I4P)
+   if (nx < 2_I4P .or. ny < 2_I4P .or. nz < 2_I4P .or. any(spacing <= 0.0_R8P)) then
+      call lines%trim_arrays()
+      return
+   endif
+   hi = lo + real([nx, ny, nz], R8P) * spacing
+   diag = sqrt(sum((hi - lo)**2))
+   ds = 0.25_R8P * minval(spacing)
+   if (present(step)) ds = max(step, 1.0e-9_R8P * diag)
+   nmax = 4000_I4P
+   if (present(max_steps)) nmax = max(max_steps, 1_I4P)
+   max_len = 4.0_R8P * diag
+   if (present(max_length)) max_len = max(max_length, ds)
+   vmin = 1.0e-12_R8P
+   if (present(min_speed)) vmin = max(min_speed, 0.0_R8P)
+
+   dir_mode = 1_I4P
+   if (present(direction)) then
+      select case (trim(adjustl(direction)))
+      case ('backward', 'back', 'BACKWARD') ; dir_mode = -1_I4P
+      case ('both', 'BOTH')                 ; dir_mode = 0_I4P
+      case default                          ; dir_mode = 1_I4P
+      endselect
+   endif
+   has_mask = present(mask)
+
+   allocate(fp(3, nmax + 1_I4P), fs(nmax + 1_I4P))
+   allocate(bp(3, nmax + 1_I4P), bs(nmax + 1_I4P))
+   allocate(cp(3, 2_I4P * nmax + 2_I4P), cs(2_I4P * nmax + 2_I4P))
+
+   do s = 1_I4P, size(seeds, 2, kind=I4P)
+      if (dir_mode == 1_I4P) then
+         call integrate_3d_grid(u, v, w, lo, hi, spacing, seeds(:, s), 1.0_R8P, ds, nmax, max_len, vmin, &
+                                has_mask, mask, fp, fs, nf)
+         if (nf >= 2_I4P) call lines%append_line(fp(:, 1:nf), fs(1:nf))
+      elseif (dir_mode == -1_I4P) then
+         call integrate_3d_grid(u, v, w, lo, hi, spacing, seeds(:, s), -1.0_R8P, ds, nmax, max_len, vmin, &
+                                has_mask, mask, bp, bs, nb)
+         if (nb >= 2_I4P) call lines%append_line(bp(:, nb:1:-1), bs(nb:1:-1))
+      else
+         call integrate_3d_grid(u, v, w, lo, hi, spacing, seeds(:, s), -1.0_R8P, ds, nmax, max_len, vmin, &
+                                has_mask, mask, bp, bs, nb)
+         call integrate_3d_grid(u, v, w, lo, hi, spacing, seeds(:, s), 1.0_R8P, ds, nmax, max_len, vmin, &
+                                has_mask, mask, fp, fs, nf)
+         nt = 0_I4P
+         if (nb >= 1_I4P) then
+            cp(:, 1:nb) = bp(:, nb:1:-1)
+            cs(1:nb) = bs(nb:1:-1)
+            nt = nb
+         endif
+         if (nf >= 2_I4P) then
+            if (nt > 0_I4P) then
+               cp(:, nt + 1_I4P:nt + nf - 1_I4P) = fp(:, 2:nf)
+               cs(nt + 1_I4P:nt + nf - 1_I4P) = fs(2:nf)
+               nt = nt + nf - 1_I4P
+            else
+               cp(:, 1:nf) = fp(:, 1:nf)
+               cs(1:nf) = fs(1:nf)
+               nt = nf
+            endif
+         endif
+         if (nt >= 2_I4P) call lines%append_line(cp(:, 1:nt), cs(1:nt))
+      endif
+   enddo
+   call lines%trim_arrays()
+   endsubroutine trace_streamlines_3d
+
+   subroutine integrate_3d_grid(u, v, w, lo, hi, sp, seed, sgn, ds, nmax, max_len, vmin, has_mask, mask, op, os, nout)
+   !< Integrate one 3D RK4 branch on a uniform velocity grid.
+   real(R8P),    intent(in)           :: u(:,:,:), v(:,:,:), w(:,:,:)
+   real(R8P),    intent(in)           :: lo(3), hi(3), sp(3), seed(3), sgn, ds, max_len, vmin
+   integer(I4P), intent(in)           :: nmax
+   logical,      intent(in)           :: has_mask
+   logical,      intent(in), optional :: mask(:,:,:)
+   real(R8P),    intent(out)          :: op(:,:), os(:)
+   integer(I4P), intent(out)          :: nout
+   real(R8P)                          :: p(3), p1(3), p2(3), p3(3), pn(3), k1(3), k2(3), k3(3), k4(3), step_v(3)
+   real(R8P)                          :: spd, arc, step_len, rem
+   integer(I4P)                       :: it
+   logical                            :: ok
+
+   nout = 0_I4P
+   p = seed
+   call sample_vel_3d_grid(u, v, w, lo, hi, sp, has_mask, mask, p, k1, spd, ok)
+   if (.not. ok .or. spd <= vmin) return
+   nout = 1_I4P
+   op(:, 1) = p
+   os(1) = spd
+   arc = 0.0_R8P
+
+   do it = 1_I4P, nmax
+      rem = max_len - arc
+      if (rem <= 1.0e-12_R8P * ds) exit
+      step_len = min(ds, rem)
+      call sample_vel_3d_grid(u, v, w, lo, hi, sp, has_mask, mask, p, k1, spd, ok)
+      if (.not. ok .or. spd <= vmin) exit
+      k1 = sgn * k1 / spd
+
+      p1 = p + 0.5_R8P * step_len * k1
+      call sample_vel_3d_grid(u, v, w, lo, hi, sp, has_mask, mask, p1, k2, spd, ok)
+      if (.not. ok .or. spd <= vmin) exit
+      k2 = sgn * k2 / spd
+
+      p2 = p + 0.5_R8P * step_len * k2
+      call sample_vel_3d_grid(u, v, w, lo, hi, sp, has_mask, mask, p2, k3, spd, ok)
+      if (.not. ok .or. spd <= vmin) exit
+      k3 = sgn * k3 / spd
+
+      p3 = p + step_len * k3
+      call sample_vel_3d_grid(u, v, w, lo, hi, sp, has_mask, mask, p3, k4, spd, ok)
+      if (.not. ok .or. spd <= vmin) exit
+      k4 = sgn * k4 / spd
+
+      step_v = (step_len / 6.0_R8P) * (k1 + 2.0_R8P * k2 + 2.0_R8P * k3 + k4)
+      pn = p + step_v
+      call sample_vel_3d_grid(u, v, w, lo, hi, sp, has_mask, mask, pn, k1, spd, ok)
+      if (.not. ok) exit
+      p = pn
+      arc = arc + sqrt(dot_product(step_v, step_v))
+      nout = nout + 1_I4P
+      op(:, nout) = p
+      os(nout) = spd
+      if (spd <= vmin) exit
+   enddo
+   endsubroutine integrate_3d_grid
+
+   pure subroutine sample_vel_3d_grid(u, v, w, lo, hi, sp, has_mask, mask, p, vel, spd, ok)
+   !< Trilinear velocity sample at 3D point `p`, checking domain bounds and optional solid mask.
+   real(R8P),    intent(in)           :: u(:,:,:), v(:,:,:), w(:,:,:)
+   real(R8P),    intent(in)           :: lo(3), hi(3), sp(3), p(3)
+   logical,      intent(in)           :: has_mask
+   logical,      intent(in), optional :: mask(:,:,:)
+   real(R8P),    intent(out)          :: vel(3), spd
+   logical,      intent(out)          :: ok
+   integer(I4P)                       :: nx, ny, nz, i0, j0, k0, i1, j1, k1, ic, jc, kc
+   real(R8P)                          :: fx, fy, fz, tx, ty, tz
+
+   ok = .false.
+   vel = 0.0_R8P
+   spd = 0.0_R8P
+   if (any(.not. ieee_is_finite(p)) .or. any(p < lo) .or. any(p > hi)) return
+   nx = size(u, 1, kind=I4P) ; ny = size(u, 2, kind=I4P) ; nz = size(u, 3, kind=I4P)
+   fx = (p(1) - lo(1)) / sp(1) + 0.5_R8P
+   fy = (p(2) - lo(2)) / sp(2) + 0.5_R8P
+   fz = (p(3) - lo(3)) / sp(3) + 0.5_R8P
+   if (has_mask .and. present(mask)) then
+      ic = min(max(int(floor((p(1) - lo(1)) / sp(1)), I4P) + 1_I4P, 1_I4P), nx)
+      jc = min(max(int(floor((p(2) - lo(2)) / sp(2)), I4P) + 1_I4P, 1_I4P), ny)
+      kc = min(max(int(floor((p(3) - lo(3)) / sp(3)), I4P) + 1_I4P, 1_I4P), nz)
+      if (mask(ic, jc, kc)) return
+   endif
+   i0 = min(max(int(floor(fx), I4P), 1_I4P), nx) ; i1 = min(i0 + 1_I4P, nx) ; tx = min(max(fx - real(i0, R8P), 0.0_R8P), 1.0_R8P)
+   j0 = min(max(int(floor(fy), I4P), 1_I4P), ny) ; j1 = min(j0 + 1_I4P, ny) ; ty = min(max(fy - real(j0, R8P), 0.0_R8P), 1.0_R8P)
+   k0 = min(max(int(floor(fz), I4P), 1_I4P), nz) ; k1 = min(k0 + 1_I4P, nz) ; tz = min(max(fz - real(k0, R8P), 0.0_R8P), 1.0_R8P)
+
+   vel(1) = trilin(u, i0, j0, k0, i1, j1, k1, tx, ty, tz)
+   vel(2) = trilin(v, i0, j0, k0, i1, j1, k1, tx, ty, tz)
+   vel(3) = trilin(w, i0, j0, k0, i1, j1, k1, tx, ty, tz)
+   if (any(.not. ieee_is_finite(vel))) return
+   spd = sqrt(dot_product(vel, vel))
+   ok = .true.
+   endsubroutine sample_vel_3d_grid
+
+   pure function trilin(a, i0, j0, k0, i1, j1, k1, tx, ty, tz) result(val)
+   !< Trilinear interpolation on a 3D array.
+   real(R8P),    intent(in) :: a(:,:,:)
+   integer(I4P), intent(in) :: i0, j0, k0, i1, j1, k1
+   real(R8P),    intent(in) :: tx, ty, tz
+   real(R8P)                :: val, c00, c10, c01, c11, c0, c1
+
+   c00 = (1.0_R8P - tx) * a(i0, j0, k0) + tx * a(i1, j0, k0)
+   c10 = (1.0_R8P - tx) * a(i0, j1, k0) + tx * a(i1, j1, k0)
+   c01 = (1.0_R8P - tx) * a(i0, j0, k1) + tx * a(i1, j0, k1)
+   c11 = (1.0_R8P - tx) * a(i0, j1, k1) + tx * a(i1, j1, k1)
+   c0 = (1.0_R8P - ty) * c00 + ty * c10
+   c1 = (1.0_R8P - ty) * c01 + ty * c11
+   val = (1.0_R8P - tz) * c0 + tz * c1
+   endfunction trilin
+
+   subroutine mesh_streamlines_3d(mesh, u_expr, v_expr, w_expr, seeds, lines, iostat, iomsg, direction, step, &
+                                  max_steps, max_length, min_speed, body, body_skin)
+   !< Integrate 3D RK4 streamlines directly across all blocks of a 3D AMR `mesh_object`.
+   type(mesh_object),             intent(in)           :: mesh           !< 3D AMR mesh.
+   character(len=*),              intent(in)           :: u_expr, v_expr, w_expr !< Velocity field expressions.
+   real(R8P),                     intent(in)           :: seeds(:,:)     !< Seed points `(3, n_seeds)`.
+   type(streamline3d_set),        intent(out)          :: lines          !< Output 3D streamlines.
+   integer(I4P),                  intent(out)          :: iostat         !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg          !< Error message.
+   character(len=*),              intent(in), optional :: direction      !< `'forward'`, `'backward'`, `'both'`.
+   real(R8P),                     intent(in), optional :: step           !< RK4 arc-length step.
+   integer(I4P),                  intent(in), optional :: max_steps      !< Max steps per branch.
+   real(R8P),                     intent(in), optional :: max_length     !< Max arc length per branch.
+   real(R8P),                     intent(in), optional :: min_speed      !< Stagnation threshold.
+   type(surface_object),          intent(in), optional :: body           !< Optional solid STL body for masking.
+   real(R8P),                     intent(in), optional :: body_skin      !< Body clearance (default 0).
+   type :: blk_vel
+      real(R8P), allocatable :: u(:,:,:), v(:,:,:), w(:,:,:)
+      integer(I4P)           :: layers(2,3) = 0_I4P
+   endtype blk_vel
+   type(field_expression)        :: fu, fv, fw
+   type(blk_vel), allocatable    :: bvel(:)
+   integer(I4P)                  :: nb, b, n(3), win(2,3), nmax, s, dir_mode, nf, nbk, nt
+   real(R8P)                     :: lo(3), hi(3), min_sp, diag, ds, max_len, vmin, skin
+   real(R8P), allocatable        :: fp(:,:), fs(:), bp(:,:), bs(:), cp(:,:), cs(:)
+   logical                       :: has_body
+
+   iostat = 0_I4P
+   iomsg = ''
+   call lines%clear()
+   if (.not. allocated(mesh%blocks)) then
+      iostat = 1_I4P ; iomsg = 'mesh_streamlines_3d: mesh has no blocks' ; return
+   endif
+   nb = size(mesh%blocks, kind=I4P)
+   if (nb < 1_I4P) then
+      iostat = 1_I4P ; iomsg = 'mesh_streamlines_3d: mesh has no blocks' ; return
+   endif
+
+   call fu%compile(u_expr, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call fv%compile(v_expr, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call fw%compile(w_expr, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+
+   allocate(bvel(nb))
+   min_sp = huge(1.0_R8P)
+   do b = 1_I4P, nb
+      n = mesh%blocks(b)%stored()
+      win(1, :) = 1_I4P ; win(2, :) = n
+      min_sp = min(min_sp, minval(mesh%blocks(b)%spacing))
+      call fu%on_block(mesh, b, win, bvel(b)%u, bvel(b)%layers, iostat, iomsg) ; if (iostat /= 0_I4P) return
+      call fv%on_block(mesh, b, win, bvel(b)%v, bvel(b)%layers, iostat, iomsg) ; if (iostat /= 0_I4P) return
+      call fw%on_block(mesh, b, win, bvel(b)%w, bvel(b)%layers, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   enddo
+
+   call mesh%bounds(lo, hi)
+   diag = sqrt(sum((hi - lo)**2))
+   ds = 0.25_R8P * min_sp ; if (present(step)) ds = max(step, 1.0e-9_R8P * diag)
+   nmax = 4000_I4P ; if (present(max_steps)) nmax = max(max_steps, 1_I4P)
+   max_len = 4.0_R8P * diag ; if (present(max_length)) max_len = max(max_length, ds)
+   vmin = 1.0e-12_R8P ; if (present(min_speed)) vmin = max(min_speed, 0.0_R8P)
+   has_body = present(body)
+   skin = 0.0_R8P ; if (present(body_skin)) skin = max(body_skin, 0.0_R8P)
+   dir_mode = 1_I4P
+   if (present(direction)) then
+      select case (trim(adjustl(direction)))
+      case ('backward', 'back', 'BACKWARD') ; dir_mode = -1_I4P
+      case ('both', 'BOTH')                 ; dir_mode = 0_I4P
+      case default                          ; dir_mode = 1_I4P
+      endselect
+   endif
+
+   allocate(fp(3, nmax + 1_I4P), fs(nmax + 1_I4P))
+   allocate(bp(3, nmax + 1_I4P), bs(nmax + 1_I4P))
+   allocate(cp(3, 2_I4P * nmax + 2_I4P), cs(2_I4P * nmax + 2_I4P))
+
+   do s = 1_I4P, size(seeds, 2, kind=I4P)
+      if (dir_mode == 1_I4P) then
+         call integrate_mesh_branch(1.0_R8P, seeds(:, s), fp, fs, nf)
+         if (nf >= 2_I4P) call lines%append_line(fp(:, 1:nf), fs(1:nf))
+      elseif (dir_mode == -1_I4P) then
+         call integrate_mesh_branch(-1.0_R8P, seeds(:, s), bp, bs, nbk)
+         if (nbk >= 2_I4P) call lines%append_line(bp(:, nbk:1:-1), bs(nbk:1:-1))
+      else
+         call integrate_mesh_branch(-1.0_R8P, seeds(:, s), bp, bs, nbk)
+         call integrate_mesh_branch(1.0_R8P, seeds(:, s), fp, fs, nf)
+         nt = 0_I4P
+         if (nbk >= 1_I4P) then
+            cp(:, 1:nbk) = bp(:, nbk:1:-1) ; cs(1:nbk) = bs(nbk:1:-1) ; nt = nbk
+         endif
+         if (nf >= 2_I4P) then
+            if (nt > 0_I4P) then
+               cp(:, nt + 1_I4P:nt + nf - 1_I4P) = fp(:, 2:nf) ; cs(nt + 1_I4P:nt + nf - 1_I4P) = fs(2:nf)
+               nt = nt + nf - 1_I4P
+            else
+               cp(:, 1:nf) = fp(:, 1:nf) ; cs(1:nf) = fs(1:nf) ; nt = nf
+            endif
+         endif
+         if (nt >= 2_I4P) call lines%append_line(cp(:, 1:nt), cs(1:nt))
+      endif
+   enddo
+   call lines%trim_arrays()
+   contains
+      subroutine sample_mesh_vel(p, vel, spd, ok)
+      real(R8P), intent(in)  :: p(3)
+      real(R8P), intent(out) :: vel(3), spd
+      logical,   intent(out) :: ok
+      integer(I4P)           :: ib, a, c(3), o(3)
+      real(R8P)              :: t(3), tol(3)
+
+      ok = .false. ; vel = 0.0_R8P ; spd = 0.0_R8P
+      if (any(.not. ieee_is_finite(p)) .or. any(p < lo) .or. any(p > hi)) return
+      if (has_body) then
+         if (all(p >= body%lo - skin) .and. all(p <= body%hi + skin)) then
+            if (body%signed_distance(p) <= skin) return
+         endif
+      endif
+      do ib = 1_I4P, nb
+         tol = 1.0e-9_R8P * mesh%blocks(ib)%spacing
+         if (any(p < mesh%blocks(ib)%lo - tol) .or. any(p > mesh%blocks(ib)%hi + tol)) cycle
+         do a = 1_I4P, 3_I4P
+            call find_cell(mesh%blocks(ib), a, p(a), min(bvel(ib)%layers(:, a), 1_I4P), c(a), o(a), t(a))
+         enddo
+         vel(1) = trilin(bvel(ib)%u, c(1), c(2), c(3), o(1), o(2), o(3), t(1), t(2), t(3))
+         vel(2) = trilin(bvel(ib)%v, c(1), c(2), c(3), o(1), o(2), o(3), t(1), t(2), t(3))
+         vel(3) = trilin(bvel(ib)%w, c(1), c(2), c(3), o(1), o(2), o(3), t(1), t(2), t(3))
+         if (any(.not. ieee_is_finite(vel))) return
+         spd = sqrt(dot_product(vel, vel))
+         ok = .true.
+         return
+      enddo
+      endsubroutine sample_mesh_vel
+
+      subroutine integrate_mesh_branch(sgn, seed, op, os, nout)
+      real(R8P),    intent(in)  :: sgn, seed(3)
+      real(R8P),    intent(out) :: op(:,:), os(:)
+      integer(I4P), intent(out) :: nout
+      real(R8P)                 :: p(3), k1(3), k2(3), k3(3), k4(3), step_v(3), pn(3), spd, arc, step_len, rem
+      integer(I4P)              :: it
+      logical                   :: ok
+
+      nout = 0_I4P ; p = seed
+      call sample_mesh_vel(p, k1, spd, ok)
+      if (.not. ok .or. spd <= vmin) return
+      nout = 1_I4P ; op(:, 1) = p ; os(1) = spd ; arc = 0.0_R8P
+      do it = 1_I4P, nmax
+         rem = max_len - arc
+         if (rem <= 1.0e-12_R8P * ds) exit
+         step_len = min(ds, rem)
+         call sample_mesh_vel(p, k1, spd, ok) ; if (.not. ok .or. spd <= vmin) exit ; k1 = sgn * k1 / spd
+         call sample_mesh_vel(p + 0.5_R8P * step_len * k1, k2, spd, ok) ; if (.not. ok .or. spd <= vmin) exit ; k2 = sgn * k2 / spd
+         call sample_mesh_vel(p + 0.5_R8P * step_len * k2, k3, spd, ok) ; if (.not. ok .or. spd <= vmin) exit ; k3 = sgn * k3 / spd
+         call sample_mesh_vel(p + step_len * k3, k4, spd, ok) ; if (.not. ok .or. spd <= vmin) exit ; k4 = sgn * k4 / spd
+         step_v = (step_len / 6.0_R8P) * (k1 + 2.0_R8P * k2 + 2.0_R8P * k3 + k4)
+         pn = p + step_v
+         call sample_mesh_vel(pn, k1, spd, ok) ; if (.not. ok) exit
+         p = pn ; arc = arc + sqrt(dot_product(step_v, step_v))
+         nout = nout + 1_I4P ; op(:, nout) = p ; os(nout) = spd
+         if (spd <= vmin) exit
+      enddo
+      endsubroutine integrate_mesh_branch
+   endsubroutine mesh_streamlines_3d
+
+   subroutine streamlines_to_tubes(lines, radius, tube_mesh, n_sides, scalar_name)
+   !< Convert 3D streamlines `lines` into smooth Bishop-frame tubular `isosurface_object` meshes with unit normals.
+   type(streamline3d_set),  intent(in)           :: lines       !< Input 3D streamlines.
+   real(R8P),               intent(in)           :: radius      !< Tube radius (> 0).
+   type(isosurface_object), intent(out)          :: tube_mesh   !< Output indexed triangle mesh.
+   integer(I4P),            intent(in), optional :: n_sides     !< Polygonal cross-section sides (default 12).
+   character(len=*),        intent(in), optional :: scalar_name !< Scalar array name (default `'speed'`).
+   real(R8P),    parameter                       :: TWO_PI = 2.0_R8P * acos(-1.0_R8P)
+   integer(I4P)                                  :: ns, il, i0, np, k, s, s_next, nv_tot, nt_tot, iv, it, r0, r1
+   real(R8P),    allocatable                     :: verts(:,:), norms(:,:), scals(:), ct(:), st(:)
+   integer(I4P), allocatable                     :: tris(:,:)
+   real(R8P)                                     :: t_prev(3), t_cur(3), n_vec(3), b_vec(3), axis(3), dir(3)
+   real(R8P)                                     :: nrm, cos_a, sin_a, ang, rad
+   character(len=:), allocatable                 :: sname
+
+   call tube_mesh%free()
+   if (lines%count < 1_I4P .or. radius <= 0.0_R8P) return
+   ns = 12_I4P ; if (present(n_sides)) ns = max(n_sides, 3_I4P)
+   rad = radius
+   sname = 'speed' ; if (present(scalar_name)) then
+      if (len_trim(scalar_name) > 0) sname = trim(scalar_name)
+   endif
+
+   nv_tot = 0_I4P
+   nt_tot = 0_I4P
+   do il = 1_I4P, lines%count
+      np = lines%lengths(il)
+      if (np < 2_I4P) cycle
+      nv_tot = nv_tot + np * ns
+      nt_tot = nt_tot + (np - 1_I4P) * 2_I4P * ns
+   enddo
+   if (nv_tot < 1_I4P .or. nt_tot < 1_I4P) return
+
+   allocate(verts(3, nv_tot), norms(3, nv_tot), scals(nv_tot), tris(3, nt_tot), ct(ns), st(ns))
+   do s = 1_I4P, ns
+      ang = TWO_PI * real(s - 1_I4P, R8P) / real(ns, R8P)
+      ct(s) = cos(ang)
+      st(s) = sin(ang)
+   enddo
+
+   iv = 0_I4P
+   it = 0_I4P
+   do il = 1_I4P, lines%count
+      np = lines%lengths(il)
+      if (np < 2_I4P) cycle
+      i0 = lines%starts(il)
+      ! Initial tangent & orthonormal Bishop frame (t_prev, n_vec, b_vec)
+      t_prev = lines%p(:, i0 + 1_I4P) - lines%p(:, i0)
+      nrm = sqrt(dot_product(t_prev, t_prev))
+      if (nrm > 1.0e-30_R8P) then
+         t_prev = t_prev / nrm
+      else
+         t_prev = [1.0_R8P, 0.0_R8P, 0.0_R8P]
+      endif
+      if (abs(t_prev(1)) < 0.9_R8P) then
+         n_vec = [1.0_R8P, 0.0_R8P, 0.0_R8P] - t_prev(1) * t_prev
+      else
+         n_vec = [0.0_R8P, 1.0_R8P, 0.0_R8P] - t_prev(2) * t_prev
+      endif
+      n_vec = n_vec / max(sqrt(dot_product(n_vec, n_vec)), 1.0e-30_R8P)
+      b_vec = [t_prev(2)*n_vec(3) - t_prev(3)*n_vec(2), &
+               t_prev(3)*n_vec(1) - t_prev(1)*n_vec(3), &
+               t_prev(1)*n_vec(2) - t_prev(2)*n_vec(1)]
+
+      do k = 1_I4P, np
+         if (k == 1_I4P) then
+            t_cur = t_prev
+         elseif (k == np) then
+            t_cur = lines%p(:, i0 + np - 1_I4P) - lines%p(:, i0 + np - 2_I4P)
+         else
+            t_cur = lines%p(:, i0 + k) - lines%p(:, i0 + k - 2_I4P)
+         endif
+         nrm = sqrt(dot_product(t_cur, t_cur))
+         if (nrm > 1.0e-30_R8P) then
+            t_cur = t_cur / nrm
+         else
+            t_cur = t_prev
+         endif
+         ! Parallel-transport n_vec from t_prev to t_cur via minimal Rodrigues rotation
+         axis = [t_prev(2)*t_cur(3) - t_prev(3)*t_cur(2), &
+                 t_prev(3)*t_cur(1) - t_prev(1)*t_cur(3), &
+                 t_prev(1)*t_cur(2) - t_prev(2)*t_cur(1)]
+         sin_a = sqrt(dot_product(axis, axis))
+         cos_a = min(1.0_R8P, max(-1.0_R8P, dot_product(t_prev, t_cur)))
+         if (sin_a > 1.0e-12_R8P) then
+            axis = axis / sin_a
+            n_vec = n_vec * cos_a + &
+                    [axis(2)*n_vec(3) - axis(3)*n_vec(2), &
+                     axis(3)*n_vec(1) - axis(1)*n_vec(3), &
+                     axis(1)*n_vec(2) - axis(2)*n_vec(1)] * sin_a + &
+                    axis * dot_product(axis, n_vec) * (1.0_R8P - cos_a)
+         endif
+         ! Re-orthogonalize against t_cur
+         n_vec = n_vec - dot_product(n_vec, t_cur) * t_cur
+         n_vec = n_vec / max(sqrt(dot_product(n_vec, n_vec)), 1.0e-30_R8P)
+         b_vec = [t_cur(2)*n_vec(3) - t_cur(3)*n_vec(2), &
+                  t_cur(3)*n_vec(1) - t_cur(1)*n_vec(3), &
+                  t_cur(1)*n_vec(2) - t_cur(2)*n_vec(1)]
+         t_prev = t_cur
+
+         r1 = iv
+         do s = 1_I4P, ns
+            iv = iv + 1_I4P
+            dir = ct(s) * n_vec + st(s) * b_vec
+            norms(:, iv) = dir
+            verts(:, iv) = lines%p(:, i0 + k - 1_I4P) + rad * dir
+            scals(iv) = lines%s(i0 + k - 1_I4P)
+         enddo
+
+         if (k > 1_I4P) then
+            r0 = r1 - ns
+            do s = 1_I4P, ns
+               s_next = mod(s, ns) + 1_I4P
+               it = it + 1_I4P
+               tris(:, it) = [r0 + s, r1 + s, r1 + s_next]
+               it = it + 1_I4P
+               tris(:, it) = [r0 + s, r1 + s_next, r0 + s_next]
+            enddo
+         endif
+      enddo
+   enddo
+
+   call tube_mesh%set_mesh(verts(:, 1:iv), tris(:, 1:it), normals=norms(:, 1:iv), scalars=scals(1:iv), scalar_name=sname)
+   endsubroutine streamlines_to_tubes
 
 endmodule foresight_streamlines
