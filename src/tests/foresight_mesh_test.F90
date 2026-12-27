@@ -37,7 +37,7 @@ type(mesh_object)             :: mesh           !< Mesh.
 type(mesh_object)             :: bad            !< A mesh with a fault.
 integer(I4P)                  :: iostat          !< Status.
 character(len=:), allocatable :: iomsg           !< Message.
-logical                       :: test_passed(51) !< Per-check outcome.
+logical                       :: test_passed(54) !< Per-check outcome.
 character(len=:), allocatable :: found_file      !< Checkpoint found by find_step.
 integer(I8P)                  :: found_step      !< Iteration found by find_step.
 real(R8P)                     :: q(8, 8, 8)     !< A field.
@@ -388,6 +388,13 @@ test_passed(51) = iostat == 0_I4P .and. found_step == 7_I8P .and. &
                   trim(found_file) == 'src/tests/mesh/two-000000007-proc000000.h5'
 call find_step('src/tests/mesh/does_not_exist_dir/run', STEP_LAST, found_file, found_step, iostat, iomsg)
 test_passed(51) = test_passed(51) .and. iostat /= 0_I4P .and. index(iomsg, 'cannot open directory') > 0
+
+! Step 3.4: curvilinear slicing & line (affine exactness + warped MMS 2nd-order convergence)
+test_passed(52) = check_curvilinear_slice()
+! Step 3.4: curvilinear metric-Jacobian derivatives (ddx, ddy, ddz, grad, laplacian MMS p >= 1.9)
+test_passed(53) = check_curvilinear_ops()
+! Step 3.4: windowed compact on_block_window parity with on_block and OverlappingAMR fine-over-coarse priority
+test_passed(54) = check_windowed_amr()
 
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'
@@ -897,4 +904,248 @@ contains
    endif
    call delete(PS)
    endfunction check_xh5f_v1_shared
+
+   subroutine build_curvilinear(m, nc_blk, ng_blk, warped)
+   !< Build a 3D curvilinear block (affine-sheared if .not. warped, smoothly warped otherwise) with fields f, g, phi.
+   type(mesh_object), intent(out) :: m
+   integer(I4P),      intent(in)  :: nc_blk, ng_blk
+   logical,           intent(in)  :: warped
+   real(R8P), parameter           :: PI = acos(-1.0_R8P)
+   real(R8P), allocatable         :: xyz(:,:,:,:), fv(:,:,:), gv(:,:,:), pv(:,:,:)
+   real(R8P)                      :: xi, eta, zeta, p(3), r2
+   integer(I4P)                   :: nt, i, j, k, gh(2, 3), ios
+   character(len=:), allocatable  :: msg
+
+   nt = nc_blk + 2_I4P * ng_blk
+   allocate(xyz(3, nt + 1, nt + 1, nt + 1), fv(nt, nt, nt), gv(nt, nt, nt), pv(nt, nt, nt))
+   do k = 1_I4P, nt + 1_I4P
+      zeta = real(k - 1_I4P - ng_blk, R8P) / real(nc_blk, R8P)
+      do j = 1_I4P, nt + 1_I4P
+         eta = real(j - 1_I4P - ng_blk, R8P) / real(nc_blk, R8P)
+         do i = 1_I4P, nt + 1_I4P
+            xi = real(i - 1_I4P - ng_blk, R8P) / real(nc_blk, R8P)
+            if (warped) then
+               xyz(1, i, j, k) = xi   + 0.08_R8P * sin(PI * eta) * cos(0.5_R8P * PI * zeta)
+               xyz(2, i, j, k) = eta  + 0.07_R8P * sin(PI * xi)  * (1.0_R8P - 0.25_R8P * zeta)
+               xyz(3, i, j, k) = zeta + 0.06_R8P * sin(PI * xi)  * sin(PI * eta)
+            else
+               xyz(1, i, j, k) = xi   + 0.20_R8P * eta + 0.10_R8P * zeta
+               xyz(2, i, j, k) = eta  + 0.15_R8P * zeta
+               xyz(3, i, j, k) = zeta + 0.10_R8P * xi
+            endif
+         enddo
+      enddo
+   enddo
+   gh = ng_blk
+   call m%init(1_I4P, ['f  ', 'g  ', 'phi'])
+   call m%set_curvilinear(1_I4P, 'curv', [nc_blk, nc_blk, nc_blk], xyz, ghosts=gh, iostat=ios, iomsg=msg)
+   if (ios /= 0_I4P) error stop 'build_curvilinear: set_curvilinear failed'
+   do k = 1_I4P, nt
+      do j = 1_I4P, nt
+         do i = 1_I4P, nt
+            p = m%blocks(1)%cell_center(i, j, k)
+            fv(i, j, k) = linear(p(1), p(2), p(3))
+            r2 = (p(1) - 0.5_R8P)**2 + (p(2) - 0.5_R8P)**2 + (p(3) - 0.5_R8P)**2
+            gv(i, j, k) = exp(-r2 / 0.12_R8P)
+            pv(i, j, k) = sin(1.2_R8P * p(1) + 0.7_R8P * p(2)) * cos(0.9_R8P * p(3) + 0.4_R8P * p(1))
+         enddo
+      enddo
+   enddo
+   call m%set_field(1_I4P, 'f', fv, ios, msg)
+   call m%set_field(1_I4P, 'g', gv, ios, msg)
+   call m%set_field(1_I4P, 'phi', pv, ios, msg)
+   endsubroutine build_curvilinear
+
+   function check_curvilinear_slice() result(yes)
+   !< Verify curvilinear slicing and line sampling: exact on affine linear field, 2nd-order MMS on warped Gaussian.
+   logical                       :: yes
+   type(mesh_object)             :: m
+   type(mesh_plane)              :: pl
+   type(mesh_line)               :: ln
+   real(R8P)                     :: err_lin, err_line, e_s(2), e_l(2), ord_s, ord_l, p(3), exact_v, s2, n2
+   real(R8P), allocatable        :: xs(:), ys(:)
+   integer(I4P)                  :: r, i, j, cnt, ios
+   character(len=:), allocatable :: msg
+
+   yes = .false.
+   call build_curvilinear(m, 8_I4P, 2_I4P, warped=.false.)
+   call slice_field(m, 'f', pl, 3_I4P, 0.5_R8P, 25_I4P, ios, msg)
+   if (ios /= 0_I4P) return
+   xs = pl%x(1_I4P) ; ys = pl%x(2_I4P)
+   err_lin = 0.0_R8P ; cnt = 0_I4P
+   do j = 1_I4P, pl%n(2)
+      do i = 1_I4P, pl%n(1)
+         if (.not. ieee_is_nan(pl%values(i, j))) then
+            cnt = cnt + 1_I4P
+            err_lin = max(err_lin, abs(pl%values(i, j) - linear(xs(i), ys(j), 0.5_R8P)))
+         endif
+      enddo
+   enddo
+   call line_field(m, 'f', ln, [0.35_R8P, 0.35_R8P, 0.35_R8P], [0.85_R8P, 0.75_R8P, 0.75_R8P], 21_I4P, ios, msg)
+   if (ios /= 0_I4P) return
+   err_line = 0.0_R8P
+   do i = 1_I4P, ln%n
+      if (ieee_is_nan(ln%values(i))) return
+      err_line = max(err_line, abs(ln%values(i) - linear(ln%p(1, i), ln%p(2, i), ln%p(3, i))))
+   enddo
+
+   ! Smoothly warped 3D curvilinear grid: 2nd-order convergence on Gaussian slice & line
+   do r = 1_I4P, 2_I4P
+      call build_curvilinear(m, 12_I4P * r, 2_I4P, warped=.true.)
+      call slice_field(m, 'g', pl, 3_I4P, 0.5_R8P, 25_I4P, ios, msg)
+      if (ios /= 0_I4P) return
+      xs = pl%x(1_I4P) ; ys = pl%x(2_I4P)
+      s2 = 0.0_R8P ; n2 = 0.0_R8P
+      do j = 1_I4P, pl%n(2)
+         do i = 1_I4P, pl%n(1)
+            if (.not. ieee_is_nan(pl%values(i, j)) .and. &
+                xs(i) >= 0.15_R8P .and. xs(i) <= 0.85_R8P .and. ys(j) >= 0.15_R8P .and. ys(j) <= 0.85_R8P) then
+               p = [xs(i), ys(j), 0.5_R8P]
+               exact_v = exp(-((p(1) - 0.5_R8P)**2 + (p(2) - 0.5_R8P)**2 + (p(3) - 0.5_R8P)**2) / 0.12_R8P)
+               s2 = s2 + (pl%values(i, j) - exact_v)**2
+               n2 = n2 + exact_v**2
+            endif
+         enddo
+      enddo
+      e_s(r) = sqrt(s2 / max(n2, 1.0e-30_R8P))
+
+      call line_field(m, 'g', ln, [0.25_R8P, 0.25_R8P, 0.25_R8P], [0.80_R8P, 0.75_R8P, 0.75_R8P], 21_I4P, ios, msg)
+      if (ios /= 0_I4P) return
+      s2 = 0.0_R8P ; n2 = 0.0_R8P
+      do i = 1_I4P, ln%n
+         p = ln%p(:, i)
+         exact_v = exp(-((p(1) - 0.5_R8P)**2 + (p(2) - 0.5_R8P)**2 + (p(3) - 0.5_R8P)**2) / 0.12_R8P)
+         s2 = s2 + (ln%values(i) - exact_v)**2
+         n2 = n2 + exact_v**2
+      enddo
+      e_l(r) = sqrt(s2 / max(n2, 1.0e-30_R8P))
+   enddo
+   ord_s = log(e_s(1) / e_s(2)) / log(2.0_R8P)
+   ord_l = log(e_l(1) / e_l(2)) / log(2.0_R8P)
+   write(output_unit, '(A,I0,2ES10.2,2F6.3)') 'curvilinear slice (cnt, lin, line, ord_s, ord_l): ', &
+                                             cnt, err_lin, err_line, ord_s, ord_l
+   yes = cnt >= 40_I4P .and. err_lin <= 1.0e-11_R8P .and. err_line <= 1.0e-11_R8P .and. &
+         ord_s >= 1.9_R8P .and. ord_l >= 1.9_R8P
+   endfunction check_curvilinear_slice
+
+   function check_curvilinear_ops() result(yes)
+   !< Verify 2nd-order MMS convergence (p >= 1.9) of ddx, ddy, ddz, grad, and laplacian on a warped 3D curvilinear grid.
+   logical                       :: yes
+   character(len=16), parameter  :: OPS(5) = [character(len=16) :: 'ddx(phi)', 'ddy(phi)', 'ddz(phi)', &
+                                              'grad(phi)', 'laplacian(phi)']
+   type(mesh_object)             :: m
+   type(field_expression)        :: fe
+   real(R8P), allocatable        :: w(:,:,:)
+   integer(I4P)                  :: lay(2, 3), win(2, 3), r, op_i, i, j, k, nc_blk, ios
+   real(R8P)                     :: errs(2, 5), ord(5), p(3), s2, n2, ex
+   real(R8P)                     :: a, b, sa, ca, sb, cb, fx, fy, fz, fxx, fyy, fzz
+   character(len=:), allocatable :: msg
+
+   yes = .false.
+   do r = 1_I4P, 2_I4P
+      nc_blk = 10_I4P * r
+      call build_curvilinear(m, nc_blk, 2_I4P, warped=.true.)
+      win(1, :) = 3_I4P
+      win(2, :) = 2_I4P + nc_blk
+      do op_i = 1_I4P, 5_I4P
+         call fe%compile(trim(OPS(op_i)), m, ios, msg)
+         if (ios /= 0_I4P) return
+         call fe%on_block(m, 1_I4P, win, w, lay, ios, msg)
+         if (ios /= 0_I4P) return
+         s2 = 0.0_R8P ; n2 = 0.0_R8P
+         do k = 3_I4P, 2_I4P + nc_blk
+            do j = 3_I4P, 2_I4P + nc_blk
+               do i = 3_I4P, 2_I4P + nc_blk
+                  p = m%blocks(1)%cell_center(i, j, k)
+                  a = 1.2_R8P * p(1) + 0.7_R8P * p(2)
+                  b = 0.9_R8P * p(3) + 0.4_R8P * p(1)
+                  sa = sin(a) ; ca = cos(a) ; sb = sin(b) ; cb = cos(b)
+                  fx = 1.2_R8P * ca * cb - 0.4_R8P * sa * sb
+                  fy = 0.7_R8P * ca * cb
+                  fz = -0.9_R8P * sa * sb
+                  fxx = -(1.2_R8P**2 + 0.4_R8P**2) * sa * cb - 2.0_R8P * 1.2_R8P * 0.4_R8P * ca * sb
+                  fyy = -(0.7_R8P**2) * sa * cb
+                  fzz = -(0.9_R8P**2) * sa * cb
+                  select case (op_i)
+                  case (1_I4P) ; ex = fx
+                  case (2_I4P) ; ex = fy
+                  case (3_I4P) ; ex = fz
+                  case (4_I4P) ; ex = sqrt(fx*fx + fy*fy + fz*fz)
+                  case (5_I4P) ; ex = fxx + fyy + fzz
+                  endselect
+                  if (ieee_is_nan(w(i, j, k))) return
+                  s2 = s2 + (w(i, j, k) - ex)**2
+                  n2 = n2 + ex**2
+               enddo
+            enddo
+         enddo
+         errs(r, op_i) = sqrt(s2 / max(n2, 1.0e-30_R8P))
+      enddo
+   enddo
+   ord = log(errs(1, :) / errs(2, :)) / log(2.0_R8P)
+   write(output_unit, '(A,5F6.3)') 'curvilinear ops MMS order (ddx,ddy,ddz,grad,lap): ', ord
+   yes = all(ord >= 1.9_R8P)
+   endfunction check_curvilinear_ops
+
+   function check_windowed_amr() result(yes)
+   !< Verify compact on_block_window bitwise parity with on_block (small memory footprint) and fine-over-coarse AMR order.
+   logical                       :: yes
+   type(mesh_object)             :: m
+   type(field_expression)        :: fe
+   type(mesh_plane)              :: pl
+   real(R8P), allocatable        :: vf(:,:,:), vw(:,:,:), a(:,:,:)
+   integer(I4P)                  :: lay_f(2, 3), lay_w(2, 3), win(2, 3), v_lo(3), gh(2, 3), ios, i, j, k
+   real(R8P)                     :: x, y, z, r2
+   character(len=:), allocatable :: msg
+
+   yes = .false.
+   call m%init(1_I4P, ['r ', 'ru', 'rv', 'rw', 'rE'])
+   call m%set_constant('gamma', 1.4_R8P)
+   gh = 2_I4P
+   call m%set_block(1_I4P, 'b0', [0.0_R8P, 0.0_R8P, 0.0_R8P], [0.05_R8P, 0.05_R8P, 0.05_R8P], &
+                    [20_I4P, 20_I4P, 20_I4P], gh, iostat=ios, iomsg=msg)
+   allocate(a(24, 24, 24))
+   do k = 1_I4P, 24_I4P
+      z = m%blocks(1)%center(3_I4P, k)
+      do j = 1_I4P, 24_I4P
+         y = m%blocks(1)%center(2_I4P, j)
+         do i = 1_I4P, 24_I4P
+            x = m%blocks(1)%center(1_I4P, i)
+            r2 = (x - 0.5_R8P)**2 + (y - 0.5_R8P)**2 + (z - 0.5_R8P)**2
+            a(i, j, k) = 1.0_R8P + 0.4_R8P * exp(-r2 / 0.08_R8P)
+         enddo
+      enddo
+   enddo
+   call m%set_field(1_I4P, 'r', a, ios, msg)
+   call m%set_field(1_I4P, 'ru', 1.5_R8P * a, ios, msg)
+   call m%set_field(1_I4P, 'rv', 0.2_R8P * a, ios, msg)
+   call m%set_field(1_I4P, 'rw', -0.1_R8P * a, ios, msg)
+   call m%set_field(1_I4P, 'rE', 3.5_R8P * a, ios, msg)
+
+   call fe%compile('grad((gamma-1)*(rE-0.5*(ru**2+rv**2+rw**2)/r))', m, ios, msg)
+   if (ios /= 0_I4P) return
+   win(:, 1) = [1_I4P, 24_I4P]
+   win(:, 2) = [1_I4P, 24_I4P]
+   win(:, 3) = [11_I4P, 12_I4P]
+   call fe%on_block(m, 1_I4P, win, vf, lay_f, ios, msg)
+   if (ios /= 0_I4P) return
+   call fe%on_block_window(m, 1_I4P, win, vw, v_lo, lay_w, ios, msg)
+   if (ios /= 0_I4P) return
+   if (.not. all(shape(vw) == [24, 24, 2])) return
+   if (.not. all(v_lo == [1_I4P, 1_I4P, 11_I4P])) return
+   if (maxval(abs(vw(2:23, 2:23, :) - vf(2:23, 2:23, 11:12))) > 1.0e-15_R8P) return
+
+   ! OverlappingAMR priority: block 1 is fine (value 2), block 2 is coarse covering same domain (value 1) -> fine wins
+   call m%init(2_I4P, ['f'])
+   call m%set_block(1_I4P, 'fine',   [0.25_R8P, 0.25_R8P, 0.0_R8P], [0.0625_R8P, 0.0625_R8P, 0.125_R8P], &
+                    [8_I4P, 8_I4P, 4_I4P], level=1_I4P, iostat=ios, iomsg=msg)
+   call m%set_block(2_I4P, 'coarse', [0.0_R8P,  0.0_R8P,  0.0_R8P], [0.125_R8P,  0.125_R8P,  0.125_R8P], &
+                    [8_I4P, 8_I4P, 4_I4P], level=0_I4P, iostat=ios, iomsg=msg)
+   call m%set_field(1_I4P, 'f', spread(spread(spread(2.0_R8P, 1, 8), 2, 8), 3, 4), ios, msg)
+   call m%set_field(2_I4P, 'f', spread(spread(spread(1.0_R8P, 1, 8), 2, 8), 3, 4), ios, msg)
+   call slice_field(m, 'f', pl, 3_I4P, 0.25_R8P, 16_I4P, ios, msg)
+   if (ios /= 0_I4P) return
+   ! Center (0.5, 0.5) must be 2.0 (fine), corner (0.1, 0.1) must be 1.0 (coarse)
+   yes = abs(pl%values(8, 8) - 2.0_R8P) <= 1.0e-12_R8P .and. abs(pl%values(2, 2) - 1.0_R8P) <= 1.0e-12_R8P
+   endfunction check_windowed_amr
 endprogram foresight_mesh_test

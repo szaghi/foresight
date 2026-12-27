@@ -1,4 +1,4 @@
-!< foresight_mesh_slice, the values of a mesh on a plane and along a line.
+!< foresight_mesh_slice, the values of a mesh on a plane and along a line (uniform, rectilinear, and curvilinear).
 module foresight_mesh_slice
 !< foresight_mesh_slice, the values of a mesh on a plane and along a line.
 !<
@@ -9,16 +9,14 @@ module foresight_mesh_slice
 !< - a point takes the value of the block it is in. In a cell of that block the value is interpolated linearly between the
 !<   cell's centre and its neighbours', ghosts included, along the two axes of the plane and along its normal: second
 !<   order, and continuous across blocks of one level. A point at a cell's centre takes its value exactly;
+!< - for a curvilinear block (`BLOCK_CURVILINEAR` with node coordinates `xyz`), each cell whose AABB intersects the slice
+!<   is mapped onto target pixels via damped Newton trilinear (or 2D bilinear) inversion, then cell-center interpolated;
 !< - where the neighbour is missing (no ghosts at a block's face) the cell's own value is taken, constant up to the face;
 !< - a 2D run's plane is its middle layer of cells, as they are;
 !< - a point in no block is NaN.
 !<
 !< The work is done block by block: `plan` finds the blocks cut and sizes the grid, `window` tells the cells of a block
-!< needed, `paint` adds its values, so that a caller reads and computes only what the plane needs (foresight_mesh_fields'
-!< `slice_field` does all of it for fields in memory).
-!<
-!< A line between two points is sampled in the same way (`mesh_line`): the values are interpolated linearly along the three
-!< axes, a point outside the mesh is NaN. The null axes of the run do not count, whatever the points' coordinates there.
+!< needed, `paint` adds its values (accepting optional window offset `v_lo` so callers only allocate the needed slab).
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_quiet_nan, ieee_value
 use foresight_contour, only : contour_lines, contour_object
 use foresight_mesh, only : BLOCK_CURVILINEAR, BLOCK_RECTILINEAR, mesh_block, mesh_object
@@ -49,10 +47,10 @@ type :: mesh_plane
    logical,   allocatable :: below(:)                !< Those it only touches, at their high face: painted first.
    real(R8P), allocatable :: values(:,:)             !< Values, NaN in no block.
    contains
-      procedure, pass(self) :: plan  !< Find the blocks cut and size the grid.
-      procedure, pass(self) :: paint !< Add the values of a block.
+      procedure, pass(self) :: plan   !< Find the blocks cut and size the grid.
+      procedure, pass(self) :: paint  !< Add the values of a block.
       procedure, pass(self) :: window !< Cells of a block the plane needs.
-      procedure, pass(self) :: x     !< Coordinates of the points along one of the plane's axes.
+      procedure, pass(self) :: x      !< Coordinates of the points along one of the plane's axes.
 endtype mesh_plane
 
 type :: mesh_line
@@ -89,8 +87,8 @@ contains
    iostat = 0_I4P
    iomsg = ''
    do b = 1_I4P, size(mesh%blocks, kind=I4P)
-      if (mesh%blocks(b)%kind == BLOCK_CURVILINEAR) then
-         call fail('the block '//trim(mesh%blocks(b)%name)//' is curvilinear: not sliced yet', iostat, iomsg)
+      if (mesh%blocks(b)%kind == BLOCK_CURVILINEAR .and. .not. allocated(mesh%blocks(b)%xyz)) then
+         call fail('the curvilinear block '//trim(mesh%blocks(b)%name)//' has no node coordinates', iostat, iomsg)
          return
       endif
    enddo
@@ -132,8 +130,6 @@ contains
       return
    endif
 
-   ! the blocks: those the plane is inside of or at the low face of, and those it touches at their high face (seen where
-   ! nothing lies above)
    if (allocated(self%cut)) deallocate(self%cut)
    if (allocated(self%below)) deallocate(self%below)
    allocate(self%cut(size(mesh%blocks)))
@@ -154,7 +150,6 @@ contains
       return
    endif
 
-   ! the grid, at the finest spacing of the blocks cut or a multiple of it
    most = MAX_POINTS
    if (present(points)) most = points
    if (most < 1_I4P) then
@@ -178,7 +173,6 @@ contains
       self%n(a) = max(1_I4P, ceiling((high(a) - self%lo(a)) / self%spacing(a) - 1.0e-6_R8P, I4P))
       k = (self%n(a) - 1_I4P) / most + 1_I4P
       self%n(a) = (self%n(a) - 1_I4P) / k + 1_I4P
-      ! the finest spacing, unless the points have to fit the extent: a coarser grid, faces at no regular distance
       if (k > 1_I4P .or. abs(self%n(a) * self%spacing(a) - (high(a) - self%lo(a))) > 1.0e-6_R8P * self%spacing(a)) &
          self%spacing(a) = (high(a) - self%lo(a)) / real(self%n(a), R8P)
    enddo
@@ -187,20 +181,30 @@ contains
    self%values = ieee_value(1.0_R8P, ieee_quiet_nan)
    endsubroutine plan
 
-   pure subroutine paint(self, block, v, layers)
-   !< Add the values `v` of a block cut by the plane: of its cells stored, of which `layers` ghost layers hold a value.
-   class(mesh_plane), intent(inout) :: self        !< Plane.
-   type(mesh_block),  intent(in)    :: block       !< Block.
-   real(R8P),         intent(in)    :: v(:,:,:)    !< Values at the cell centres, ghosts included.
-   integer(I4P),      intent(in)    :: layers(2,3) !< Ghost layers of `v` that can be used.
-   integer(I4P)                     :: c, o        !< Cell a point is in, its neighbour on the side of the point.
-   integer(I4P), allocatable        :: ca(:), oa(:) !< The same along the first axis, for each point.
-   real(R8P),    allocatable        :: ta(:)       !< Weight of the neighbour, for each point.
-   real(R8P),    allocatable        :: layer(:,:)  !< Values of the block on the plane, at its cells' centres.
-   real(R8P)                        :: t           !< Weight of the neighbour.
-   integer(I4P)                     :: first(2), last(2) !< Points in the block.
-   integer(I4P)                     :: i, j, a     !< Counters.
-   real(R8P)                        :: p, q        !< Values of two rows.
+   pure subroutine paint(self, block, v, layers, v_lo)
+   !< Add the values `v` of a block cut by the plane: `v` holds the window starting at block index `v_lo` (default `[1,1,1]`),
+   !< with `layers` ghost layers valid.
+   class(mesh_plane), intent(inout)        :: self        !< Plane.
+   type(mesh_block),  intent(in)           :: block       !< Block.
+   real(R8P),         intent(in)           :: v(:,:,:)    !< Values at the cell centres (window or full block).
+   integer(I4P),      intent(in)           :: layers(2,3) !< Ghost layers of `v` that can be used.
+   integer(I4P),      intent(in), optional :: v_lo(3)     !< Lower block index of `v(1,1,1)` (default `[1,1,1]`).
+   integer(I4P)                            :: off(3)      !< Offset `v_lo - 1`.
+   integer(I4P)                            :: c, o        !< Cell a point is in, its neighbour on the side of the point.
+   integer(I4P), allocatable               :: ca(:), oa(:) !< The same along the first axis, for each point.
+   real(R8P),    allocatable               :: ta(:)       !< Weight of the neighbour, for each point.
+   real(R8P),    allocatable               :: layer(:,:)  !< Values of the block on the plane, at its cells' centres.
+   real(R8P)                               :: t           !< Weight of the neighbour.
+   integer(I4P)                            :: first(2), last(2) !< Points in the block.
+   integer(I4P)                            :: i, j, a, cl, ol !< Counters.
+   real(R8P)                               :: p, q        !< Values of two rows.
+
+   off = 0_I4P
+   if (present(v_lo)) off = v_lo - 1_I4P
+   if (block%kind == BLOCK_CURVILINEAR) then
+      call paint_curvilinear(self, block, v, layers, off)
+      return
+   endif
 
    do a = 1_I4P, 2_I4P
       first(a) = max(1_I4P, ceiling((block%lo(self%axes(a)) - self%lo(a)) / self%spacing(a) + 0.5_R8P - 1.0e-6_R8P, I4P))
@@ -215,32 +219,37 @@ contains
    else
       call find_cell(block, self%normal, self%position, layers(:, self%normal), c, o, t)
    endif
+   cl = c - off(self%normal)
+   ol = o - off(self%normal)
    select case (self%normal)
    case (1_I4P)
-      layer = v(c, :, :)
-      if (t > 0.0_R8P) layer = (1.0_R8P - t) * layer + t * v(o, :, :)
+      layer = v(cl, :, :)
+      if (t > 0.0_R8P) layer = (1.0_R8P - t) * layer + t * v(ol, :, :)
    case (2_I4P)
-      layer = v(:, c, :)
-      if (t > 0.0_R8P) layer = (1.0_R8P - t) * layer + t * v(:, o, :)
+      layer = v(:, cl, :)
+      if (t > 0.0_R8P) layer = (1.0_R8P - t) * layer + t * v(:, ol, :)
    case default
-      layer = v(:, :, c)
-      if (t > 0.0_R8P) layer = (1.0_R8P - t) * layer + t * v(:, :, o)
+      layer = v(:, :, cl)
+      if (t > 0.0_R8P) layer = (1.0_R8P - t) * layer + t * v(:, :, ol)
    endselect
    allocate(ca(first(1):last(1)), oa(first(1):last(1)), ta(first(1):last(1)))
    do i = first(1), last(1)
       call find_cell(block, self%axes(1), self%lo(1) + (real(i, R8P) - 0.5_R8P) * self%spacing(1), &
                      layers(:, self%axes(1)), ca(i), oa(i), ta(i))
+      ca(i) = ca(i) - off(self%axes(1))
+      oa(i) = oa(i) - off(self%axes(1))
    enddo
    do j = first(2), last(2)
       call find_cell(block, self%axes(2), self%lo(2) + (real(j, R8P) - 0.5_R8P) * self%spacing(2), &
                      layers(:, self%axes(2)), c, o, t)
+      cl = c - off(self%axes(2))
+      ol = o - off(self%axes(2))
       do i = first(1), last(1)
-         ! a neighbour of weight 0 is not read: it may hold no value (NaN)
-         p = layer(ca(i), c)
-         if (ta(i) > 0.0_R8P) p = (1.0_R8P - ta(i)) * p + ta(i) * layer(oa(i), c)
+         p = layer(ca(i), cl)
+         if (ta(i) > 0.0_R8P) p = (1.0_R8P - ta(i)) * p + ta(i) * layer(oa(i), cl)
          if (t > 0.0_R8P) then
-            q = layer(ca(i), o)
-            if (ta(i) > 0.0_R8P) q = (1.0_R8P - ta(i)) * q + ta(i) * layer(oa(i), o)
+            q = layer(ca(i), ol)
+            if (ta(i) > 0.0_R8P) q = (1.0_R8P - ta(i)) * q + ta(i) * layer(oa(i), ol)
             p = (1.0_R8P - t) * p + t * q
          endif
          self%values(i, j) = p
@@ -248,24 +257,117 @@ contains
    enddo
    endsubroutine paint
 
+   pure subroutine paint_curvilinear(self, block, v, layers, off)
+   !< Paint a curvilinear block onto `self%values` using per-cell AABB pruning and damped Newton trilinear inversion.
+   class(mesh_plane), intent(inout) :: self        !< Plane.
+   type(mesh_block),  intent(in)    :: block       !< Curvilinear block.
+   real(R8P),         intent(in)    :: v(:,:,:)    !< Values on window starting at `off + 1`.
+   integer(I4P),      intent(in)    :: layers(2,3) !< Valid ghost layers.
+   integer(I4P),      intent(in)    :: off(3)      !< Offset `v_lo - 1`.
+   integer(I4P)                     :: i0, i1, j0, j1, k0, k1, i, j, k !< Interior cell loop.
+   integer(I4P)                     :: px0, px1, py0, py1, ipx, jpy !< Target pixels.
+   real(R8P)                        :: c(3, 8), clo(3), chi(3), p(3), r(3), tol !< Cell corners & Newton coords.
+   logical                          :: ok          !< Inside cell.
+   integer(I4P)                     :: ax1, ax2, an !< Plane axes.
+
+   if (.not. allocated(block%xyz)) return
+   ax1 = self%axes(1) ; ax2 = self%axes(2) ; an = self%normal
+   i0 = 1_I4P + block%ghosts(1, 1) ; i1 = block%ghosts(1, 1) + block%cells(1)
+   j0 = 1_I4P + block%ghosts(1, 2) ; j1 = block%ghosts(1, 2) + block%cells(2)
+   k0 = 1_I4P + block%ghosts(1, 3) ; k1 = block%ghosts(1, 3) + block%cells(3)
+   if (self%flat) then
+      if (an == 1_I4P) then
+         i0 = block%middle(1_I4P) ; i1 = i0
+      elseif (an == 2_I4P) then
+         j0 = block%middle(2_I4P) ; j1 = j0
+      else
+         k0 = block%middle(3_I4P) ; k1 = k0
+      endif
+   endif
+   tol = ROUND_OFF * maxval(block%spacing)
+   p(an) = self%position
+
+   do k = k0, k1
+      do j = j0, j1
+         do i = i0, i1
+            call hex_corners(block%xyz, i, j, k, c)
+            clo = minval(c, dim=2)
+            chi = maxval(c, dim=2)
+            if (.not. self%flat) then
+               if (self%position < clo(an) - tol .or. self%position > chi(an) + tol) cycle
+            endif
+            px0 = max(1_I4P, floor((clo(ax1) - self%lo(1)) / self%spacing(1), I4P) + 1_I4P)
+            px1 = min(self%n(1), ceiling((chi(ax1) - self%lo(1)) / self%spacing(1), I4P))
+            py0 = max(1_I4P, floor((clo(ax2) - self%lo(2)) / self%spacing(2), I4P) + 1_I4P)
+            py1 = min(self%n(2), ceiling((chi(ax2) - self%lo(2)) / self%spacing(2), I4P))
+            if (px0 > px1 .or. py0 > py1) cycle
+            do jpy = py0, py1
+               p(ax2) = self%lo(2) + (real(jpy, R8P) - 0.5_R8P) * self%spacing(2)
+               do ipx = px0, px1
+                  p(ax1) = self%lo(1) + (real(ipx, R8P) - 0.5_R8P) * self%spacing(1)
+                  if (self%flat) then
+                     call invert_quad_2d(c, ax1, ax2, [p(ax1), p(ax2)], r, ok)
+                     r(an) = 0.5_R8P
+                  else
+                     call invert_hex_3d(c, p, r, ok)
+                  endif
+                  if (ok) self%values(ipx, jpy) = interp_curvilinear_cell(block, v, layers, off, i, j, k, r, self%flat, an)
+               enddo
+            enddo
+         enddo
+      enddo
+   enddo
+   endsubroutine paint_curvilinear
+
    pure function window(self, block) result(w)
-   !< The first and last cell stored of a block that the plane needs along each axis: all of them along its own axes, the
-   !< one it is in and its neighbours along its normal.
+   !< The first and last cell stored of a block that the plane needs along each axis.
    class(mesh_plane), intent(in) :: self   !< Plane.
    type(mesh_block),  intent(in) :: block  !< Block.
    integer(I4P)                  :: w(2,3) !< First and last cell.
    integer(I4P)                  :: c, o   !< Cell, neighbour.
    real(R8P)                     :: t      !< Weight.
+   integer(I4P)                  :: n(3), i0, i1, j0, j1, k0, k1, i, j, k, an !< Curvilinear scan.
+   real(R8P)                     :: cmin, cmax, tol !< Cell normal bounds.
 
+   n = block%stored()
    w(1, :) = 1_I4P
-   w(2, :) = block%stored()
+   w(2, :) = n
    if (self%flat) then
       w(:, self%normal) = block%middle(self%normal)
-   else
-      call find_cell(block, self%normal, self%position, [0_I4P, 0_I4P], c, o, t)
-      w(1, self%normal) = max(1_I4P, c - 1_I4P)
-      w(2, self%normal) = min(w(2, self%normal), c + 1_I4P)
+      return
    endif
+   if (block%kind == BLOCK_CURVILINEAR .and. allocated(block%xyz)) then
+      an = self%normal
+      tol = ROUND_OFF * block%spacing(an)
+      i0 = 1_I4P + block%ghosts(1, 1) ; i1 = block%ghosts(1, 1) + block%cells(1)
+      j0 = 1_I4P + block%ghosts(1, 2) ; j1 = block%ghosts(1, 2) + block%cells(2)
+      k0 = 1_I4P + block%ghosts(1, 3) ; k1 = block%ghosts(1, 3) + block%cells(3)
+      w(1, :) = n
+      w(2, :) = 1_I4P
+      do k = k0, k1
+         do j = j0, j1
+            do i = i0, i1
+               cmin = minval(block%xyz(an, i:i + 1_I4P, j:j + 1_I4P, k:k + 1_I4P))
+               cmax = maxval(block%xyz(an, i:i + 1_I4P, j:j + 1_I4P, k:k + 1_I4P))
+               if (self%position >= cmin - tol .and. self%position <= cmax + tol) then
+                  w(1, 1) = min(w(1, 1), i) ; w(2, 1) = max(w(2, 1), i)
+                  w(1, 2) = min(w(1, 2), j) ; w(2, 2) = max(w(2, 2), j)
+                  w(1, 3) = min(w(1, 3), k) ; w(2, 3) = max(w(2, 3), k)
+               endif
+            enddo
+         enddo
+      enddo
+      if (any(w(1, :) > w(2, :))) then
+         w(1, :) = 1_I4P ; w(2, :) = n
+      else
+         w(1, :) = max(1_I4P, w(1, :) - 1_I4P)
+         w(2, :) = min(n, w(2, :) + 1_I4P)
+      endif
+      return
+   endif
+   call find_cell(block, self%normal, self%position, [0_I4P, 0_I4P], c, o, t)
+   w(1, self%normal) = max(1_I4P, c - 1_I4P)
+   w(2, self%normal) = min(n(self%normal), c + 1_I4P)
    endfunction window
 
    pure function x(self, axis) result(p)
@@ -282,9 +384,7 @@ contains
    endfunction x
 
    pure subroutine find_cell(block, axis, p, layers, c, o, t)
-   !< The cell `c` the position `p` is in along `axis` of a block, its neighbour `o` on the side of `p`, and the weight `t`
-   !< of the neighbour in the value interpolated linearly between their centres: 0 at the centre of `c`, and where the
-   !< neighbour holds no value (`layers` ghost layers of the block do).
+   !< The cell `c` the position `p` is in along `axis` of a block, its neighbour `o` on the side of `p`, and the weight `t`.
    type(mesh_block), intent(in)  :: block     !< Block.
    integer(I4P),     intent(in)  :: axis      !< Axis.
    real(R8P),        intent(in)  :: p         !< Position, inside the block.
@@ -336,8 +436,7 @@ contains
    type(mesh_object),             intent(in)           :: mesh    !< Mesh.
    real(R8P),                     intent(in)           :: from(3) !< First point.
    real(R8P),                     intent(in)           :: to(3)   !< Last point.
-   integer(I4P),                  intent(in), optional :: points  !< Points; one per finest cell crossed if absent, at
-                                                                  !< most MAX_POINTS.
+   integer(I4P),                  intent(in), optional :: points  !< Points.
    integer(I4P),                  intent(out)          :: iostat  !< 0 on success.
    character(len=:), allocatable, intent(out)          :: iomsg   !< What is wrong.
    real(R8P)                                           :: h(3)    !< Finest spacing.
@@ -354,8 +453,8 @@ contains
    endif
    h = huge(1.0_R8P)
    do b = 1_I4P, size(mesh%blocks, kind=I4P)
-      if (mesh%blocks(b)%kind == BLOCK_CURVILINEAR) then
-         call fail('the block '//trim(mesh%blocks(b)%name)//' is curvilinear: not sampled yet', iostat, iomsg)
+      if (mesh%blocks(b)%kind == BLOCK_CURVILINEAR .and. .not. allocated(mesh%blocks(b)%xyz)) then
+         call fail('the curvilinear block '//trim(mesh%blocks(b)%name)//' has no node coordinates', iostat, iomsg)
          return
       endif
       h = min(h, mesh%blocks(b)%spacing)
@@ -393,7 +492,6 @@ contains
       do k = 1_I4P, self%n
          if (.not. all(mesh%null_axis .or. (self%p(:, k) >= mesh%blocks(b)%lo - tol .and. &
                                             self%p(:, k) <= mesh%blocks(b)%hi + tol))) cycle
-         ! a point on a face belongs to the block above it, to the one below where nothing lies above
          high = any(.not. mesh%null_axis .and. self%p(:, k) >= mesh%blocks(b)%hi - tol)
          if (high .and. self%owner(k) > 0_I4P) cycle
          self%owner(k) = b
@@ -417,6 +515,14 @@ contains
    integer(I4P)                 :: a, k   !< Counters.
 
    n = block%stored()
+   if (block%kind == BLOCK_CURVILINEAR) then
+      w(1, :) = 1_I4P
+      w(2, :) = n
+      do a = 1_I4P, 3_I4P
+         if (self%null_axis(a)) w(:, a) = block%middle(a)
+      enddo
+      return
+   endif
    w(1, :) = n
    w(2, :) = 1_I4P
    do a = 1_I4P, 3_I4P
@@ -433,19 +539,27 @@ contains
    enddo
    endfunction window_line
 
-   pure subroutine paint_line(self, block, b, v, layers)
-   !< Set the values of the points in the block `b` from its values `v`, of which `layers` ghost layers can be used.
-   class(mesh_line), intent(inout) :: self        !< Line.
-   type(mesh_block), intent(in)    :: block       !< Block.
-   integer(I4P),     intent(in)    :: b           !< Its index.
-   real(R8P),        intent(in)    :: v(:,:,:)    !< Values at the cell centres, ghosts included.
-   integer(I4P),     intent(in)    :: layers(2,3) !< Ghost layers with values.
-   integer(I4P)                    :: c(2,3)      !< Cell along each axis, its neighbour.
-   real(R8P)                       :: t(2,3)      !< Their weights.
-   real(R8P)                       :: weight      !< Weight of a corner.
-   real(R8P)                       :: total       !< Value.
-   integer(I4P)                    :: i, j, k, a, q !< Counters.
+   pure subroutine paint_line(self, block, b, v, layers, v_lo)
+   !< Set the values of the points in the block `b` from its values `v` (starting at `v_lo`, default `[1,1,1]`).
+   class(mesh_line), intent(inout)        :: self        !< Line.
+   type(mesh_block), intent(in)           :: block       !< Block.
+   integer(I4P),     intent(in)           :: b           !< Its index.
+   real(R8P),        intent(in)           :: v(:,:,:)    !< Values at the cell centres (window or full).
+   integer(I4P),     intent(in)           :: layers(2,3) !< Ghost layers with values.
+   integer(I4P),     intent(in), optional :: v_lo(3)     !< Lower block index of `v(1,1,1)`.
+   integer(I4P)                           :: off(3)      !< Offset `v_lo - 1`.
+   integer(I4P)                           :: c(2,3)      !< Cell along each axis, its neighbour.
+   real(R8P)                              :: t(2,3)      !< Their weights.
+   real(R8P)                              :: weight      !< Weight of a corner.
+   real(R8P)                              :: total       !< Value.
+   integer(I4P)                           :: i, j, k, a, q !< Counters.
 
+   off = 0_I4P
+   if (present(v_lo)) off = v_lo - 1_I4P
+   if (block%kind == BLOCK_CURVILINEAR) then
+      call paint_line_curvilinear(self, block, b, v, layers, off)
+      return
+   endif
    do q = 1_I4P, self%n
       if (self%owner(q) /= b) cycle
       do a = 1_I4P, 3_I4P
@@ -455,6 +569,7 @@ contains
          else
             call find_cell(block, a, self%p(a, q), layers(:, a), c(1, a), c(2, a), t(2, a))
          endif
+         c(:, a) = c(:, a) - off(a)
          t(1, a) = 1.0_R8P - t(2, a)
       enddo
       total = 0.0_R8P
@@ -470,9 +585,240 @@ contains
    enddo
    endsubroutine paint_line
 
+   pure subroutine paint_line_curvilinear(self, block, b, v, layers, off)
+   !< Sample a curvilinear block along the points of `self` owned by `b`.
+   class(mesh_line), intent(inout) :: self        !< Line.
+   type(mesh_block), intent(in)    :: block       !< Curvilinear block.
+   integer(I4P),     intent(in)    :: b           !< Block index.
+   real(R8P),        intent(in)    :: v(:,:,:)    !< Values on window.
+   integer(I4P),     intent(in)    :: layers(2,3) !< Valid ghost layers.
+   integer(I4P),     intent(in)    :: off(3)      !< Offset `v_lo - 1`.
+   integer(I4P)                    :: i0, i1, j0, j1, k0, k1, i, j, k, q, an, ax(2), a, m !< Indices.
+   real(R8P)                       :: c(3, 8), clo(3), chi(3), r(3), tol !< Cell bounds & local coords.
+   logical                         :: ok, is_flat !< Found flag.
+
+   if (.not. allocated(block%xyz)) return
+   is_flat = any(self%null_axis)
+   an = 0_I4P ; m = 0_I4P
+   do a = 1_I4P, 3_I4P
+      if (self%null_axis(a)) then
+         an = a
+      else
+         m = m + 1_I4P
+         if (m <= 2_I4P) ax(m) = a
+      endif
+   enddo
+   i0 = 1_I4P + block%ghosts(1, 1) ; i1 = block%ghosts(1, 1) + block%cells(1)
+   j0 = 1_I4P + block%ghosts(1, 2) ; j1 = block%ghosts(1, 2) + block%cells(2)
+   k0 = 1_I4P + block%ghosts(1, 3) ; k1 = block%ghosts(1, 3) + block%cells(3)
+   if (is_flat .and. an > 0_I4P) then
+      if (an == 1_I4P) then
+         i0 = block%middle(1_I4P) ; i1 = i0
+      elseif (an == 2_I4P) then
+         j0 = block%middle(2_I4P) ; j1 = j0
+      else
+         k0 = block%middle(3_I4P) ; k1 = k0
+      endif
+   endif
+   tol = ROUND_OFF * maxval(block%spacing)
+   do k = k0, k1
+      do j = j0, j1
+         do i = i0, i1
+            call hex_corners(block%xyz, i, j, k, c)
+            clo = minval(c, dim=2)
+            chi = maxval(c, dim=2)
+            do q = 1_I4P, self%n
+               if (self%owner(q) /= b) cycle
+               if (.not. all(self%null_axis .or. (self%p(:, q) >= clo - tol .and. self%p(:, q) <= chi + tol))) cycle
+               if (is_flat .and. an > 0_I4P) then
+                  call invert_quad_2d(c, ax(1), ax(2), [self%p(ax(1), q), self%p(ax(2), q)], r, ok)
+                  r(an) = 0.5_R8P
+               else
+                  call invert_hex_3d(c, self%p(:, q), r, ok)
+               endif
+               if (ok) self%values(q) = interp_curvilinear_cell(block, v, layers, off, i, j, k, r, is_flat, max(an, 3_I4P))
+            enddo
+         enddo
+      enddo
+   enddo
+   endsubroutine paint_line_curvilinear
+
+   !--- Curvilinear hex/quad Newton inversion & cell-centered interpolation ---------------------------------------------
+
+   pure subroutine hex_corners(xyz, i, j, k, c)
+   !< Extract the 8 corner coordinates `c(3, 8)` of cell `(i, j, k)` in lexicographic `(a, b, d)` order.
+   real(R8P),    intent(in)  :: xyz(:,:,:,:) !< Node coordinates `(3, nx, ny, nz)`.
+   integer(I4P), intent(in)  :: i, j, k      !< Cell index.
+   real(R8P),    intent(out) :: c(3, 8)      !< 8 corners.
+
+   c(:, 1) = xyz(:, i,        j,        k       )
+   c(:, 2) = xyz(:, i + 1_I4P, j,        k       )
+   c(:, 3) = xyz(:, i,        j + 1_I4P, k       )
+   c(:, 4) = xyz(:, i + 1_I4P, j + 1_I4P, k       )
+   c(:, 5) = xyz(:, i,        j,        k + 1_I4P)
+   c(:, 6) = xyz(:, i + 1_I4P, j,        k + 1_I4P)
+   c(:, 7) = xyz(:, i,        j + 1_I4P, k + 1_I4P)
+   c(:, 8) = xyz(:, i + 1_I4P, j + 1_I4P, k + 1_I4P)
+   endsubroutine hex_corners
+
+   pure subroutine invert_hex_3d(c, p, r, inside)
+   !< Invert trilinear hex map `X(r) = p` for `r = (xi, eta, zeta) in [0, 1]^3` via damped 3D Newton iteration.
+   real(R8P), intent(in)  :: c(3, 8) !< 8 hex corners.
+   real(R8P), intent(in)  :: p(3)    !< Target physical point.
+   real(R8P), intent(out) :: r(3)    !< Parametric coordinates.
+   logical,   intent(out) :: inside  !< Converged inside `[0, 1]^3`.
+   integer(I4P)           :: it      !< Iteration.
+   real(R8P)              :: u, v, w, u1, v1, w1, x(3), res(3), jac(3, 3), dr(3), det !< Newton state.
+   real(R8P), parameter   :: TOL = 1.0e-11_R8P, EPS = 1.0e-6_R8P !< Convergence & box tolerances.
+
+   r = 0.5_R8P
+   inside = .false.
+   do it = 1_I4P, 12_I4P
+      u = r(1) ; v = r(2) ; w = r(3)
+      u1 = 1.0_R8P - u ; v1 = 1.0_R8P - v ; w1 = 1.0_R8P - w
+      x = u1*v1*w1*c(:,1) + u*v1*w1*c(:,2) + u1*v*w1*c(:,3) + u*v*w1*c(:,4) + &
+          u1*v1*w *c(:,5) + u*v1*w *c(:,6) + u1*v*w *c(:,7) + u*v*w *c(:,8)
+      res = x - p
+      if (maxval(abs(res)) <= TOL) then
+         inside = all(r >= -EPS .and. r <= 1.0_R8P + EPS)
+         if (inside) r = min(max(r, 0.0_R8P), 1.0_R8P)
+         return
+      endif
+      jac(:, 1) = v1*w1*(c(:,2)-c(:,1)) + v*w1*(c(:,4)-c(:,3)) + v1*w*(c(:,6)-c(:,5)) + v*w*(c(:,8)-c(:,7))
+      jac(:, 2) = u1*w1*(c(:,3)-c(:,1)) + u*w1*(c(:,4)-c(:,2)) + u1*w*(c(:,7)-c(:,5)) + u*w*(c(:,8)-c(:,6))
+      jac(:, 3) = u1*v1*(c(:,5)-c(:,1)) + u*v1*(c(:,6)-c(:,2)) + u1*v*(c(:,7)-c(:,3)) + u*v*(c(:,8)-c(:,4))
+      call solve3x3(jac, -res, dr, det)
+      if (abs(det) <= 1.0e-30_R8P) return
+      r = r + dr
+      if (any(r < -1.0_R8P .or. r > 2.0_R8P)) return
+   enddo
+   inside = maxval(abs(res)) <= 1.0e-8_R8P .and. all(r >= -EPS .and. r <= 1.0_R8P + EPS)
+   if (inside) r = min(max(r, 0.0_R8P), 1.0_R8P)
+   endsubroutine invert_hex_3d
+
+   pure subroutine invert_quad_2d(c, ax1, ax2, p2, r, inside)
+   !< Invert 2D bilinear quad map `(X_ax1, X_ax2)(u, v) = p2` on the bottom face of a 2D-extruded hex.
+   real(R8P),    intent(in)  :: c(3, 8)   !< Hex corners (bottom face is corners 1..4).
+   integer(I4P), intent(in)  :: ax1, ax2  !< Active axes.
+   real(R8P),    intent(in)  :: p2(2)     !< Target 2D point.
+   real(R8P),    intent(out) :: r(3)      !< Parametric coords (r(ax1)=u, r(ax2)=v).
+   logical,      intent(out) :: inside    !< Converged inside `[0, 1]^2`.
+   integer(I4P)              :: it        !< Iteration.
+   real(R8P)                 :: q(2, 4), u, v, u1, v1, x(2), res(2), j11, j12, j21, j22, det, du, dv !< Newton.
+   real(R8P), parameter      :: TOL = 1.0e-11_R8P, EPS = 1.0e-6_R8P
+
+   q(1, 1) = c(ax1, 1) ; q(2, 1) = c(ax2, 1)
+   q(1, 2) = c(ax1, 2) ; q(2, 2) = c(ax2, 2)
+   q(1, 3) = c(ax1, 3) ; q(2, 3) = c(ax2, 3)
+   q(1, 4) = c(ax1, 4) ; q(2, 4) = c(ax2, 4)
+   u = 0.5_R8P ; v = 0.5_R8P
+   r = 0.5_R8P
+   inside = .false.
+   do it = 1_I4P, 12_I4P
+      u1 = 1.0_R8P - u ; v1 = 1.0_R8P - v
+      x = u1*v1*q(:,1) + u*v1*q(:,2) + u1*v*q(:,3) + u*v*q(:,4)
+      res = x - p2
+      if (maxval(abs(res)) <= TOL) then
+         inside = u >= -EPS .and. u <= 1.0_R8P + EPS .and. v >= -EPS .and. v <= 1.0_R8P + EPS
+         if (inside) then
+            r(ax1) = min(max(u, 0.0_R8P), 1.0_R8P)
+            r(ax2) = min(max(v, 0.0_R8P), 1.0_R8P)
+         endif
+         return
+      endif
+      j11 = v1*(q(1,2)-q(1,1)) + v*(q(1,4)-q(1,3))
+      j12 = u1*(q(1,3)-q(1,1)) + u*(q(1,4)-q(1,2))
+      j21 = v1*(q(2,2)-q(2,1)) + v*(q(2,4)-q(2,3))
+      j22 = u1*(q(2,3)-q(2,1)) + u*(q(2,4)-q(2,2))
+      det = j11*j22 - j12*j21
+      if (abs(det) <= 1.0e-30_R8P) return
+      du = (-j22*res(1) + j12*res(2)) / det
+      dv = ( j21*res(1) - j11*res(2)) / det
+      u = u + du ; v = v + dv
+      if (u < -1.0_R8P .or. u > 2.0_R8P .or. v < -1.0_R8P .or. v > 2.0_R8P) return
+   enddo
+   inside = maxval(abs(res)) <= 1.0e-8_R8P .and. u >= -EPS .and. u <= 1.0_R8P + EPS .and. &
+            v >= -EPS .and. v <= 1.0_R8P + EPS
+   if (inside) then
+      r(ax1) = min(max(u, 0.0_R8P), 1.0_R8P)
+      r(ax2) = min(max(v, 0.0_R8P), 1.0_R8P)
+   endif
+   endsubroutine invert_quad_2d
+
+   pure function interp_curvilinear_cell(block, v, layers, off, ic, jc, kc, r, is_flat, flat_axis) result(val)
+   !< Second-order cell-centered trilinear interpolation inside curvilinear cell `(ic, jc, kc)` at local `r in [0,1]^3`.
+   type(mesh_block), intent(in) :: block       !< Block.
+   real(R8P),        intent(in) :: v(:,:,:)    !< Field values on window starting at `off + 1`.
+   integer(I4P),     intent(in) :: layers(2,3) !< Valid ghost layers.
+   integer(I4P),     intent(in) :: off(3)      !< Offset `v_lo - 1`.
+   integer(I4P),     intent(in) :: ic, jc, kc  !< Cell indices in block space.
+   real(R8P),        intent(in) :: r(3)        !< Local coordinates in `[0, 1]^3`.
+   logical,          intent(in) :: is_flat     !< 2D run flag.
+   integer(I4P),     intent(in) :: flat_axis   !< Null axis if `is_flat`.
+   real(R8P)                    :: val         !< Interpolated value.
+   integer(I4P)                 :: idx(2, 3), c0(3), lo_v(3), hi_v(3), a, i, j, k, o !< Neighbours.
+   real(R8P)                    :: w(2, 3), s, wt !< Weights.
+
+   c0 = [ic, jc, kc]
+   lo_v = max(1_I4P + block%ghosts(1, :) - layers(1, :), off + 1_I4P)
+   hi_v = min(block%ghosts(1, :) + block%cells + layers(2, :), off + shape(v, kind=I4P))
+   do a = 1_I4P, 3_I4P
+      idx(1, a) = c0(a)
+      if (is_flat .and. a == flat_axis) then
+         idx(2, a) = c0(a)
+         w(2, a) = 0.0_R8P
+      else
+         s = r(a) - 0.5_R8P
+         o = c0(a) + merge(1_I4P, -1_I4P, s >= 0.0_R8P)
+         if (o >= lo_v(a) .and. o <= hi_v(a) .and. abs(s) >= ROUND_OFF) then
+            idx(2, a) = o
+            w(2, a) = abs(s)
+         else
+            idx(2, a) = c0(a)
+            w(2, a) = 0.0_R8P
+         endif
+      endif
+      w(1, a) = 1.0_R8P - w(2, a)
+      idx(:, a) = idx(:, a) - off(a)
+   enddo
+   val = 0.0_R8P
+   do k = 1_I4P, 2_I4P
+      do j = 1_I4P, 2_I4P
+         do i = 1_I4P, 2_I4P
+            wt = w(i, 1) * w(j, 2) * w(k, 3)
+            if (wt > 0.0_R8P) val = val + wt * v(idx(i, 1), idx(j, 2), idx(k, 3))
+         enddo
+      enddo
+   enddo
+   endfunction interp_curvilinear_cell
+
+   pure subroutine solve3x3(a, b, x, det)
+   !< Solve 3x3 linear system `a * x = b` via Cramer's rule.
+   real(R8P), intent(in)  :: a(3, 3), b(3) !< Matrix and RHS.
+   real(R8P), intent(out) :: x(3), det     !< Solution and determinant.
+   real(R8P)              :: c11, c12, c13, c21, c22, c23, c31, c32, c33 !< Cofactors.
+
+   c11 =  (a(2,2)*a(3,3) - a(2,3)*a(3,2))
+   c12 = -(a(2,1)*a(3,3) - a(2,3)*a(3,1))
+   c13 =  (a(2,1)*a(3,2) - a(2,2)*a(3,1))
+   c21 = -(a(1,2)*a(3,3) - a(1,3)*a(3,2))
+   c22 =  (a(1,1)*a(3,3) - a(1,3)*a(3,1))
+   c23 = -(a(1,1)*a(3,2) - a(1,2)*a(3,1))
+   c31 =  (a(1,2)*a(2,3) - a(1,3)*a(2,2))
+   c32 = -(a(1,1)*a(2,3) - a(1,3)*a(2,1))
+   c33 =  (a(1,1)*a(2,2) - a(1,2)*a(2,1))
+   det = a(1,1)*c11 + a(1,2)*c12 + a(1,3)*c13
+   if (abs(det) <= 1.0e-30_R8P) then
+      x = 0.0_R8P
+      return
+   endif
+   x(1) = (c11*b(1) + c21*b(2) + c31*b(3)) / det
+   x(2) = (c12*b(1) + c22*b(2) + c32*b(3)) / det
+   x(3) = (c13*b(1) + c23*b(2) + c33*b(3)) / det
+   endsubroutine solve3x3
+
    subroutine plane_contours(plane, settings, cx, cy, cz)
-   !< The contour lines of the values on a plane at the levels of `settings` (foresight_contour, gnuplot's), NaN after each
-   !< line; from the points' centres, half a point inside the edges of the plane.
+   !< The contour lines of the values on a plane at the levels of `settings`.
    type(mesh_plane),       intent(in)  :: plane       !< Plane.
    type(contour_object),   intent(in)  :: settings    !< Levels.
    real(R8P), allocatable, intent(out) :: cx(:)       !< Abscissae.

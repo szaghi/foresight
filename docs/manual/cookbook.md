@@ -2385,3 +2385,12 @@ the meridian plane, and overlay the exact `plane_cut` silhouette. See
 <<< @/examples/snippets/cb_stl_silhouette-surface.f90{fortran}
 
 <Plot name="cb_stl_silhouette" svg :width="640" :height="340" />
+
+### Curvilinear block slice and gradient
+
+Build a smoothly warped 3D curvilinear block with `set_curvilinear`, compute the metric-transformed gradient
+`grad(rho)`, and slice it onto a regular plane with contours. See [A mesh in memory](/guide/mesh#a-mesh-in-memory).
+
+<<< @/examples/snippets/cb_curvilinear_slice-curvilinear.f90{fortran}
+
+<Plot name="cb_curvilinear_slice" svg :width="600" :height="500" />

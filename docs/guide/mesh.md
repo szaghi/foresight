@@ -44,7 +44,13 @@ if (iostat /= 0) print '(A)', iomsg
 
 `set_rectilinear(b, name, x, y, z, [ghosts])` gives a block by the coordinates of its cell faces along each axis, ghosts
 included. `set_curvilinear(b, name, cells, [xyz], [ghosts])` stores a structured curvilinear block with full 3D node
-coordinates `xyz(3, ni+1, nj+1, nk+1)` (ghosts included).
+coordinates `xyz(3, ni+1, nj+1, nk+1)` (ghosts included). Slices, line queries, and differential operators (`ddx`,
+`ddy`, `ddz`, `grad`, `laplacian`) all support curvilinear blocks directly via AABB + Newton trilinear cell inversion
+and metric-Jacobian chain-rule derivatives (second-order accurate in physical space).
+
+<Plot name="cb_curvilinear_slice" svg :width="600" :height="500" />
+
+The curvilinear example is in the [cookbook](/manual/cookbook#curvilinear-block-slice-and-gradient).
 
 Every call returns `iostat`, 0 or 1 with the reason in `iomsg`: a field of the wrong shape, negative ghosts, a spacing
 that is not positive. `check` looks at the mesh as a whole: a block not given, two blocks of one name, two interiors that
