@@ -119,6 +119,9 @@ every 2D text is within 0.5 px (svg) and 0.1 bp (cairolatex) of gnuplot's, but f
 - **Animated GIF or EPS** from pure Fortran: fplotlib.
 - **The full gnuplot language** (the commands foresight [does not support](gnuplot-subset#not-supported), the
   interactive terminals): gnuplot itself.
-- **Fields on unstructured or curvilinear meshes, surfaces and volumes in 3D**: ParaView through
-  [VTKFortran](https://github.com/szaghi/VTKFortran), or PyVista from Python. foresight draws the planes and lines of
-  block-structured fields ([CFD Fields](mesh)).
+- **Unstructured meshes (`.vtu`) and interactive 3D GUI exploration**: ParaView through
+  [VTKFortran](https://github.com/szaghi/VTKFortran), or PyVista from Python. For headless batch post-processing of
+  block-structured AMR, rectilinear, and curvilinear CFD meshes — 2D slices, optical shadowgraph/schlieren/interferogram,
+  2D/3D RK4 streamlines and streamtubes, Marching Cubes isosurfaces (`.vtp`), and direct 3D volume raycasting with
+  STL bodies and wedge cutaways — `foresight` runs purely in Fortran with zero Python, `libhdf5`, or OpenGL/EGL
+  ([CFD Fields](mesh), [3D CFD & Rendering](cfd-3d)).

@@ -299,6 +299,20 @@ The fields of a simulation on its blocks, refined or not: see [CFD Fields](mesh)
 
 ![Annotated schlieren flow plate with zoomed apex inset](/examples/cb_cfd_inset.png)
 
+### Headless 3D CFD volumes and Q-criterion wakes
+
+Rendered purely in Fortran on the CPU (OpenMP-tiled Z-buffer + direct volume raycaster, zero Python/PyVista/OpenGL): see [3D CFD & Rendering](cfd-3d).
+
+![Headless 3D IRIS front view: opaque STL body, 5-band magma shock volume, and 90-degree bow cutaway](/examples/fig-259-3d-front.png)
+
+![Headless 3D IRIS rear view: opaque STL body and rotated camera-azimuth bow cutaway](/examples/fig-259-3d-rear.png)
+
+![Headless 3D Q-criterion turbulent wake colored by helicity behind opaque STL body](/examples/fig-259-3d-q-wake.png)
+
+![Headless 3D Taylor-Green Q-criterion isosurface colored by vorticity](/examples/cb_q_isosurface.png)
+
+![Headless 3D helical vortex streamtubes colored by speed](/examples/cb_streamtubes_3d.png)
+
 ## 3D plots
 
 splot: surfaces, views, hidden lines, pm3d, lighting, contours, voxels, maps.

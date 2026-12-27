@@ -81,4 +81,20 @@ scene {
 
 ![Composite 3D Q-criterion wake isosurface inside translucent conical shock volume](/examples/cb_volume_q_composite.png)
 
+## Headless IRIS 3D Showcase & OpenMP Scaling (G6)
+
+Running `bash scripts/mesh_figures.sh --iris-3d` builds `scripts/iris_3d_demo.F90` with OpenMP against `libforesight.a`, loads `fig-259`'s real STL body (`body.stl`), pools `grad(r)` across a 2-level 3D AMR mesh, applies the IRIS volume pipeline (`clean_body_radius`, `gaussian_blur(0.65)`, `percentile(99.8)`, `to_u8` with log scale + cosine fade + quarter-to-full mirror, `detect_bow_band`), and renders three `1280×720` stills headlessly on CPU with **0 byte diffs** across 1, 8, and 16 threads:
+
+| Scene (`1280×720`) | 1 thread | 8 threads | 16 threads | Peak speedup | Thread parity |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `fig-259-3d-front.png` (STL + 5-band `magma` volume + 90° wedge) | 1.053 s | 0.165 s | 0.166 s | **6.4×** | 0 byte diffs |
+| `fig-259-3d-rear.png` (rear camera + rotated 90° wedge) | 1.951 s | 0.295 s | 0.263 s | **7.4×** | 0 byte diffs |
+| `fig-259-3d-q-wake.png` (3D Q-criterion wake + STL, SSAO + 2×2 SSAA) | 0.112 s | 0.030 s | 0.066 s | **3.7×** | 0 byte diffs |
+
+![Headless 3D IRIS front view](/examples/fig-259-3d-front.png)
+
+![Headless 3D IRIS rear view](/examples/fig-259-3d-rear.png)
+
+![Headless 3D Q-criterion wake behind opaque STL body](/examples/fig-259-3d-q-wake.png)
+
 See also [Simulation Meshes](/guide/mesh) for `mesh_object` loading and derived field operators (`q_criterion`, `lambda2`, `omega_criterion`, `vorticity`, `helicity`), and [Optical Flow Visualization](/guide/optical) for 2D/3D line-of-sight shadowgraph, schlieren, and interferogram rendering.
