@@ -2413,3 +2413,12 @@ evenly about $y = 0$. See
 <<< @/examples/snippets/cb_los_schlieren-los.f90{fortran}
 
 <Plot name="cb_los_schlieren" svg :width="620" :height="520" />
+
+### Optical flow trio: shadowgraph, schlieren, interferogram
+
+Render a 2D supersonic bow-shock density field with `shadowgraph_filter`, `schlieren_filter`, and
+`interferogram_filter` in a 1×3 multiplot. See [Optical Flow Visualization](/guide/optical).
+
+<<< @/examples/snippets/cb_optical_trio-optical.f90{fortran}
+
+<Plot name="cb_optical_trio" svg :width="960" :height="340" />

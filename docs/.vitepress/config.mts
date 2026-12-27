@@ -127,6 +127,7 @@ const docs = [
       },
       { text: 'Data Files',         link: '/guide/data-files' },
       { text: 'CFD Fields',         link: '/guide/mesh' },
+      { text: 'Optical Flow Visualization', link: '/guide/optical' },
       { text: 'Interactive Viewer', link: '/guide/viewer' },
       { text: 'Live Monitoring',    link: '/guide/monitoring' },
       { text: 'Output Formats',     link: '/guide/output-formats' },

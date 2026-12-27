@@ -12,6 +12,9 @@ use foresight_mesh, only : mesh_block, mesh_field, mesh_object
 use foresight_mesh_fields, only : line_field, los_field, slice_field
 use foresight_mesh_slice, only : mesh_line, mesh_plane
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
+use foresight_optical, only : body_mask, crop_image, crop_plane, film_grain, fringe_count, gaussian_blur, &
+                              interferogram_filter, optical_percentile, percentile_clip, schlieren_filter, &
+                              shadowgraph_filter, symmetric_range, tone_map, vignette
 use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
 use foresight_surface, only : surface_object
@@ -62,6 +65,21 @@ public :: write_pvd
 public :: write_vtk
 ! expose STL and 2D .loop surface geometry with BVH distance and body masks
 public :: surface_object
+! expose optical flow visualization presets and composable 2D image filters
+public :: body_mask
+public :: crop_image
+public :: crop_plane
+public :: film_grain
+public :: fringe_count
+public :: gaussian_blur
+public :: interferogram_filter
+public :: optical_percentile
+public :: percentile_clip
+public :: schlieren_filter
+public :: shadowgraph_filter
+public :: symmetric_range
+public :: tone_map
+public :: vignette
 ! expose foresight gnuplot-subset interpreter
 public :: script_object
 ! expose gnuplot's time conversions (seconds since 1970 UTC)

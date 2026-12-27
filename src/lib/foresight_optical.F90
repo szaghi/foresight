@@ -1,0 +1,584 @@
+!< foresight_optical, customizable 2D optical flow visualization presets and composable image filters.
+module foresight_optical
+!< foresight_optical, customizable 2D optical flow visualization presets and composable image filters.
+!<
+!< Implements the exact numerical formulas of ADAM's IRIS optical scripts (`shadowgraph.py`, `fig256_render.py`,
+!< `album3d_render.py`) in pure Fortran:
+!< - Optical presets: `shadowgraph_filter` (linear symmetric-clipped or photographic `tanh`), `schlieren_filter`
+!<   (exponential bright-edges-on-black or linear knife-edge), `interferogram_filter` (`cos^2(pi*(rho-rho_ref)/fringe)`),
+!<   and `fringe_count` (exact dark half-integer crossings along an arbitrary polyline).
+!< - Composable 2D filters: `optical_percentile`, `percentile_clip`, `symmetric_range`, `tone_map` (`tanh`/`exp`/`log1p`),
+!<   separable reflect-padded `gaussian_blur`, `body_mask`, `crop_image`/`crop_plane`, deterministic SplitMix64
+!<   `film_grain`, and smooth radial `vignette`.
+use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
+use foresight_mesh_slice, only : mesh_plane
+use foresight_sort, only : sort_r8
+use penf, only : I4P, I8P, R8P
+
+implicit none
+private
+public :: body_mask
+public :: crop_image
+public :: crop_plane
+public :: film_grain
+public :: fringe_count
+public :: gaussian_blur
+public :: interferogram_filter
+public :: optical_percentile
+public :: percentile_clip
+public :: schlieren_filter
+public :: shadowgraph_filter
+public :: symmetric_range
+public :: tone_map
+public :: vignette
+
+real(R8P), parameter :: PI = acos(-1.0_R8P) !< Pi.
+
+contains
+   pure function optical_percentile(img, pct, mask) result(val)
+   !< Exact linear-interpolated percentile (matching NumPy's `nanpercentile`) over finite unmasked pixels.
+   real(R8P), intent(in)           :: img(:,:)  !< 2D image.
+   real(R8P), intent(in)           :: pct       !< Percentile in [0, 100].
+   logical,   intent(in), optional :: mask(:,:) !< Optional mask (.true. = excluded pixel).
+   real(R8P)                       :: val       !< Percentile value (0 if no finite pixels).
+   real(R8P), allocatable          :: vals(:)   !< Packed finite values.
+   real(R8P)                       :: p, pos, frac !< Clamped percentile & fractional index.
+   integer(I4P)                    :: nx, ny, i, j, n, lo, hi !< Counters.
+   logical                         :: use_mask  !< Mask active.
+
+   nx = size(img, 1, kind=I4P)
+   ny = size(img, 2, kind=I4P)
+   use_mask = present(mask)
+   if (use_mask) use_mask = size(mask, 1) == nx .and. size(mask, 2) == ny
+   n = 0_I4P
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         if (use_mask) then
+            if (mask(i, j)) cycle
+         endif
+         if (ieee_is_finite(img(i, j))) n = n + 1_I4P
+      enddo
+   enddo
+   if (n == 0_I4P) then
+      val = 0.0_R8P
+      return
+   endif
+   allocate(vals(n))
+   n = 0_I4P
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         if (use_mask) then
+            if (mask(i, j)) cycle
+         endif
+         if (ieee_is_finite(img(i, j))) then
+            n = n + 1_I4P
+            vals(n) = img(i, j)
+         endif
+      enddo
+   enddo
+   call sort_r8(vals)
+   p = min(max(pct, 0.0_R8P), 100.0_R8P)
+   pos = (p / 100.0_R8P) * real(n - 1_I4P, R8P)
+   lo = int(floor(pos), I4P)
+   hi = int(ceiling(pos), I4P)
+   frac = pos - real(lo, R8P)
+   val = vals(lo + 1_I4P) * (1.0_R8P - frac) + vals(hi + 1_I4P) * frac
+   endfunction optical_percentile
+
+   pure subroutine symmetric_range(img, lo_pct, hi_pct, vmax, mask)
+   !< Compute symmetric range bound `vmax = max(|P_lo|, |P_hi|)` (matching `shadowgraph.py` shadowgraph range).
+   real(R8P), intent(in)           :: img(:,:)  !< 2D image.
+   real(R8P), intent(in)           :: lo_pct    !< Low percentile (e.g. 1.0).
+   real(R8P), intent(in)           :: hi_pct    !< High percentile (e.g. 99.0).
+   real(R8P), intent(out)          :: vmax      !< Symmetric half-range (>= 0).
+   logical,   intent(in), optional :: mask(:,:) !< Optional excluded pixels.
+   real(R8P)                       :: plo, phi  !< Percentile endpoints.
+
+   plo = optical_percentile(img, lo_pct, mask)
+   phi = optical_percentile(img, hi_pct, mask)
+   vmax = max(abs(plo), abs(phi))
+   endsubroutine symmetric_range
+
+   pure subroutine percentile_clip(img, lo_pct, hi_pct, out, vmin, vmax, normalize, mask)
+   !< Clip `img` to its `[lo_pct, hi_pct]` percentile range, optionally normalizing to `[0, 1]`.
+   real(R8P),              intent(in)            :: img(:,:)  !< Input image.
+   real(R8P),              intent(in)            :: lo_pct    !< Low percentile.
+   real(R8P),              intent(in)            :: hi_pct    !< High percentile.
+   real(R8P), allocatable, intent(out)           :: out(:,:)  !< Clipped image.
+   real(R8P),              intent(out), optional :: vmin      !< Low bound used.
+   real(R8P),              intent(out), optional :: vmax      !< High bound used.
+   logical,                intent(in),  optional :: normalize !< Normalize to `[0, 1]`.
+   logical,                intent(in),  optional :: mask(:,:) !< Excluded pixels.
+   real(R8P)                                     :: lo, hi, span !< Bounds.
+   logical                                       :: norm      !< Normalize flag.
+   integer(I4P)                                  :: i, j, nx, ny !< Counters.
+
+   lo = optical_percentile(img, lo_pct, mask)
+   hi = optical_percentile(img, hi_pct, mask)
+   if (present(vmin)) vmin = lo
+   if (present(vmax)) vmax = hi
+   norm = .false.
+   if (present(normalize)) norm = normalize
+   nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
+   allocate(out(nx, ny))
+   span = hi - lo
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         if (.not. ieee_is_finite(img(i, j))) then
+            out(i, j) = img(i, j)
+         else
+            out(i, j) = min(max(img(i, j), lo), hi)
+            if (norm) then
+               if (span > 0.0_R8P) then
+                  out(i, j) = (out(i, j) - lo) / span
+               else
+                  out(i, j) = 0.0_R8P
+               endif
+            endif
+         endif
+      enddo
+   enddo
+   endsubroutine percentile_clip
+
+   pure subroutine tone_map(img, mode, out, gain, scale, offset)
+   !< Nonlinear tone mapping: `'tanh'` (`offset + 0.5*tanh(gain*img/scale)`), `'exp'` (`1 - exp(-gain*max(img,0)/scale)`),
+   !< or `'log1p'` (`log(1 + gain*max(img,0)/scale) / log(1 + gain)`).
+   real(R8P),              intent(in)           :: img(:,:) !< Input image.
+   character(len=*),       intent(in)           :: mode     !< `'tanh'`, `'exp'`, or `'log1p'`.
+   real(R8P), allocatable, intent(out)          :: out(:,:) !< Tone-mapped image.
+   real(R8P),              intent(in), optional :: gain     !< Contrast gain (default 1.6 tanh, 6.0 exp, 10.0 log1p).
+   real(R8P),              intent(in), optional :: scale    !< Normalization scale (default 1.0).
+   real(R8P),              intent(in), optional :: offset   !< Center offset for `'tanh'` (default 0.5).
+   real(R8P)                                    :: g, sc, off, denom, x !< Parameters.
+   integer(I4P)                                 :: i, j, nx, ny !< Counters.
+
+   sc = 1.0_R8P
+   if (present(scale)) sc = scale
+   if (abs(sc) <= 1.0e-30_R8P) sc = 1.0_R8P
+   off = 0.5_R8P
+   if (present(offset)) off = offset
+   select case (trim(mode))
+   case ('tanh')
+      g = 1.6_R8P
+      if (present(gain)) g = gain
+   case ('exp')
+      g = 6.0_R8P
+      if (present(gain)) g = gain
+   case ('log1p')
+      g = 10.0_R8P
+      if (present(gain)) g = gain
+   case default
+      g = 1.0_R8P
+      if (present(gain)) g = gain
+   endselect
+   denom = log(1.0_R8P + max(g, 1.0e-12_R8P))
+   nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
+   allocate(out(nx, ny))
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         if (.not. ieee_is_finite(img(i, j))) then
+            out(i, j) = img(i, j)
+            cycle
+         endif
+         x = img(i, j) / sc
+         select case (trim(mode))
+         case ('tanh')
+            out(i, j) = off + 0.5_R8P * tanh(g * x)
+         case ('exp')
+            out(i, j) = 1.0_R8P - exp(-g * max(x, 0.0_R8P))
+         case ('log1p')
+            out(i, j) = log(1.0_R8P + g * max(x, 0.0_R8P)) / denom
+         case default
+            out(i, j) = x
+         endselect
+      enddo
+   enddo
+   endsubroutine tone_map
+
+   pure subroutine gaussian_blur(img, sigma, out)
+   !< Separable 2D Gaussian blur with reflect-edge boundary conditions (matching `scipy.ndimage.gaussian_filter` /
+   !< `album3d_render.py`'s `gauss_blur` with `truncate = 4.0`).
+   real(R8P),              intent(in)  :: img(:,:) !< Input image.
+   real(R8P),              intent(in)  :: sigma    !< Standard deviation in pixels (<= 0 copies input).
+   real(R8P), allocatable, intent(out) :: out(:,:) !< Blurred image.
+   real(R8P), allocatable              :: ker(:), tmp(:,:) !< 1D kernel and pass-1 buffer.
+   real(R8P)                           :: ksum, acc !< Normalization & accumulator.
+   integer(I4P)                        :: nx, ny, rad, m, i, j, idx !< Indices.
+
+   nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
+   allocate(out(nx, ny))
+   if (sigma <= 0.0_R8P .or. nx == 0_I4P .or. ny == 0_I4P) then
+      out = img
+      return
+   endif
+   rad = max(1_I4P, int(4.0_R8P * sigma + 0.5_R8P, I4P))
+   allocate(ker(-rad:rad))
+   ksum = 0.0_R8P
+   do m = -rad, rad
+      ker(m) = exp(-0.5_R8P * (real(m, R8P) / sigma)**2)
+      ksum = ksum + ker(m)
+   enddo
+   ker = ker / ksum
+
+   allocate(tmp(nx, ny))
+   ! Pass 1: along axis 1 (reflect padding: -1 -> 1, 0 -> 1, nx+1 -> nx, matching scipy mode='reflect')
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         acc = 0.0_R8P
+         do m = -rad, rad
+            idx = reflect_index(i + m, nx)
+            if (ieee_is_finite(img(idx, j))) acc = acc + ker(m) * img(idx, j)
+         enddo
+         tmp(i, j) = acc
+      enddo
+   enddo
+   ! Pass 2: along axis 2
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         acc = 0.0_R8P
+         do m = -rad, rad
+            idx = reflect_index(j + m, ny)
+            acc = acc + ker(m) * tmp(i, idx)
+         enddo
+         out(i, j) = acc
+      enddo
+   enddo
+   endsubroutine gaussian_blur
+
+   pure function reflect_index(idx, n) result(r)
+   !< Reflect index `idx` into `[1, n]` matching `scipy.ndimage` `mode='reflect'` (`d c b a | a b c d | d c b a`).
+   integer(I4P), intent(in) :: idx, n !< Index and length.
+   integer(I4P)             :: r      !< Reflected 1-based index.
+   integer(I4P)             :: k, period !< Zero-based helper.
+
+   if (n <= 1_I4P) then
+      r = 1_I4P
+      return
+   endif
+   period = 2_I4P * n
+   k = modulo(idx - 1_I4P, period)
+   if (k < n) then
+      r = k + 1_I4P
+   else
+      r = period - k
+   endif
+   endfunction reflect_index
+
+   pure subroutine body_mask(img, mask, fill_value)
+   !< Overwrite masked body-skin pixels (`mask == .true.`) with `fill_value` (default 0.0).
+   real(R8P), intent(inout)        :: img(:,:)   !< Image to mask in place.
+   logical,   intent(in)           :: mask(:,:)  !< Solid/skin mask (same shape as `img`).
+   real(R8P), intent(in), optional :: fill_value !< Replacement value (default 0.0).
+   real(R8P)                       :: fv         !< Fill value.
+   integer(I4P)                    :: i, j, nx, ny !< Counters.
+
+   fv = 0.0_R8P
+   if (present(fill_value)) fv = fill_value
+   nx = min(size(img, 1, kind=I4P), size(mask, 1, kind=I4P))
+   ny = min(size(img, 2, kind=I4P), size(mask, 2, kind=I4P))
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         if (mask(i, j)) img(i, j) = fv
+      enddo
+   enddo
+   endsubroutine body_mask
+
+   pure subroutine crop_image(img, extent, win, out, out_extent)
+   !< Crop 2D image `img(nx, ny)` with `extent = [xmin, xmax, ymin, ymax]` to window `win = [x0, x1, y0, y1]`
+   !< (exact match to `fig256_render.py`'s `crop`).
+   real(R8P),              intent(in)  :: img(:,:)      !< Input image.
+   real(R8P),              intent(in)  :: extent(4)     !< `[xmin, xmax, ymin, ymax]`.
+   real(R8P),              intent(in)  :: win(4)        !< Target `[x0, x1, y0, y1]`.
+   real(R8P), allocatable, intent(out) :: out(:,:)      !< Cropped image.
+   real(R8P),              intent(out) :: out_extent(4) !< Exact cropped extent.
+   real(R8P)                           :: dx, dy        !< Pixel sizes.
+   integer(I4P)                        :: nx, ny, i0, i1, j0, j1 !< Bounds.
+
+   nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
+   dx = (extent(2) - extent(1)) / real(max(nx, 1_I4P), R8P)
+   dy = (extent(4) - extent(3)) / real(max(ny, 1_I4P), R8P)
+   i0 = max(0_I4P, nint((win(1) - extent(1)) / dx, I4P))
+   i1 = min(nx,    nint((win(2) - extent(1)) / dx, I4P))
+   j0 = max(0_I4P, nint((win(3) - extent(3)) / dy, I4P))
+   j1 = min(ny,    nint((win(4) - extent(3)) / dy, I4P))
+   if (i1 <= i0 .or. j1 <= j0) then
+      allocate(out(0, 0))
+      out_extent = [extent(1), extent(1), extent(3), extent(3)]
+      return
+   endif
+   allocate(out(i1 - i0, j1 - j0))
+   out = img(i0 + 1_I4P:i1, j0 + 1_I4P:j1)
+   out_extent = [extent(1) + real(i0, R8P) * dx, extent(1) + real(i1, R8P) * dx, &
+                 extent(3) + real(j0, R8P) * dy, extent(3) + real(j1, R8P) * dy]
+   endsubroutine crop_image
+
+   pure subroutine crop_plane(plane, win, out)
+   !< Crop a `mesh_plane` to `[x0, x1, y0, y1]`.
+   type(mesh_plane), intent(in)  :: plane  !< Input plane.
+   real(R8P),        intent(in)  :: win(4) !< Window `[x0, x1, y0, y1]`.
+   type(mesh_plane), intent(out) :: out    !< Cropped plane.
+   real(R8P)                     :: ext(4), oext(4) !< Extents.
+
+   out = plane
+   ext = [plane%lo(1), plane%lo(1) + real(plane%n(1), R8P) * plane%spacing(1), &
+          plane%lo(2), plane%lo(2) + real(plane%n(2), R8P) * plane%spacing(2)]
+   call crop_image(plane%values, ext, win, out%values, oext)
+   out%lo = [oext(1), oext(3)]
+   out%n = shape(out%values, kind=I4P)
+   endsubroutine crop_plane
+
+   pure subroutine film_grain(img, amplitude, seed)
+   !< Add deterministic zero-mean film grain (`[-amplitude, +amplitude]`) using SplitMix64 integer arithmetic
+   !< (100% reproducible and byte-identical across compilers), clamped to `[0, 1]`.
+   real(R8P),    intent(inout)        :: img(:,:)  !< Normalized image `[0, 1]` modified in place.
+   real(R8P),    intent(in)           :: amplitude !< Grain amplitude (e.g. 0.025).
+   integer(I8P), intent(in), optional :: seed      !< Deterministic seed (default 1729).
+   integer(I8P)                       :: st, z, u  !< PRNG state.
+   real(R8P)                          :: r1, r2, noise !< Uniform & triangular noise.
+   integer(I4P)                       :: i, j, nx, ny !< Counters.
+   integer(I8P), parameter            :: MASK53 = int(z'001FFFFFFFFFFFFF', I8P)
+   real(R8P),    parameter            :: INV53  = 1.0_R8P / 9007199254740992.0_R8P
+
+   if (amplitude <= 0.0_R8P) return
+   st = 1729_I8P
+   if (present(seed)) st = seed
+   nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         if (.not. ieee_is_finite(img(i, j))) cycle
+         call splitmix64_next(st, z)
+         u = iand(shiftr(z, 11), MASK53)
+         r1 = real(u, R8P) * INV53
+         call splitmix64_next(st, z)
+         u = iand(shiftr(z, 11), MASK53)
+         r2 = real(u, R8P) * INV53
+         ! Zero-mean triangular noise in [-amplitude, +amplitude]
+         noise = (r1 - r2) * amplitude
+         img(i, j) = min(max(img(i, j) + noise, 0.0_R8P), 1.0_R8P)
+      enddo
+   enddo
+   endsubroutine film_grain
+
+   pure subroutine splitmix64_next(state, out)
+   !< Portable SplitMix64 step using 64-bit two's-complement wrap-around bit ops (identical across all compilers).
+   integer(I8P), intent(inout) :: state !< State, advanced in place.
+   integer(I8P), intent(out)   :: out   !< Mixed output word.
+   integer(I8P)                :: z     !< Work word.
+   integer(I8P), parameter :: C_INC = -7046029254386353131_I8P ! 0x9E3779B97F4A7C15
+   integer(I8P), parameter :: C_M1  = -4658895280553007687_I8P ! 0xBF58476D1CE4E5B9
+   integer(I8P), parameter :: C_M2  = -7723592293110705685_I8P ! 0x94D049BB133111EB
+
+   state = state + C_INC
+   z = state
+   z = ieor(z, shiftr(z, 30)) * C_M1
+   z = ieor(z, shiftr(z, 27)) * C_M2
+   out = ieor(z, shiftr(z, 31))
+   endsubroutine splitmix64_next
+
+   pure subroutine vignette(img, strength)
+   !< Apply smooth radial darkening `1 - strength * ((2*u-1)^2 + (2*v-1)^2) / 2` to `[0, 1]` plate `img`.
+   real(R8P), intent(inout) :: img(:,:) !< Normalized image modified in place.
+   real(R8P), intent(in)    :: strength !< Corner falloff in `[0, 1]` (e.g. 0.18).
+   real(R8P)                :: u, v, r2, fac !< Normalized coords & factor.
+   integer(I4P)             :: i, j, nx, ny !< Counters.
+
+   if (strength <= 0.0_R8P) return
+   nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
+   do j = 1_I4P, ny
+      v = 2.0_R8P * (real(j, R8P) - 0.5_R8P) / real(max(ny, 1_I4P), R8P) - 1.0_R8P
+      do i = 1_I4P, nx
+         if (.not. ieee_is_finite(img(i, j))) cycle
+         u = 2.0_R8P * (real(i, R8P) - 0.5_R8P) / real(max(nx, 1_I4P), R8P) - 1.0_R8P
+         r2 = 0.5_R8P * (u * u + v * v)
+         fac = max(1.0_R8P - strength * r2, 0.0_R8P)
+         img(i, j) = min(max(img(i, j) * fac, 0.0_R8P), 1.0_R8P)
+      enddo
+   enddo
+   endsubroutine vignette
+
+   !--- Optical flow visualization presets -----------------------------------------------------------------------------
+
+   pure subroutine shadowgraph_filter(lap, out, clip_lo, clip_hi, tanh_map, gain, blur_sigma, mask, vmin, vmax)
+   !< Shadowgraph optical filter on Laplacian of density `lap`:
+   !< - Default (`tanh_map=.false.`, `shadowgraph.py` parity): `shown = -lap`, symmetric percentile range `[-m, m]` from
+   !<   `[clip_lo, clip_hi]` (defaults `1.0, 99.0`), clipped to `[-m, m]`.
+   !< - Photographic (`tanh_map=.true.`, `album3d_render.py` parity): `scale = percentile(|lap|, clip_hi)` (default 99.3),
+   !<   `out = 0.5 + 0.5 * tanh(gain * gaussian_blur(-lap / scale, blur_sigma))` (`vmin=0, vmax=1`).
+   real(R8P),              intent(in)            :: lap(:,:)   !< Density Laplacian (2D or LOS-integrated).
+   real(R8P), allocatable, intent(out)           :: out(:,:)   !< Filtered shadowgraph image.
+   real(R8P),              intent(in),  optional :: clip_lo    !< Low percentile (default 1.0).
+   real(R8P),              intent(in),  optional :: clip_hi    !< High percentile (default 99.0 linear, 99.3 tanh).
+   logical,                intent(in),  optional :: tanh_map   !< Photographic tanh tone-mapping (default .false.).
+   real(R8P),              intent(in),  optional :: gain       !< Tanh contrast gain (default 1.6).
+   real(R8P),              intent(in),  optional :: blur_sigma !< Optional Gaussian blur sigma before tanh (default 0.0).
+   logical,                intent(in),  optional :: mask(:,:)  !< Solid/body mask (zeroed before filtering).
+   real(R8P),              intent(out), optional :: vmin       !< Recommended color range low bound.
+   real(R8P),              intent(out), optional :: vmax       !< Recommended color range high bound.
+   real(R8P), allocatable                        :: work(:,:), blurred(:,:) !< Work buffers.
+   real(R8P)                                     :: plo, phi, g, sig, m_lim, sc !< Parameters.
+   logical                                       :: use_tanh   !< Mode flag.
+   integer(I4P)                                  :: i, j, nx, ny !< Counters.
+
+   use_tanh = .false.
+   if (present(tanh_map)) use_tanh = tanh_map
+   plo = 1.0_R8P ; if (present(clip_lo)) plo = clip_lo
+   phi = merge(99.3_R8P, 99.0_R8P, use_tanh)
+   if (present(clip_hi)) phi = clip_hi
+   g = 1.6_R8P ; if (present(gain)) g = gain
+   sig = 0.0_R8P ; if (present(blur_sigma)) sig = blur_sigma
+
+   nx = size(lap, 1, kind=I4P) ; ny = size(lap, 2, kind=I4P)
+   allocate(work(nx, ny))
+   work = -lap
+   if (present(mask)) call body_mask(work, mask, 0.0_R8P)
+
+   if (use_tanh) then
+      sc = optical_percentile(abs(work), phi, mask)
+      if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
+      work = work / sc
+      if (sig > 0.0_R8P) then
+         call gaussian_blur(work, sig, blurred)
+         call move_alloc(blurred, work)
+      endif
+      call tone_map(work, 'tanh', out, gain=g, scale=1.0_R8P, offset=0.5_R8P)
+      if (present(vmin)) vmin = 0.0_R8P
+      if (present(vmax)) vmax = 1.0_R8P
+   else
+      call symmetric_range(work, plo, phi, m_lim, mask)
+      allocate(out(nx, ny))
+      do j = 1_I4P, ny
+         do i = 1_I4P, nx
+            if (ieee_is_finite(work(i, j))) then
+               out(i, j) = min(max(work(i, j), -m_lim), m_lim)
+            else
+               out(i, j) = work(i, j)
+            endif
+         enddo
+      enddo
+      if (present(vmin)) vmin = -m_lim
+      if (present(vmax)) vmax =  m_lim
+   endif
+   endsubroutine shadowgraph_filter
+
+   pure subroutine schlieren_filter(grad_img, out, exp_map, gain, clip_lo, clip_hi, mask, vmin, vmax)
+   !< Numerical schlieren optical filter on density gradient magnitude or directional component:
+   !< - Default (`exp_map=.true.`, `fig256_render.py`/`album3d_render.py` parity): mask body to 0,
+   !<   `scale = percentile(grad, clip_hi)` (default 99.7), `out = 1 - exp(-gain * max(grad, 0) / scale)` (`gain=6.0`).
+   !< - Linear (`exp_map=.false.`, `shadowgraph.py` knife-edge parity): clip to `[clip_lo, clip_hi]` (defaults `1, 99`).
+   real(R8P),              intent(in)            :: grad_img(:,:) !< `|grad(rho)|` or directional `d(rho)/dx_i`.
+   real(R8P), allocatable, intent(out)           :: out(:,:)      !< Filtered schlieren image.
+   logical,                intent(in),  optional :: exp_map       !< Exponential mapping (default .true.).
+   real(R8P),              intent(in),  optional :: gain          !< Exponential gain (default 6.0).
+   real(R8P),              intent(in),  optional :: clip_lo       !< Low percentile for linear mode (default 1.0).
+   real(R8P),              intent(in),  optional :: clip_hi       !< High percentile (default 99.7 exp, 99.0 linear).
+   logical,                intent(in),  optional :: mask(:,:)     !< Solid/body mask (zeroed before filtering).
+   real(R8P),              intent(out), optional :: vmin          !< Color range low bound.
+   real(R8P),              intent(out), optional :: vmax          !< Color range high bound.
+   real(R8P), allocatable                        :: work(:,:)     !< Masked copy.
+   real(R8P)                                     :: g, plo, phi, sc, lo_v, hi_v !< Parameters.
+   logical                                       :: use_exp       !< Mode flag.
+
+   use_exp = .true.
+   if (present(exp_map)) use_exp = exp_map
+   g = 6.0_R8P ; if (present(gain)) g = gain
+   plo = 1.0_R8P ; if (present(clip_lo)) plo = clip_lo
+   phi = merge(99.7_R8P, 99.0_R8P, use_exp)
+   if (present(clip_hi)) phi = clip_hi
+
+   work = grad_img
+   if (present(mask)) call body_mask(work, mask, 0.0_R8P)
+   if (use_exp) then
+      sc = optical_percentile(work, phi)
+      if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
+      call tone_map(work, 'exp', out, gain=g, scale=sc)
+      if (present(vmin)) vmin = 0.0_R8P
+      if (present(vmax)) vmax = 1.0_R8P
+   else
+      call percentile_clip(work, plo, phi, out, vmin=lo_v, vmax=hi_v, mask=mask)
+      if (present(vmin)) vmin = lo_v
+      if (present(vmax)) vmax = hi_v
+   endif
+   endsubroutine schlieren_filter
+
+   pure subroutine interferogram_filter(rho, fringe, rho_ref, out)
+   !< Infinite-fringe interferogram intensity: `cos^2(pi * (rho - rho_ref) / fringe)` (1 on uniform stream, 0 on dark
+   !< half-integer fringes; exact match to `shadowgraph.py`'s `fringes`).
+   real(R8P),              intent(in)  :: rho(:,:) !< Density image (2D or LOS-integrated).
+   real(R8P),              intent(in)  :: fringe   !< Density step of one fringe (`drho`).
+   real(R8P),              intent(in)  :: rho_ref  !< Reference (freestream) density.
+   real(R8P), allocatable, intent(out) :: out(:,:) !< Intensity in `[0, 1]`.
+   integer(I4P)                        :: i, j, nx, ny !< Counters.
+   real(R8P)                           :: inv_f, c !< Helper.
+
+   nx = size(rho, 1, kind=I4P) ; ny = size(rho, 2, kind=I4P)
+   allocate(out(nx, ny))
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         if (ieee_is_finite(rho(i, j))) then
+            c = cos(PI * (rho(i, j) - rho_ref) / fringe)
+            out(i, j) = c * c
+         else
+            out(i, j) = rho(i, j)
+         endif
+      enddo
+   enddo
+   endsubroutine interferogram_filter
+
+   pure function fringe_count(rho, extent, points, fringe, rho_ref, samples) result(count_val)
+   !< Count dark fringes crossed along polyline `points(2, npts)` in `[xmin, xmax, ymin, ymax]` coordinates
+   !< (exact match to `shadowgraph.py`'s `fringe_count`: half-integer level crossings of `(rho - rho_ref) / fringe`).
+   real(R8P),    intent(in)           :: rho(:,:)    !< Density image `(nx, ny)`.
+   real(R8P),    intent(in)           :: extent(4)   !< `[xmin, xmax, ymin, ymax]`.
+   real(R8P),    intent(in)           :: points(:,:) !< Polyline vertices `(2, npts)`.
+   real(R8P),    intent(in)           :: fringe      !< Density step of one fringe.
+   real(R8P),    intent(in)           :: rho_ref     !< Reference density.
+   integer(I4P), intent(in), optional :: samples     !< Sample points along polyline (default 4000).
+   integer(I4P)                       :: count_val   !< Total dark fringes crossed.
+   real(R8P), allocatable             :: cum(:)      !< Cumulative arc length.
+   real(R8P)                          :: hx, hy, total_s, s, t, x, y, fx, fy, tx, ty, val !< Interpolation.
+   integer(I4P)                       :: nx, ny, npts, ns, k, seg, i, j, i1, j1, lvl, prev_lvl !< Counters.
+
+   count_val = 0_I4P
+   nx = size(rho, 1, kind=I4P) ; ny = size(rho, 2, kind=I4P)
+   npts = size(points, 2, kind=I4P)
+   if (nx < 1_I4P .or. ny < 1_I4P .or. npts < 2_I4P) return
+   ns = 4000_I4P
+   if (present(samples)) ns = max(2_I4P, samples)
+   hx = (extent(2) - extent(1)) / real(nx, R8P)
+   hy = (extent(4) - extent(3)) / real(ny, R8P)
+
+   allocate(cum(npts))
+   cum(1) = 0.0_R8P
+   do k = 2_I4P, npts
+      cum(k) = cum(k - 1_I4P) + hypot(points(1, k) - points(1, k - 1_I4P), points(2, k) - points(2, k - 1_I4P))
+   enddo
+   total_s = cum(npts)
+   if (total_s <= 0.0_R8P) return
+
+   seg = 1_I4P
+   prev_lvl = 0_I4P
+   do k = 1_I4P, ns
+      s = total_s * real(k - 1_I4P, R8P) / real(ns - 1_I4P, R8P)
+      do while (seg < npts - 1_I4P .and. cum(seg + 1_I4P) < s)
+         seg = seg + 1_I4P
+      enddo
+      if (cum(seg + 1_I4P) > cum(seg)) then
+         t = (s - cum(seg)) / (cum(seg + 1_I4P) - cum(seg))
+      else
+         t = 0.0_R8P
+      endif
+      x = points(1, seg) + t * (points(1, seg + 1_I4P) - points(1, seg))
+      y = points(2, seg) + t * (points(2, seg + 1_I4P) - points(2, seg))
+      fx = min(max((x - extent(1)) / hx - 0.5_R8P, 0.0_R8P), real(nx, R8P) - 1.000001_R8P)
+      fy = min(max((y - extent(3)) / hy - 0.5_R8P, 0.0_R8P), real(ny, R8P) - 1.000001_R8P)
+      i = int(fx, I4P) + 1_I4P ; j = int(fy, I4P) + 1_I4P
+      tx = fx - real(i - 1_I4P, R8P) ; ty = fy - real(j - 1_I4P, R8P)
+      i1 = min(i + 1_I4P, nx) ; j1 = min(j + 1_I4P, ny)
+      val = (1.0_R8P - tx) * (1.0_R8P - ty) * rho(i,  j ) + tx * (1.0_R8P - ty) * rho(i1, j ) + &
+            (1.0_R8P - tx) * ty             * rho(i,  j1) + tx * ty             * rho(i1, j1)
+      lvl = int(floor((val - rho_ref) / fringe - 0.5_R8P), I4P)
+      if (k > 1_I4P) count_val = count_val + abs(lvl - prev_lvl)
+      prev_lvl = lvl
+   enddo
+   endfunction fringe_count
+endmodule foresight_optical

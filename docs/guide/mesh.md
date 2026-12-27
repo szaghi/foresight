@@ -154,7 +154,8 @@ plot 'run-000008000-proc000000.h5' mesh ghosts 2 field 'laplacian(r)' los z mirr
 
 <Plot name="cb_los_schlieren" svg :width="620" :height="520" />
 
-The 3D AMR line-of-sight example is in the [cookbook](/manual/cookbook#line-of-sight-amr-schlieren-and-mirroring).
+The 3D AMR line-of-sight example is in the [cookbook](/manual/cookbook#line-of-sight-amr-schlieren-and-mirroring). For
+customizable shadowgraph, schlieren, interferogram, and 2D image filters, see [Optical Flow Visualization](/guide/optical).
 
 ## Derived fields
 

@@ -26,6 +26,7 @@ use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : accumulate_plane_los, field_expression, paint_plane, sample_line
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
+use foresight_optical, only : interferogram_filter, schlieren_filter, shadowgraph_filter
 use foresight_tokens, only : token_object, TOKEN_COMMA, TOKEN_STRING
 use penf, only : I4P, I8P, R8P
 
@@ -38,6 +39,10 @@ integer(I4P), parameter :: MOST_PLANE   = 16384_I4P !< Most points of a plane al
 integer(I4P), parameter :: SHOW_SLICE   = 1_I4P !< The item is a slice.
 integer(I4P), parameter :: SHOW_LINE    = 2_I4P !< The item is a line.
 integer(I4P), parameter :: SHOW_CONTOUR = 3_I4P !< The item is the contours of a slice.
+integer(I4P), parameter :: OPT_NONE     = 0_I4P !< No optical post-filter.
+integer(I4P), parameter :: OPT_SHADOW   = 1_I4P !< Shadowgraph filter.
+integer(I4P), parameter :: OPT_SCHLIER  = 2_I4P !< Schlieren filter.
+integer(I4P), parameter :: OPT_INTERF   = 3_I4P !< Interferogram filter.
 
 type :: mesh_item
    !< An item of `plot` on a mesh: what it asks for, then its rows.
@@ -56,6 +61,10 @@ type :: mesh_item
    integer(I4P)                  :: nmirrors = 0_I4P      !< Number of mirror reflections (0..2).
    integer(I4P)                  :: mirror_axes(2) = 0_I4P !< Axes to mirror across (1..3).
    logical                       :: mirror_odd(2) = .false. !< Odd parity per mirror axis.
+   integer(I4P)                  :: optical = OPT_NONE    !< Optional optical filter preset.
+   real(R8P)                     :: opt_p1 = 0.0_R8P      !< Filter param 1 (gain / fringe / clip_lo).
+   real(R8P)                     :: opt_p2 = 0.0_R8P      !< Filter param 2 (blur / rho_ref / clip_hi).
+   logical                       :: opt_alt = .false.     !< Alternate tone mode (tanh for shadow, linear for schlieren).
    real(R8P)                     :: ends(3,2) = 0.0_R8P   !< Ends of the line.
    integer(I4P)                  :: points = 0_I4P        !< Points along an axis or the line, 0 if not given.
    type(contour_object)          :: contour               !< Levels.
@@ -101,6 +110,10 @@ contains
    self%nmirrors = 0_I4P
    self%mirror_axes = 0_I4P
    self%mirror_odd = .false.
+   self%optical = OPT_NONE
+   self%opt_p1 = 0.0_R8P
+   self%opt_p2 = 0.0_R8P
+   self%opt_alt = .false.
    self%points = 0_I4P
    self%has_step = .false.
    n = size(tokens, kind=I4P)
@@ -109,7 +122,7 @@ contains
       if (tokens(i)%kind == TOKEN_COMMA .or. tokens(i)%kind == TOKEN_STRING) exit
       word = tokens(i)%text
       select case (word)
-      case ('step', 'ghosts', 'null', 'field', 'slice', 'los', 'mirror', 'line', 'contour', 'points')
+      case ('step', 'ghosts', 'null', 'field', 'slice', 'los', 'mirror', 'optical', 'line', 'contour', 'points')
       case default
          exit
       endselect
@@ -215,6 +228,67 @@ contains
                i = i + 1_I4P
             endif
          endif
+      case ('optical')
+         select case (value)
+         case ('shadowgraph')
+            self%optical = OPT_SHADOW
+            self%opt_alt = .false. ; self%opt_p1 = 1.0_R8P ; self%opt_p2 = 99.0_R8P
+            if (i < n) then
+               if (tokens(i + 1_I4P)%text == 'tanh') then
+                  self%opt_alt = .true. ; self%opt_p1 = 1.6_R8P ; self%opt_p2 = 0.0_R8P
+                  i = i + 1_I4P
+                  if (i < n .and. tokens(i + 1_I4P)%kind /= TOKEN_COMMA) then
+                     call numbers(tokens(i + 1_I4P)%text, v, listed, symbols, host, iostat, iomsg)
+                     if (iostat == 0_I4P .and. size(v) == 1) then
+                        self%opt_p1 = v(1) ; i = i + 1_I4P
+                     else
+                        iostat = 0_I4P ; iomsg = ''
+                     endif
+                  endif
+               endif
+            endif
+         case ('schlieren')
+            self%optical = OPT_SCHLIER
+            self%opt_alt = .false. ; self%opt_p1 = 6.0_R8P ; self%opt_p2 = 99.7_R8P
+            if (i < n) then
+               if (tokens(i + 1_I4P)%text == 'gain' .and. i + 2_I4P <= n) then
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical schlieren gain needs one number', iostat, iomsg)
+                     return
+                  endif
+                  self%opt_p1 = v(1)
+               endif
+            endif
+         case ('interferogram')
+            self%optical = OPT_INTERF
+            self%opt_p1 = 0.1_R8P ; self%opt_p2 = 1.4_R8P
+            do while (i + 2_I4P <= n)
+               if (tokens(i + 1_I4P)%text == 'fringe') then
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P) then
+                     call fail('mesh: optical interferogram fringe needs a positive step', iostat, iomsg)
+                     return
+                  endif
+                  self%opt_p1 = v(1)
+               elseif (tokens(i + 1_I4P)%text == 'ref') then
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical interferogram ref needs a reference density', iostat, iomsg)
+                     return
+                  endif
+                  self%opt_p2 = v(1)
+               else
+                  exit
+               endif
+            enddo
+         case default
+            call fail('mesh: optical takes shadowgraph, schlieren or interferogram, not '//value, iostat, iomsg)
+            return
+         endselect
       case ('line')
          self%show = SHOW_LINE
          self%ends = 0.0_R8P
@@ -369,6 +443,25 @@ contains
             call plane%mirror(self%mirror_axes(vtk_step), self%mirror_odd(vtk_step), iostat, iomsg)
             if (iostat /= 0_I4P) exit
          enddo
+      endif
+      if (iostat == 0_I4P .and. self%optical /= OPT_NONE) then
+         block
+            real(R8P), allocatable :: filtered(:,:)
+            select case (self%optical)
+            case (OPT_SHADOW)
+               if (self%opt_alt) then
+                  call shadowgraph_filter(plane%values, filtered, tanh_map=.true., gain=self%opt_p1, blur_sigma=self%opt_p2)
+               else
+                  call shadowgraph_filter(plane%values, filtered, clip_lo=self%opt_p1, clip_hi=self%opt_p2)
+               endif
+            case (OPT_SCHLIER)
+               call schlieren_filter(plane%values, filtered, exp_map=(.not. self%opt_alt), gain=self%opt_p1, &
+                                     clip_hi=self%opt_p2)
+            case (OPT_INTERF)
+               call interferogram_filter(plane%values, self%opt_p1, self%opt_p2, filtered)
+            endselect
+            call move_alloc(filtered, plane%values)
+         endblock
       endif
       if (iostat == 0_I4P) then
          if (self%show == SHOW_CONTOUR) then
