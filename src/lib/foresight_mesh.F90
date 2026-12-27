@@ -25,12 +25,14 @@ use penf, only : I4P, I8P, R8P
 implicit none
 private
 public :: BLOCK_CURVILINEAR, BLOCK_RECTILINEAR, BLOCK_UNIFORM, BLOCK_UNSET
+public :: MESH_EXPR_LEN
 public :: MESH_NAME_LEN
 public :: mesh_block
 public :: mesh_field
 public :: mesh_object
 
 integer(I4P), parameter :: MESH_NAME_LEN     = 128_I4P !< Length of block, field, unit and constant names.
+integer(I4P), parameter :: MESH_EXPR_LEN     = 512_I4P !< Length of reusable field macro expressions.
 integer(I4P), parameter :: BLOCK_UNSET       = 0_I4P   !< A block not given yet.
 integer(I4P), parameter :: BLOCK_UNIFORM     = 1_I4P   !< Constant spacing along each axis.
 integer(I4P), parameter :: BLOCK_RECTILINEAR = 2_I4P   !< Coordinates of the cell faces along each axis.
@@ -71,6 +73,8 @@ type :: mesh_object
    character(len=MESH_NAME_LEN), allocatable :: field_units(:)     !< Their units, blank if unknown.
    character(len=MESH_NAME_LEN), allocatable :: constant_names(:)  !< Constants of the run (`gamma`, ...).
    real(R8P),                    allocatable :: constant_values(:) !< Their values.
+   character(len=MESH_NAME_LEN), allocatable :: macro_names(:)     !< Reusable field macro names (`u`, `p`, ...).
+   character(len=MESH_EXPR_LEN), allocatable :: macro_exprs(:)     !< Reusable field macro expressions.
    logical                                   :: null_axis(3) = .false. !< Axes the run does not vary along.
    real(R8P)                                 :: time = 0.0_R8P     !< Time, NaN if unknown.
    integer(I8P)                              :: iteration = -1_I8P !< Iteration, -1 unknown.
@@ -81,6 +85,7 @@ type :: mesh_object
       procedure, pass(self) :: set_curvilinear !< Declare a curvilinear block.
       procedure, pass(self) :: set_field       !< Give a field on a block.
       procedure, pass(self) :: set_constant    !< Give a constant of the run.
+      procedure, pass(self) :: set_macro       !< Define a reusable field macro expression.
       procedure, pass(self) :: check           !< What is wrong with the mesh.
       procedure, pass(self) :: field_index     !< Index of a field name, 0 if none.
       procedure, pass(self) :: bounds          !< Corners of the box of all the blocks.
@@ -153,11 +158,15 @@ contains
    if (allocated(self%field_units)) deallocate(self%field_units)
    if (allocated(self%constant_names)) deallocate(self%constant_names)
    if (allocated(self%constant_values)) deallocate(self%constant_values)
+   if (allocated(self%macro_names)) deallocate(self%macro_names)
+   if (allocated(self%macro_exprs)) deallocate(self%macro_exprs)
    allocate(self%blocks(max(blocks, 0_I4P)))
    allocate(self%field_names(size(fields)))
    allocate(self%field_units(size(fields)))
    allocate(self%constant_names(0))
    allocate(self%constant_values(0))
+   allocate(self%macro_names(0))
+   allocate(self%macro_exprs(0))
    do f = 1_I4P, size(fields, kind=I4P)
       self%field_names(f) = adjustl(fields(f))
       self%field_units(f) = ''
@@ -417,6 +426,39 @@ contains
    self%constant_names = names
    self%constant_values = values
    endsubroutine set_constant
+
+   pure subroutine set_macro(self, name, expr)
+   !< Define or update a reusable field macro `name` expanding to `(expr)` in derived-field expressions.
+   class(mesh_object), intent(inout)         :: self     !< Mesh.
+   character(len=*),   intent(in)            :: name     !< Macro identifier.
+   character(len=*),   intent(in)            :: expr     !< Replacement expression.
+   character(len=MESH_NAME_LEN), allocatable :: names(:) !< Expanded names list.
+   character(len=MESH_EXPR_LEN), allocatable :: exprs(:) !< Expanded expressions list.
+   integer(I4P)                              :: k, n     !< Counters.
+
+   n = 0_I4P
+   if (allocated(self%macro_names)) n = size(self%macro_names, kind=I4P)
+   do k = 1_I4P, n
+      if (self%macro_names(k) == adjustl(name)) then
+         self%macro_exprs(k) = adjustl(expr)
+         return
+      endif
+   enddo
+   allocate(names(n + 1_I4P))
+   allocate(exprs(n + 1_I4P))
+   do k = 1_I4P, n
+      names(k) = self%macro_names(k)
+      exprs(k) = self%macro_exprs(k)
+   enddo
+   names(n + 1_I4P) = adjustl(name)
+   exprs(n + 1_I4P) = adjustl(expr)
+   if (allocated(self%macro_names)) deallocate(self%macro_names)
+   if (allocated(self%macro_exprs)) deallocate(self%macro_exprs)
+   allocate(self%macro_names(n + 1_I4P))
+   allocate(self%macro_exprs(n + 1_I4P))
+   self%macro_names = names
+   self%macro_exprs = exprs
+   endsubroutine set_macro
 
    pure subroutine check(self, iostat, iomsg)
    !< Check the mesh as a whole: every block given, no two of one name, no two interiors overlapping.

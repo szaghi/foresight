@@ -2394,3 +2394,12 @@ Build a smoothly warped 3D curvilinear block with `set_curvilinear`, compute the
 <<< @/examples/snippets/cb_curvilinear_slice-curvilinear.f90{fortran}
 
 <Plot name="cb_curvilinear_slice" svg :width="600" :height="500" />
+
+### Q-criterion slice of a 3D vortex
+
+Evaluate `q_criterion(u, v, w)` in a single pass on a 3D Taylor–Green velocity field and overlay $Q$-contours. See
+[Derived fields](/guide/mesh#derived-fields).
+
+<<< @/examples/snippets/cb_q_criterion_slice-qcriterion.f90{fortran}
+
+<Plot name="cb_q_criterion_slice" svg :width="600" :height="520" />

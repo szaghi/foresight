@@ -26,29 +26,49 @@ public :: paint_plane
 public :: sample_line
 public :: slice_field
 
-integer(I4P), parameter :: OP_DDX       = 1_I4P !< Derivative along x.
-integer(I4P), parameter :: OP_DDY       = 2_I4P !< Derivative along y.
-integer(I4P), parameter :: OP_DDZ       = 3_I4P !< Derivative along z.
-integer(I4P), parameter :: OP_LAPLACIAN = 4_I4P !< Sum of second derivatives.
-integer(I4P), parameter :: OP_GRAD      = 5_I4P !< Magnitude of the gradient.
-integer(I4P), parameter :: VM_CHUNK     = 64_I4P !< Vector chunk width along stride-1 axis `i`.
-character(len=9), parameter :: OPERATORS(5) = ['ddx      ', 'ddy      ', 'ddz      ', 'laplacian', 'grad     ']
+integer(I4P), parameter :: OP_DDX          = 1_I4P  !< Derivative along x.
+integer(I4P), parameter :: OP_DDY          = 2_I4P  !< Derivative along y.
+integer(I4P), parameter :: OP_DDZ          = 3_I4P  !< Derivative along z.
+integer(I4P), parameter :: OP_LAPLACIAN    = 4_I4P  !< Sum of second derivatives.
+integer(I4P), parameter :: OP_GRAD         = 5_I4P  !< Magnitude of the gradient.
+integer(I4P), parameter :: OP_DIV          = 6_I4P  !< Velocity divergence: du/dx + dv/dy + dw/dz.
+integer(I4P), parameter :: OP_DIV_AXI      = 7_I4P  !< Axisymmetric divergence: du/dx + dv/dy + v/r.
+integer(I4P), parameter :: OP_CURL_X       = 8_I4P  !< Vorticity x-component: dw/dy - dv/dz.
+integer(I4P), parameter :: OP_CURL_Y       = 9_I4P  !< Vorticity y-component: du/dz - dw/dx.
+integer(I4P), parameter :: OP_CURL_Z       = 10_I4P !< Vorticity z-component: dv/dx - du/dy.
+integer(I4P), parameter :: OP_VORTICITY    = 11_I4P !< Vorticity magnitude |curl(u)|.
+integer(I4P), parameter :: OP_ENSTROPHY    = 12_I4P !< Enstrophy 0.5 * |curl(u)|^2.
+integer(I4P), parameter :: OP_HELICITY     = 13_I4P !< Helicity u . curl(u).
+integer(I4P), parameter :: OP_Q_CRITERION  = 14_I4P !< Hunt-Wray-Moin Q = 0.5 * (||Omega||^2 - ||S||^2).
+integer(I4P), parameter :: OP_LAMBDA2      = 15_I4P !< Jeong-Hussain middle eigenvalue of S^2 + Omega^2.
+integer(I4P), parameter :: OP_OMEGA_CRIT   = 16_I4P !< Liu Omega = ||Omega||^2 / (||S||^2 + ||Omega||^2 + eps).
+integer(I4P), parameter :: OP_STRAIN_RATE  = 17_I4P !< Strain-rate magnitude sqrt(2 S_ij S_ij).
+integer(I4P), parameter :: VM_CHUNK        = 64_I4P !< Vector chunk width along stride-1 axis `i`.
+real(R8P),    parameter :: OMEGA_EPS_DEF   = 1.0e-12_R8P !< Default floor for Liu's Omega criterion.
+character(len=16), parameter :: OPERATORS(17) = [character(len=16) :: &
+   'ddx', 'ddy', 'ddz', 'laplacian', 'grad', &
+   'div', 'div_axi', 'curl_x', 'curl_y', 'curl_z', &
+   'vorticity', 'enstrophy', 'helicity', 'q_criterion', 'lambda2', 'omega_criterion', 'strain_rate']
 character(len=*), parameter :: COMPUTED = '_mesh_op_' !< Names of the computed columns.
 character(len=*), parameter :: LETTERS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_'
 character(len=*), parameter :: NAME_CHARS = LETTERS//'0123456789'
 
 type :: operator_step
-   !< One operator of a derived field: `op` applied to `operand`.
-   integer(I4P)            :: op = 0_I4P !< OP_DDX .. OP_GRAD.
-   type(expression_object) :: operand    !< Operand, compiled.
+   !< One operator of a derived field: `op` applied to `nargs` operand expressions.
+   integer(I4P)            :: op = 0_I4P    !< OP_DDX .. OP_STRAIN_RATE.
+   integer(I4P)            :: nargs = 1_I4P !< Argument count (1..4).
+   type(expression_object) :: args(4)       !< Compiled argument expressions.
 endtype operator_step
 
 type :: field_expression
-   !< A field of a mesh or an expression of its fields and constants, compiled.
+   !< A field of a mesh or an expression of its fields, coordinates, constants, macros, and operators, compiled.
    integer(I4P)                     :: plain = 0_I4P       !< Index of a plain field, 0 for an expression.
    integer(I4P)                     :: fields = 0_I4P      !< Fields of the mesh it was compiled for.
+   integer(I4P)                     :: ncoords = 0_I4P     !< Synthetic coordinate columns registered.
+   integer(I4P)                     :: coord_kind(8) = 0_I4P !< Coordinate kind per synthetic column (1=x,2=y,3=z,4=r).
+   logical                          :: null_axis(3) = .false. !< Null axes of the mesh.
    type(operator_step), allocatable :: operators(:)        !< Operators, innermost first.
-   type(expression_object)          :: expression          !< Whole expression, reading fields and operators.
+   type(expression_object)          :: expression          !< Whole expression, reading fields, coords and operators.
    logical                          :: one_sided = .false. !< Set if a difference had to be one-sided.
    contains
       procedure, pass(self) :: compile         !< Compile a field or an expression for a mesh.
@@ -69,15 +89,21 @@ contains
    logical,                       intent(in), optional :: degrees !< Angles in degrees.
    type(symbols_object)                                :: known   !< Symbols + mesh constants.
    character(len=:), allocatable                       :: names   !< Column names.
+   character(len=:), allocatable                       :: expanded !< Macro-expanded expression text.
    character(len=:), allocatable                       :: rest    !< Remaining text.
    character(len=:), allocatable                       :: name    !< Field name.
+   character(len=7), parameter :: COORD_EXPLICIT(4) = ['coord_x', 'coord_y', 'coord_z', 'coord_r']
+   character(len=1), parameter :: COORD_SHORT(4)    = ['x', 'y', 'z', 'r']
    integer(I4P)                                        :: op, first, open, close !< An operator.
-   integer(I4P)                                        :: n, k    !< Counters.
+   integer(I4P)                                        :: n, k, m, nargs, arg_lo(4), arg_hi(4) !< Counters, arg spans.
 
    iostat = 0_I4P
    iomsg = ''
    self%one_sided = .false.
    self%fields = size(mesh%field_names, kind=I4P)
+   self%ncoords = 0_I4P
+   self%coord_kind = 0_I4P
+   self%null_axis = mesh%null_axis
    if (allocated(self%operators)) deallocate(self%operators)
    self%plain = mesh%field_index(text)
    if (self%plain > 0_I4P) then
@@ -92,13 +118,38 @@ contains
    do k = 1_I4P, size(mesh%constant_names, kind=I4P)
       call known%set_value(trim(mesh%constant_names(k)), mesh%constant_values(k), .false.)
    enddo
+   call expand_macros(text, mesh, known, present(symbols), expanded, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   ! Re-check plain field after macro expansion (e.g. macro aliasing a single raw field)
+   self%plain = mesh%field_index(expanded)
+   if (self%plain > 0_I4P) then
+      allocate(self%operators(0))
+      return
+   endif
+
    names = ''
    do k = 1_I4P, self%fields
       name = trim(mesh%field_names(k))
       if (.not. is_name(name)) name = 'mesh_field_'//int_str(int(k, I8P))
       names = names//name//' '
    enddo
-   rest = text
+   ! Register synthetic spatial coordinate columns (always coord_x/y/z/r; bare x/y/z/r if not shadowed)
+   do k = 1_I4P, 4_I4P
+      if (mesh%field_index(COORD_EXPLICIT(k)) == 0_I4P) then
+         self%ncoords = self%ncoords + 1_I4P
+         self%coord_kind(self%ncoords) = k
+         names = names//COORD_EXPLICIT(k)//' '
+      endif
+   enddo
+   do k = 1_I4P, 4_I4P
+      if (mesh%field_index(COORD_SHORT(k)) == 0_I4P .and. .not. known%defined(COORD_SHORT(k))) then
+         self%ncoords = self%ncoords + 1_I4P
+         self%coord_kind(self%ncoords) = k
+         names = names//COORD_SHORT(k)//' '
+      endif
+   enddo
+
+   rest = expanded
    n = 0_I4P
    do
       call last_operator(rest, op, first, open, close)
@@ -111,16 +162,26 @@ contains
       rest = rest(1:first - 1)//COMPUTED//int_str(int(n, I8P))//rest(close + 1:)
    enddo
    allocate(self%operators(n))
-   rest = text
+   rest = expanded
    do k = 1_I4P, n
       call last_operator(rest, op, first, open, close)
       self%operators(k)%op = op
-      call self%operators(k)%operand%compile(rest(open + 1:close - 1), iostat, iomsg, symbols=known, sampled=trim(names), &
-                                             degrees=degrees)
+      call split_args(rest(open + 1:close - 1), nargs, arg_lo, arg_hi, iostat, iomsg)
       if (iostat /= 0_I4P) then
-         iomsg = iomsg//' ('//mesh%names_list()//')'
+         iomsg = trim(OPERATORS(op))//': '//iomsg
          return
       endif
+      call check_arity(op, nargs, iostat, iomsg)
+      if (iostat /= 0_I4P) return
+      self%operators(k)%nargs = nargs
+      do m = 1_I4P, nargs
+         call self%operators(k)%args(m)%compile(rest(open + arg_lo(m):open + arg_hi(m)), iostat, iomsg, &
+                                                symbols=known, sampled=trim(names), degrees=degrees)
+         if (iostat /= 0_I4P) then
+            iomsg = iomsg//' ('//mesh%names_list()//')'
+            return
+         endif
+      enddo
       names = names//COMPUTED//int_str(int(k, I8P))//' '
       rest = rest(1:first - 1)//COMPUTED//int_str(int(k, I8P))//rest(close + 1:)
    enddo
@@ -133,7 +194,7 @@ contains
    class(field_expression), intent(in) :: self      !< Field.
    integer(I4P), allocatable           :: fields(:) !< Indexes.
    logical                             :: read(self%fields) !< Read.
-   integer(I4P)                        :: f, k, n   !< Counters.
+   integer(I4P)                        :: f, k, m, n !< Counters.
 
    read = .false.
    if (self%plain > 0_I4P) then
@@ -142,7 +203,9 @@ contains
       do f = 1_I4P, self%fields
          read(f) = self%expression%reads_column(f)
          do k = 1_I4P, size(self%operators, kind=I4P)
-            read(f) = read(f) .or. self%operators(k)%operand%reads_column(f)
+            do m = 1_I4P, self%operators(k)%nargs
+               read(f) = read(f) .or. self%operators(k)%args(m)%reads_column(f)
+            enddo
          enddo
       enddo
    endif
@@ -196,12 +259,14 @@ contains
    character(len=:), allocatable, intent(out)             :: iomsg       !< Error message.
    class(expression_host),        intent(inout), optional :: host        !< Interpreter.
    real(R8P),    allocatable                              :: columns(:,:,:,:) !< Windowed operator results.
-   real(R8P),    allocatable                              :: operand(:,:,:)   !< Windowed operand.
+   real(R8P),    allocatable                              :: operand(:,:,:)   !< Windowed operand (or u).
+   real(R8P),    allocatable                              :: op_v(:,:,:), op_w(:,:,:), op_e(:,:,:) !< Vector operands.
    integer(I4P), allocatable                              :: depth(:,:,:)     !< Ghost layers per column.
    integer(I4P), allocatable                              :: fields(:)        !< Needed fields.
    integer(I4P)                                           :: wreq(2,3), halo_w(2,3), cur_w(2,3) !< Windows.
-   integer(I4P)                                           :: h_lo(3), c_lo(3) !< Contiguous lower bounds.
-   integer(I4P)                                           :: n(3), nop, pad, k, sh(3) !< Sizes.
+   integer(I4P)                                           :: h_lo(3), c_lo(3), lay_v(2,3), lay_w(2,3), lay_e(2,3) !< Bounds.
+   integer(I4P)                                           :: n(3), nop, nbase, pad, k, sh(3) !< Sizes.
+   logical                                                :: has_w, has_e     !< Optional vector args present.
 
    iostat = 0_I4P
    iomsg = ''
@@ -224,6 +289,7 @@ contains
    endif
 
    nop = size(self%operators, kind=I4P)
+   nbase = self%fields + self%ncoords
    ! Curvilinear laplacian takes two passes; 3-point one-sided stencils at boundaries need +2 cells.
    pad = merge(max(nop + 1_I4P, 2_I4P), 0_I4P, nop > 0_I4P)
    if (mesh%blocks(b)%kind == BLOCK_CURVILINEAR .and. nop > 0_I4P) pad = max(2_I4P * nop, 2_I4P)
@@ -233,27 +299,62 @@ contains
    sh = halo_w(2, :) - halo_w(1, :) + 1_I4P
 
    allocate(columns(sh(1), sh(2), sh(3), nop))
-   allocate(depth(2, 3, self%fields + nop))
-   do k = 1_I4P, self%fields
+   allocate(depth(2, 3, nbase + nop))
+   do k = 1_I4P, nbase
       depth(:, :, k) = mesh%blocks(b)%ghosts
    enddo
    do k = 1_I4P, nop
       cur_w = halo_w
       c_lo = cur_w(1, :)
-      call evaluate_cells(self%operators(k)%operand, mesh%blocks(b), self%fields, columns, h_lo, depth, &
-                          k - 1_I4P, cur_w, operand, layers, host)
-      call differences(self%operators(k)%op, mesh%blocks(b), mesh%null_axis, operand, c_lo, layers, cur_w, &
-                       columns(:, :, :, k), h_lo, depth(:, :, self%fields + k), self%one_sided)
+      if (self%operators(k)%op <= OP_GRAD) then
+         call evaluate_cells(self%operators(k)%args(1), mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, &
+                             self%null_axis, columns, h_lo, depth, k - 1_I4P, cur_w, operand, layers, host)
+         call differences(self%operators(k)%op, mesh%blocks(b), mesh%null_axis, operand, c_lo, layers, cur_w, &
+                          columns(:, :, :, k), h_lo, depth(:, :, nbase + k), self%one_sided)
+      else
+         call evaluate_cells(self%operators(k)%args(1), mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, &
+                             self%null_axis, columns, h_lo, depth, k - 1_I4P, cur_w, operand, layers, host)
+         call evaluate_cells(self%operators(k)%args(2), mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, &
+                             self%null_axis, columns, h_lo, depth, k - 1_I4P, cur_w, op_v, lay_v, host)
+         layers = min(layers, lay_v)
+         has_w = self%operators(k)%nargs >= 3_I4P
+         has_e = self%operators(k)%nargs >= 4_I4P
+         if (has_w) then
+            call evaluate_cells(self%operators(k)%args(3), mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, &
+                                self%null_axis, columns, h_lo, depth, k - 1_I4P, cur_w, op_w, lay_w, host)
+            layers = min(layers, lay_w)
+         else
+            if (allocated(op_w)) deallocate(op_w)
+            allocate(op_w(1, 1, 1))
+            op_w = 0.0_R8P
+         endif
+         if (has_e) then
+            call evaluate_cells(self%operators(k)%args(4), mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, &
+                                self%null_axis, columns, h_lo, depth, k - 1_I4P, cur_w, op_e, lay_e, host)
+            layers = min(layers, lay_e)
+         else
+            if (allocated(op_e)) deallocate(op_e)
+            allocate(op_e(1, 1, 1))
+            op_e = OMEGA_EPS_DEF
+         endif
+         call velocity_gradient_op(self%operators(k)%op, mesh%blocks(b), mesh%null_axis, operand, op_v, has_w, op_w, &
+                                   has_e, op_e, c_lo, layers, cur_w, columns(:, :, :, k), h_lo, &
+                                   depth(:, :, nbase + k), self%one_sided)
+      endif
    enddo
-   call evaluate_cells(self%expression, mesh%blocks(b), self%fields, columns, h_lo, depth, nop, &
-                       wreq, v, layers, host)
+   call evaluate_cells(self%expression, mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, self%null_axis, &
+                       columns, h_lo, depth, nop, wreq, v, layers, host)
    endsubroutine on_block_window
 
-   subroutine evaluate_cells(expression, block, fields, columns, col_lo, depth, computed_columns, window, v, layers, host)
+   subroutine evaluate_cells(expression, block, fields, ncoords, coord_kind, null_axis, columns, col_lo, depth, &
+                             computed_columns, window, v, layers, host)
    !< Evaluate `expression` on `window` into compact array `v(window(2,:) - window(1,:) + 1)`.
    type(expression_object), intent(in)              :: expression       !< Compiled expression.
    type(mesh_block),        intent(in)              :: block            !< Block.
    integer(I4P),            intent(in)              :: fields           !< Mesh field count.
+   integer(I4P),            intent(in)              :: ncoords          !< Synthetic coordinate count.
+   integer(I4P),            intent(in)              :: coord_kind(8)    !< Coordinate kind per synthetic column.
+   logical,                 intent(in)              :: null_axis(3)     !< Null axes.
    real(R8P),               intent(in)              :: columns(:,:,:,:) !< Windowed operator results.
    integer(I4P),            intent(in)              :: col_lo(3)        !< Block index of `columns(1,1,1,:)`.
    integer(I4P),            intent(in)              :: depth(:,:,:)     !< Valid ghost layers per column.
@@ -262,19 +363,21 @@ contains
    real(R8P), allocatable,  intent(out)             :: v(:,:,:)         !< Compact output array.
    integer(I4P),            intent(out)             :: layers(2,3)      !< Valid ghost layers.
    class(expression_host),  intent(inout), optional :: host             !< Interpreter.
-   real(R8P)                                        :: row(fields + computed_columns) !< Row for scalar fallback.
-   integer(I4P)                                     :: used_idx(fields + computed_columns), n_used !< Active columns.
+   integer(I4P)                                     :: nbase            !< fields + ncoords.
+   real(R8P)                                        :: row(fields + ncoords + computed_columns) !< Scalar fallback row.
+   integer(I4P)                                     :: used_idx(fields + ncoords + computed_columns), n_used !< Active cols.
    integer(I4P)                                     :: first(3), last(3), sh(3), off(3), coff(3) !< Index maps.
-   integer(I4P)                                     :: i, j, k, c, u, pc !< Counters.
+   integer(I4P)                                     :: i, j, k, c, u, pc, ck !< Counters.
    integer(I4P)                                     :: w1(3), w2(3), c1(3), c2(3) !< Slice bounds.
 
+   nbase = fields + ncoords
    off = window(1, :) - 1_I4P
    coff = col_lo - 1_I4P
    sh = window(2, :) - window(1, :) + 1_I4P
    allocate(v(sh(1), sh(2), sh(3)))
    layers = block%ghosts
    n_used = 0_I4P
-   do c = 1_I4P, fields + computed_columns
+   do c = 1_I4P, nbase + computed_columns
       if (expression%reads_column(c)) then
          n_used = n_used + 1_I4P
          used_idx(n_used) = c
@@ -286,24 +389,34 @@ contains
    if (any(first > window(1, :)) .or. any(last < window(2, :))) v = ieee_value(1.0_R8P, ieee_quiet_nan)
    if (any(first > last)) return
 
-   ! Fast path 1: expression is a single plain column (e.g. `p` or `_mesh_op_1`) -> contiguous slice copy, 0 VM calls!
+   ! Fast path 1: expression is a single plain column -> contiguous slice copy, 0 VM calls!
    pc = single_column_of(expression)
    if (pc > 0_I4P) then
       w1 = first - off ; w2 = last - off
       if (pc <= fields) then
          v(w1(1):w2(1), w1(2):w2(2), w1(3):w2(3)) = &
             block%fields(pc)%v(first(1):last(1), first(2):last(2), first(3):last(3))
+      elseif (pc <= nbase) then
+         ck = coord_kind(pc - fields)
+         do k = first(3), last(3)
+            do j = first(2), last(2)
+               do i = first(1), last(1)
+                  v(i - off(1), j - off(2), k - off(3)) = coord_value(block, null_axis, ck, i, j, k)
+               enddo
+            enddo
+         enddo
       else
          c1 = first - coff ; c2 = last - coff
          v(w1(1):w2(1), w1(2):w2(2), w1(3):w2(3)) = &
-            columns(c1(1):c2(1), c1(2):c2(2), c1(3):c2(3), pc - fields)
+            columns(c1(1):c2(1), c1(2):c2(2), c1(3):c2(3), pc - nbase)
       endif
       return
    endif
 
    ! Fast path 2: pure-real arithmetic expression -> 64-wide SIMD vectorized chunk VM!
    if (can_vectorize(expression)) then
-      call evaluate_vectorized(expression, block, fields, columns, coff, first, last, off, v)
+      call evaluate_vectorized(expression, block, fields, ncoords, coord_kind, null_axis, columns, coff, first, last, &
+                               off, v)
       return
    endif
 
@@ -316,8 +429,10 @@ contains
                c = used_idx(u)
                if (c <= fields) then
                   row(c) = block%fields(c)%v(i, j, k)
+               elseif (c <= nbase) then
+                  row(c) = coord_value(block, null_axis, coord_kind(c - fields), i, j, k)
                else
-                  row(c) = columns(i - coff(1), j - coff(2), k - coff(3), c - fields)
+                  row(c) = columns(i - coff(1), j - coff(2), k - coff(3), c - nbase)
                endif
             enddo
             v(i - off(1), j - off(2), k - off(3)) = expression%evaluate(row, 0_I4P, host=host)
@@ -325,6 +440,46 @@ contains
       enddo
    enddo
    endsubroutine evaluate_cells
+
+   pure function coord_value(block, null_axis, ck, i, j, k) result(val)
+   !< Cell-center coordinate `ck` (1=x, 2=y, 3=z, 4=r) at stored cell `(i, j, k)`.
+   type(mesh_block), intent(in) :: block        !< Block.
+   logical,          intent(in) :: null_axis(3) !< Null axes.
+   integer(I4P),     intent(in) :: ck, i, j, k  !< Coordinate kind and cell indices.
+   real(R8P)                    :: val          !< Coordinate value.
+   real(R8P)                    :: p(3)         !< Cell center.
+
+   if (block%kind == BLOCK_CURVILINEAR .and. allocated(block%xyz)) then
+      p = block%cell_center(i, j, k)
+      select case (ck)
+      case (1_I4P) ; val = p(1)
+      case (2_I4P) ; val = p(2)
+      case (3_I4P) ; val = p(3)
+      case default
+         if (null_axis(3)) then
+            val = abs(p(2))
+         elseif (null_axis(2)) then
+            val = abs(p(3))
+         else
+            val = hypot(p(2), p(3))
+         endif
+      endselect
+   else
+      select case (ck)
+      case (1_I4P) ; val = block%center(1_I4P, i)
+      case (2_I4P) ; val = block%center(2_I4P, j)
+      case (3_I4P) ; val = block%center(3_I4P, k)
+      case default
+         if (null_axis(3)) then
+            val = abs(block%center(2_I4P, j))
+         elseif (null_axis(2)) then
+            val = abs(block%center(3_I4P, k))
+         else
+            val = hypot(block%center(2_I4P, j), block%center(3_I4P, k))
+         endif
+      endselect
+   endif
+   endfunction coord_value
 
    pure function single_column_of(expr) result(col)
    !< Return column index `> 0` if `expr` is literally a single `OP_COLUMN` instruction, else `0`.
@@ -373,11 +528,15 @@ contains
    yes = .true.
    endfunction can_vectorize
 
-   pure subroutine evaluate_vectorized(expr, block, fields, columns, coff, first, last, off, v)
+   pure subroutine evaluate_vectorized(expr, block, fields, ncoords, coord_kind, null_axis, columns, coff, &
+                                       first, last, off, v)
    !< Evaluate a pure-real expression in contiguous stride-1 `VM_CHUNK`-wide chunks along `i`.
    type(expression_object), intent(in)    :: expr            !< Compiled expression.
    type(mesh_block),        intent(in)    :: block           !< Block.
    integer(I4P),            intent(in)    :: fields          !< Mesh field count.
+   integer(I4P),            intent(in)    :: ncoords         !< Synthetic coordinate count.
+   integer(I4P),            intent(in)    :: coord_kind(8)   !< Coordinate kind per synthetic column.
+   logical,                 intent(in)    :: null_axis(3)    !< Null axes.
    real(R8P),               intent(in)    :: columns(:,:,:,:) !< Windowed operator results.
    integer(I4P),            intent(in)    :: coff(3)         !< Offset `col_lo - 1`.
    integer(I4P),            intent(in)    :: first(3), last(3) !< Active block indices.
@@ -385,11 +544,12 @@ contains
    real(R8P),               intent(inout) :: v(:,:,:)        !< Output compact array.
    real(R8P)                              :: stk(VM_CHUNK, max(expr%depth, 1_I4P)) !< Vector stack.
    real(R8P)                              :: cval, nan_v, base, expo !< Constants, temporaries.
-   integer(I4P)                           :: k, j, i0, i1, m, ip, sp, col, ii, kc, jc, ic0, ic1, ncode !< Counters.
+   integer(I4P)                           :: k, j, i0, i1, m, ip, sp, col, ii, kc, jc, ic0, ic1, ncode, nbase, ck !< Counters.
    character(len=16)                      :: fname           !< Math function name.
 
    nan_v = ieee_value(1.0_R8P, ieee_quiet_nan)
    ncode = size(expr%code, kind=I4P)
+   nbase = fields + ncoords
    do k = first(3), last(3)
       kc = k - coff(3)
       do j = first(2), last(2)
@@ -411,8 +571,13 @@ contains
                   col = expr%code(ip)%arg
                   if (col <= fields) then
                      stk(1:m, sp) = block%fields(col)%v(i0:i1, j, k)
+                  elseif (col <= nbase) then
+                     ck = coord_kind(col - fields)
+                     do ii = 1_I4P, m
+                        stk(ii, sp) = coord_value(block, null_axis, ck, i0 + ii - 1_I4P, j, k)
+                     enddo
                   else
-                     stk(1:m, sp) = columns(ic0:ic1, jc, kc, col - fields)
+                     stk(1:m, sp) = columns(ic0:ic1, jc, kc, col - nbase)
                   endif
                case (OP_NEGATE)
                   stk(1:m, sp) = -stk(1:m, sp)
@@ -1163,4 +1328,455 @@ contains
    iostat = 1_I4P
    iomsg = message
    endsubroutine fail
+
+   !--- Single-pass velocity-gradient & vortex operators (Phase 4, step 4.1) -------------------------------------------
+
+   pure subroutine velocity_gradient_op(op, block, null_axis, u, v, has_w, w, has_e, eps_arr, f_lo, layers, window, &
+                                        d, d_lo, left, one_sided)
+   !< Compute velocity-gradient invariants in a single pass over `window` (uniform, rectilinear, or curvilinear).
+   integer(I4P),     intent(in)    :: op            !< Operator OP_DIV .. OP_STRAIN_RATE.
+   type(mesh_block), intent(in)    :: block         !< Block.
+   logical,          intent(in)    :: null_axis(3)  !< Null axes.
+   real(R8P),        intent(in)    :: u(:,:,:), v(:,:,:), w(:,:,:), eps_arr(:,:,:) !< Velocity & optional eps arrays.
+   logical,          intent(in)    :: has_w, has_e  !< Whether `w` and `eps_arr` are active.
+   integer(I4P),     intent(in)    :: f_lo(3)       !< Block index of `u(1,1,1)`.
+   integer(I4P),     intent(in)    :: layers(2,3)   !< Valid ghost layers of operands.
+   integer(I4P),     intent(in)    :: window(2,3)   !< Active block cell range.
+   real(R8P),        intent(out)   :: d(:,:,:)      !< Output compact array.
+   integer(I4P),     intent(in)    :: d_lo(3)       !< Block index of `d(1,1,1)`.
+   integer(I4P),     intent(out)   :: left(2,3)     !< Remaining valid ghost layers.
+   logical,          intent(inout) :: one_sided     !< Set if any difference was one-sided.
+   integer(I4P)                    :: low(3), high(3), first(3), last(3), foff(3), doff(3), a, i, j, k !< Bounds.
+   integer(I4P), allocatable       :: sx(:,:), sy(:,:), sz(:,:) !< Precomputed 1D stencils (3, first:last).
+   real(R8P),    allocatable       :: wx(:,:), wy(:,:), wz(:,:) !< Precomputed 1D weights.
+   integer(I4P)                    :: s1(3), s2(3), s3(3), ii, jj, kk, il, jl, kl !< Local stencils & indices.
+   real(R8P)                       :: w1(3), w2(3), w3(3), jac(3, 3), p1(3), p2(3), p3(3), pc(3), det !< Curvilinear.
+   real(R8P)                       :: du(3), dv(3), dw(3), gu(3), gv(3), gw(3) !< Gradient vectors.
+   real(R8P)                       :: ux, uy, uz, vx, vy, vz, wxv, wyv, wzv, u0, v0, w0, r_cyl, eps_v !< Local values.
+
+   foff = f_lo - 1_I4P
+   doff = d_lo - 1_I4P
+   left = layers
+   do a = 1_I4P, 3_I4P
+      if (.not. null_axis(a)) left(:, a) = max(layers(:, a) - 1_I4P, 0_I4P)
+   enddo
+   low = max(window(1, :), block%ghosts(1, :) + 1_I4P - layers(1, :))
+   high = min(window(2, :), block%ghosts(1, :) + block%cells + layers(2, :))
+   first = max(window(1, :), block%ghosts(1, :) + 1_I4P - left(1, :))
+   last = min(window(2, :), block%ghosts(1, :) + block%cells + left(2, :))
+
+   if (any(first > d_lo) .or. any(last < d_lo + shape(d, kind=I4P) - 1_I4P)) d = ieee_value(1.0_R8P, ieee_quiet_nan)
+   if (any(first > last)) return
+   do a = 1_I4P, 3_I4P
+      if (null_axis(a)) cycle
+      if (first(a) - 1_I4P < block%ghosts(1, a) + 1_I4P - layers(1, a) .or. &
+          last(a) + 1_I4P > block%ghosts(1, a) + block%cells(a) + layers(2, a)) one_sided = .true.
+   enddo
+
+   if (block%kind == BLOCK_CURVILINEAR .and. allocated(block%xyz)) then
+      do k = first(3), last(3)
+         call idx_stencil(k, low(3), high(3), s3, w3)
+         kl = k - foff(3)
+         do j = first(2), last(2)
+            call idx_stencil(j, low(2), high(2), s2, w2)
+            jl = j - foff(2)
+            do i = first(1), last(1)
+               call idx_stencil(i, low(1), high(1), s1, w1)
+               il = i - foff(1)
+               du = 0.0_R8P ; dv = 0.0_R8P ; dw = 0.0_R8P ; jac = 0.0_R8P
+               if (.not. null_axis(1)) then
+                  du(1) = w1(1)*u(s1(1)-foff(1), jl, kl) + w1(2)*u(s1(2)-foff(1), jl, kl) + w1(3)*u(s1(3)-foff(1), jl, kl)
+                  dv(1) = w1(1)*v(s1(1)-foff(1), jl, kl) + w1(2)*v(s1(2)-foff(1), jl, kl) + w1(3)*v(s1(3)-foff(1), jl, kl)
+                  if (has_w) dw(1) = w1(1)*w(s1(1)-foff(1), jl, kl) + w1(2)*w(s1(2)-foff(1), jl, kl) + &
+                                     w1(3)*w(s1(3)-foff(1), jl, kl)
+                  p1 = block%cell_center(s1(1), j, k) ; p2 = block%cell_center(s1(2), j, k) ; p3 = block%cell_center(s1(3), j, k)
+                  jac(1, :) = w1(1)*p1 + w1(2)*p2 + w1(3)*p3
+               else
+                  jac(1, 1) = 1.0_R8P
+               endif
+               if (.not. null_axis(2)) then
+                  du(2) = w2(1)*u(il, s2(1)-foff(2), kl) + w2(2)*u(il, s2(2)-foff(2), kl) + w2(3)*u(il, s2(3)-foff(2), kl)
+                  dv(2) = w2(1)*v(il, s2(1)-foff(2), kl) + w2(2)*v(il, s2(2)-foff(2), kl) + w2(3)*v(il, s2(3)-foff(2), kl)
+                  if (has_w) dw(2) = w2(1)*w(il, s2(1)-foff(2), kl) + w2(2)*w(il, s2(2)-foff(2), kl) + &
+                                     w2(3)*w(il, s2(3)-foff(2), kl)
+                  p1 = block%cell_center(i, s2(1), k) ; p2 = block%cell_center(i, s2(2), k) ; p3 = block%cell_center(i, s2(3), k)
+                  jac(2, :) = w2(1)*p1 + w2(2)*p2 + w2(3)*p3
+               else
+                  jac(2, 2) = 1.0_R8P
+               endif
+               if (.not. null_axis(3)) then
+                  du(3) = w3(1)*u(il, jl, s3(1)-foff(3)) + w3(2)*u(il, jl, s3(2)-foff(3)) + w3(3)*u(il, jl, s3(3)-foff(3))
+                  dv(3) = w3(1)*v(il, jl, s3(1)-foff(3)) + w3(2)*v(il, jl, s3(2)-foff(3)) + w3(3)*v(il, jl, s3(3)-foff(3))
+                  if (has_w) dw(3) = w3(1)*w(il, jl, s3(1)-foff(3)) + w3(2)*w(il, jl, s3(2)-foff(3)) + &
+                                     w3(3)*w(il, jl, s3(3)-foff(3))
+                  p1 = block%cell_center(i, j, s3(1)) ; p2 = block%cell_center(i, j, s3(2)) ; p3 = block%cell_center(i, j, s3(3))
+                  jac(3, :) = w3(1)*p1 + w3(2)*p2 + w3(3)*p3
+               else
+                  jac(3, 3) = 1.0_R8P
+               endif
+               call solve_3x3(jac, du, gu, det)
+               call solve_3x3(jac, dv, gv, det)
+               if (has_w) then
+                  call solve_3x3(jac, dw, gw, det)
+               else
+                  gw = 0.0_R8P
+               endif
+               do a = 1_I4P, 3_I4P
+                  if (null_axis(a)) then
+                     gu(a) = 0.0_R8P ; gv(a) = 0.0_R8P ; gw(a) = 0.0_R8P
+                  endif
+               enddo
+               u0 = u(il, jl, kl) ; v0 = v(il, jl, kl)
+               if (has_w) then
+                  w0 = w(il, jl, kl)
+               else
+                  w0 = 0.0_R8P
+               endif
+               if (has_e) then
+                  eps_v = eps_arr(il, jl, kl)
+               else
+                  eps_v = OMEGA_EPS_DEF
+               endif
+               pc = block%cell_center(i, j, k)
+               r_cyl = merge(pc(2), hypot(pc(2), pc(3)), null_axis(3))
+               d(i - doff(1), j - doff(2), k - doff(3)) = &
+                  eval_vortex_op(op, gu(1), gu(2), gu(3), gv(1), gv(2), gv(3), gw(1), gw(2), gw(3), &
+                                 u0, v0, w0, r_cyl, eps_v)
+            enddo
+         enddo
+      enddo
+      return
+   endif
+
+   ! Uniform / rectilinear single-pass stride-1 kernel
+   allocate(sx(3, first(1):last(1)), wx(3, first(1):last(1)))
+   allocate(sy(3, first(2):last(2)), wy(3, first(2):last(2)))
+   allocate(sz(3, first(3):last(3)), wz(3, first(3):last(3)))
+   if (.not. null_axis(1)) then
+      do i = first(1), last(1)
+         call stencil(block, 1_I4P, i, low(1), high(1), 1_I4P, sx(:, i), wx(:, i))
+         sx(:, i) = sx(:, i) - foff(1)
+      enddo
+   else
+      sx = 1_I4P ; wx = 0.0_R8P
+   endif
+   if (.not. null_axis(2)) then
+      do j = first(2), last(2)
+         call stencil(block, 2_I4P, j, low(2), high(2), 1_I4P, sy(:, j), wy(:, j))
+         sy(:, j) = sy(:, j) - foff(2)
+      enddo
+   else
+      sy = 1_I4P ; wy = 0.0_R8P
+   endif
+   if (.not. null_axis(3)) then
+      do k = first(3), last(3)
+         call stencil(block, 3_I4P, k, low(3), high(3), 1_I4P, sz(:, k), wz(:, k))
+         sz(:, k) = sz(:, k) - foff(3)
+      enddo
+   else
+      sz = 1_I4P ; wz = 0.0_R8P
+   endif
+
+   do k = first(3), last(3)
+      kl = k - foff(3) ; kk = k - doff(3)
+      do j = first(2), last(2)
+         jl = j - foff(2) ; jj = j - doff(2)
+         r_cyl = merge(block%center(2_I4P, j), hypot(block%center(2_I4P, j), block%center(3_I4P, k)), null_axis(3))
+         do i = first(1), last(1)
+            il = i - foff(1) ; ii = i - doff(1)
+            ux = wx(1,i)*u(sx(1,i), jl, kl) + wx(2,i)*u(sx(2,i), jl, kl) + wx(3,i)*u(sx(3,i), jl, kl)
+            uy = wy(1,j)*u(il, sy(1,j), kl) + wy(2,j)*u(il, sy(2,j), kl) + wy(3,j)*u(il, sy(3,j), kl)
+            uz = wz(1,k)*u(il, jl, sz(1,k)) + wz(2,k)*u(il, jl, sz(2,k)) + wz(3,k)*u(il, jl, sz(3,k))
+            vx = wx(1,i)*v(sx(1,i), jl, kl) + wx(2,i)*v(sx(2,i), jl, kl) + wx(3,i)*v(sx(3,i), jl, kl)
+            vy = wy(1,j)*v(il, sy(1,j), kl) + wy(2,j)*v(il, sy(2,j), kl) + wy(3,j)*v(il, sy(3,j), kl)
+            vz = wz(1,k)*v(il, jl, sz(1,k)) + wz(2,k)*v(il, jl, sz(2,k)) + wz(3,k)*v(il, jl, sz(3,k))
+            if (has_w) then
+               wxv = wx(1,i)*w(sx(1,i), jl, kl) + wx(2,i)*w(sx(2,i), jl, kl) + wx(3,i)*w(sx(3,i), jl, kl)
+               wyv = wy(1,j)*w(il, sy(1,j), kl) + wy(2,j)*w(il, sy(2,j), kl) + wy(3,j)*w(il, sy(3,j), kl)
+               wzv = wz(1,k)*w(il, jl, sz(1,k)) + wz(2,k)*w(il, jl, sz(2,k)) + wz(3,k)*w(il, jl, sz(3,k))
+               w0 = w(il, jl, kl)
+            else
+               wxv = 0.0_R8P ; wyv = 0.0_R8P ; wzv = 0.0_R8P ; w0 = 0.0_R8P
+            endif
+            u0 = u(il, jl, kl) ; v0 = v(il, jl, kl)
+            if (has_e) then
+               eps_v = eps_arr(il, jl, kl)
+            else
+               eps_v = OMEGA_EPS_DEF
+            endif
+            d(ii, jj, kk) = eval_vortex_op(op, ux, uy, uz, vx, vy, vz, wxv, wyv, wzv, u0, v0, w0, r_cyl, eps_v)
+         enddo
+      enddo
+   enddo
+   endsubroutine velocity_gradient_op
+
+   pure function eval_vortex_op(op, ux, uy, uz, vx, vy, vz, wx, wy, wz, u0, v0, w0, r_cyl, eps) result(res)
+   !< Evaluate velocity-gradient invariant `op` from the 9 components of grad(u) at one cell.
+   integer(I4P), intent(in) :: op !< Operator code OP_DIV .. OP_STRAIN_RATE.
+   real(R8P),    intent(in) :: ux, uy, uz, vx, vy, vz, wx, wy, wz !< Velocity gradient components.
+   real(R8P),    intent(in) :: u0, v0, w0, r_cyl, eps !< Velocity, cylindrical radius, Omega eps.
+   real(R8P)                :: res !< Scalar invariant.
+   real(R8P)                :: ox, oy, oz !< Vorticity components.
+   real(R8P)                :: s11, s22, s33, s12, s13, s23, o12, o13, o23, s2, o2 !< S and Omega tensors.
+   real(R8P)                :: m11, m22, m33, m12, m13, m23 !< Symmetric M = S^2 + Omega^2.
+   real(R8P)                :: q, b11, b22, b33, p2, p, inv_p, c11, c22, c33, c12, c13, c23, rv, phi, l1, l3 !< Eigen.
+   real(R8P), parameter     :: TWO_PI_3 = 2.0_R8P * acos(-1.0_R8P) / 3.0_R8P
+
+   select case (op)
+   case (OP_DIV)
+      res = ux + vy + wz
+   case (OP_DIV_AXI)
+      if (abs(r_cyl) <= 1.0e-14_R8P) then
+         res = ux + 2.0_R8P * vy
+      else
+         res = ux + vy + v0 / r_cyl
+      endif
+   case (OP_CURL_X)
+      res = wy - vz
+   case (OP_CURL_Y)
+      res = uz - wx
+   case (OP_CURL_Z)
+      res = vx - uy
+   case (OP_VORTICITY)
+      ox = wy - vz ; oy = uz - wx ; oz = vx - uy
+      res = sqrt(ox*ox + oy*oy + oz*oz)
+   case (OP_ENSTROPHY)
+      ox = wy - vz ; oy = uz - wx ; oz = vx - uy
+      res = 0.5_R8P * (ox*ox + oy*oy + oz*oz)
+   case (OP_HELICITY)
+      ox = wy - vz ; oy = uz - wx ; oz = vx - uy
+      res = u0*ox + v0*oy + w0*oz
+   case (OP_STRAIN_RATE, OP_Q_CRITERION, OP_OMEGA_CRIT, OP_LAMBDA2)
+      s11 = ux ; s22 = vy ; s33 = wz
+      s12 = 0.5_R8P * (uy + vx) ; s13 = 0.5_R8P * (uz + wx) ; s23 = 0.5_R8P * (vz + wy)
+      o12 = 0.5_R8P * (uy - vx) ; o13 = 0.5_R8P * (uz - wx) ; o23 = 0.5_R8P * (vz - wy)
+      if (op == OP_LAMBDA2) then
+         m11 = s11*s11 + s12*s12 + s13*s13 - o12*o12 - o13*o13
+         m22 = s12*s12 + s22*s22 + s23*s23 - o12*o12 - o23*o23
+         m33 = s13*s13 + s23*s23 + s33*s33 - o13*o13 - o23*o23
+         m12 = s12*(s11 + s22) + s13*s23 - o13*o23
+         m13 = s13*(s11 + s33) + s12*s23 + o12*o23
+         m23 = s23*(s22 + s33) + s12*s13 - o12*o13
+         q = (m11 + m22 + m33) / 3.0_R8P
+         b11 = m11 - q ; b22 = m22 - q ; b33 = m33 - q
+         p2 = (b11*b11 + b22*b22 + b33*b33 + 2.0_R8P*(m12*m12 + m13*m13 + m23*m23)) / 6.0_R8P
+         if (p2 <= 1.0e-60_R8P) then
+            res = q
+         else
+            p = sqrt(p2)
+            inv_p = 1.0_R8P / p
+            c11 = b11 * inv_p ; c22 = b22 * inv_p ; c33 = b33 * inv_p
+            c12 = m12 * inv_p ; c13 = m13 * inv_p ; c23 = m23 * inv_p
+            rv = 0.5_R8P * (c11*(c22*c33 - c23*c23) - c12*(c12*c33 - c23*c13) + c13*(c12*c23 - c22*c13))
+            rv = max(-1.0_R8P, min(1.0_R8P, rv))
+            phi = acos(rv) / 3.0_R8P
+            l1 = q + 2.0_R8P * p * cos(phi)
+            l3 = q + 2.0_R8P * p * cos(phi + TWO_PI_3)
+            res = 3.0_R8P * q - l1 - l3
+         endif
+      else
+         s2 = s11*s11 + s22*s22 + s33*s33 + 2.0_R8P*(s12*s12 + s13*s13 + s23*s23)
+         o2 = 2.0_R8P * (o12*o12 + o13*o13 + o23*o23)
+         if (op == OP_STRAIN_RATE) then
+            res = sqrt(2.0_R8P * s2)
+         elseif (op == OP_Q_CRITERION) then
+            res = 0.5_R8P * (o2 - s2)
+         else
+            res = o2 / (s2 + o2 + max(eps, 0.0_R8P))
+         endif
+      endif
+   case default
+      res = 0.0_R8P
+   endselect
+   endfunction eval_vortex_op
+
+   pure subroutine split_args(text, nargs, arg_lo, arg_hi, iostat, iomsg)
+   !< Split comma-separated operator arguments (respecting parentheses and quotes) into 1-based spans inside `text`.
+   character(len=*),              intent(in)  :: text      !< Argument list text.
+   integer(I4P),                  intent(out) :: nargs     !< Number of arguments.
+   integer(I4P),                  intent(out) :: arg_lo(4) !< Start offset per argument.
+   integer(I4P),                  intent(out) :: arg_hi(4) !< End offset per argument.
+   integer(I4P),                  intent(out) :: iostat    !< 0 on success.
+   character(len=:), allocatable, intent(out) :: iomsg     !< Error message.
+   character(len=1)                           :: quote     !< Active quote.
+   integer(I4P)                               :: i, s, lvl !< Counters.
+
+   iostat = 0_I4P ; iomsg = '' ; nargs = 0_I4P ; arg_lo = 0_I4P ; arg_hi = 0_I4P
+   if (len_trim(text) == 0) then
+      call fail('empty argument list', iostat, iomsg)
+      return
+   endif
+   quote = ' ' ; lvl = 0_I4P ; s = 1_I4P
+   do i = 1_I4P, len(text, kind=I4P)
+      if (quote /= ' ') then
+         if (text(i:i) == quote) quote = ' '
+         cycle
+      endif
+      select case (text(i:i))
+      case ('"', "'")
+         quote = text(i:i)
+      case ('(')
+         lvl = lvl + 1_I4P
+      case (')')
+         lvl = lvl - 1_I4P
+      case (',')
+         if (lvl == 0_I4P) then
+            if (nargs >= 4_I4P) then
+               call fail('at most 4 arguments supported', iostat, iomsg)
+               return
+            endif
+            nargs = nargs + 1_I4P
+            arg_lo(nargs) = s
+            arg_hi(nargs) = i - 1_I4P
+            if (len_trim(text(s:i - 1)) == 0) then
+               call fail('empty argument', iostat, iomsg)
+               return
+            endif
+            s = i + 1_I4P
+         endif
+      endselect
+   enddo
+   if (nargs >= 4_I4P) then
+      call fail('at most 4 arguments supported', iostat, iomsg)
+      return
+   endif
+   nargs = nargs + 1_I4P
+   arg_lo(nargs) = s
+   arg_hi(nargs) = len(text, kind=I4P)
+   if (len_trim(text(s:arg_hi(nargs))) == 0) call fail('empty argument', iostat, iomsg)
+   endsubroutine split_args
+
+   pure subroutine check_arity(op, nargs, iostat, iomsg)
+   !< Verify that operator `op` received a valid number of arguments.
+   integer(I4P),                  intent(in)  :: op, nargs !< Operator and argument count.
+   integer(I4P),                  intent(out) :: iostat    !< 0 on success.
+   character(len=:), allocatable, intent(out) :: iomsg     !< Error message.
+   integer(I4P)                               :: lo_a, hi_a !< Allowed range.
+
+   iostat = 0_I4P ; iomsg = ''
+   select case (op)
+   case (OP_DDX:OP_GRAD)
+      lo_a = 1_I4P ; hi_a = 1_I4P
+   case (OP_DIV_AXI)
+      lo_a = 2_I4P ; hi_a = 2_I4P
+   case (OP_CURL_X, OP_CURL_Y, OP_HELICITY)
+      lo_a = 3_I4P ; hi_a = 3_I4P
+   case (OP_OMEGA_CRIT)
+      lo_a = 2_I4P ; hi_a = 4_I4P
+   case default
+      lo_a = 2_I4P ; hi_a = 3_I4P
+   endselect
+   if (nargs < lo_a .or. nargs > hi_a) then
+      if (lo_a == hi_a) then
+         call fail(trim(OPERATORS(op))//' expects '//int_str(int(lo_a, I8P))//' argument(s), got '// &
+                   int_str(int(nargs, I8P)), iostat, iomsg)
+      else
+         call fail(trim(OPERATORS(op))//' expects '//int_str(int(lo_a, I8P))//' to '//int_str(int(hi_a, I8P))// &
+                   ' arguments, got '//int_str(int(nargs, I8P)), iostat, iomsg)
+      endif
+   endif
+   endsubroutine check_arity
+
+   subroutine expand_macros(text, mesh, known, use_symbols, out_text, iostat, iomsg)
+   !< Expand reusable field macros from `mesh%macro_names` (and script string variables in `known`) up to depth 16.
+   character(len=*),              intent(in)  :: text        !< Raw expression.
+   type(mesh_object),             intent(in)  :: mesh        !< Mesh with macros.
+   type(symbols_object),          intent(in)  :: known       !< Script symbols.
+   logical,                       intent(in)  :: use_symbols !< Whether script symbols were supplied.
+   character(len=:), allocatable, intent(out) :: out_text    !< Expanded expression.
+   integer(I4P),                  intent(out) :: iostat      !< 0 on success.
+   character(len=:), allocatable, intent(out) :: iomsg       !< Error message.
+   character(len=:), allocatable              :: cur, nxt, tok, rep !< Buffers.
+   character(len=1)                           :: quote       !< Active quote.
+   logical                                    :: changed, found, is_call !< Flags.
+   integer(I4P)                               :: pass, i, q, nx, m, nmac !< Counters.
+
+   iostat = 0_I4P ; iomsg = ''
+   cur = trim(text)
+   nmac = 0_I4P
+   if (allocated(mesh%macro_names)) nmac = size(mesh%macro_names, kind=I4P)
+   if (nmac == 0_I4P .and. .not. use_symbols) then
+      out_text = cur
+      return
+   endif
+   do pass = 1_I4P, 16_I4P
+      changed = .false.
+      nxt = ''
+      quote = ' '
+      i = 1_I4P
+      do while (i <= len(cur))
+         if (quote /= ' ') then
+            if (cur(i:i) == quote) quote = ' '
+            nxt = nxt//cur(i:i)
+            i = i + 1_I4P
+            cycle
+         endif
+         if (cur(i:i) == '"' .or. cur(i:i) == "'") then
+            quote = cur(i:i)
+            nxt = nxt//cur(i:i)
+            i = i + 1_I4P
+            cycle
+         endif
+         if (index(LETTERS, cur(i:i)) == 0) then
+            nxt = nxt//cur(i:i)
+            i = i + 1_I4P
+            cycle
+         endif
+         q = i
+         do while (q < len(cur))
+            if (index(NAME_CHARS, cur(q + 1:q + 1)) == 0) exit
+            q = q + 1_I4P
+         enddo
+         tok = cur(i:q)
+         nx = q + verify(cur(q + 1:)//'|', ' ')
+         is_call = .false.
+         if (nx <= len(cur)) is_call = cur(nx:nx) == '('
+         found = .false.
+         if (.not. is_call) then
+            do m = 1_I4P, nmac
+               if (trim(mesh%macro_names(m)) == tok) then
+                  rep = trim(mesh%macro_exprs(m))
+                  found = len_trim(rep) > 0
+                  exit
+               endif
+            enddo
+            if (.not. found .and. use_symbols) then
+               if (mesh%field_index(tok) == 0_I4P .and. .not. is_operator_name(tok)) then
+                  call known%string_of(tok, rep, found)
+                  if (found) found = len_trim(rep) > 0
+               endif
+            endif
+         endif
+         if (found) then
+            nxt = nxt//'('//trim(rep)//')'
+            changed = .true.
+         else
+            nxt = nxt//tok
+         endif
+         i = q + 1_I4P
+      enddo
+      cur = nxt
+      if (.not. changed) then
+         out_text = cur
+         return
+      endif
+   enddo
+   call fail('cyclic field macro expansion in '//trim(text), iostat, iomsg)
+   out_text = cur
+   endsubroutine expand_macros
+
+   pure function is_operator_name(tok) result(yes)
+   !< Whether `tok` is one of the built-in mesh operators.
+   character(len=*), intent(in) :: tok !< Identifier.
+   logical                      :: yes !< Match.
+   integer(I4P)                 :: k   !< Counter.
+
+   yes = .false.
+   do k = 1_I4P, size(OPERATORS, kind=I4P)
+      if (tok == trim(OPERATORS(k))) then
+         yes = .true.
+         return
+      endif
+   enddo
+   endfunction is_operator_name
 endmodule foresight_mesh_fields

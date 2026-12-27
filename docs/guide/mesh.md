@@ -146,6 +146,24 @@ call slice_field(mesh, 'ddx(rv/r) - ddy(ru/r)', plane, iostat=iostat, iomsg=ioms
 | `ddx(f)`, `ddy(f)`, `ddz(f)` | the derivative along an axis, 0 along a null one |
 | `grad(f)` | the magnitude of the gradient |
 | `laplacian(f)` | the sum of the second derivatives |
+| `div(u, v [, w])` | velocity divergence $\nabla\cdot\mathbf{u}$ |
+| `div_axi(u, v)` | axisymmetric divergence $\partial u/\partial x + \partial v/\partial r + v/r$ |
+| `curl_x(u, v, w)`, `curl_y(u, v, w)`, `curl_z(u, v [, w])` | vorticity components $\boldsymbol{\omega} = \nabla\times\mathbf{u}$ |
+| `vorticity(u, v [, w])`, `enstrophy(u, v [, w])` | $|\boldsymbol{\omega}|$ and $\frac{1}{2}|\boldsymbol{\omega}|^2$ |
+| `helicity(u, v, w)` | $\mathbf{u}\cdot\boldsymbol{\omega}$ |
+| `strain_rate(u, v [, w])` | strain-rate magnitude $\sqrt{2 S_{ij} S_{ij}}$ |
+| `q_criterion(u, v [, w])` | Hunt–Wray–Moin $Q = \frac{1}{2}(\|\Omega\|_F^2 - \|S\|_F^2)$ |
+| `lambda2(u, v [, w])` | Jeong–Hussain middle eigenvalue of $S^2 + \Omega^2$ |
+| `omega_criterion(u, v [, w [, eps]])` | Liu's $\Omega = \|\Omega\|_F^2 / (\|S\|_F^2 + \|\Omega\|_F^2 + \varepsilon)$ |
+
+All velocity-gradient operators evaluate all nine components of $\nabla\mathbf{u}$ in a single pass per block window
+(uniform, rectilinear, and curvilinear). Cell-centre coordinates `coord_x`, `coord_y`, `coord_z`, `coord_r` (and bare
+`x`, `y`, `z`, `r` when not shadowed by a mesh field or constant) are available in every expression. Reusable field
+macros can be defined with `mesh%set_macro('u', 'ru/r')` in Fortran or as string variables (`u = "ru/r"`) in scripts.
+
+<Plot name="cb_q_criterion_slice" svg :width="600" :height="520" />
+
+The Taylor–Green $Q$-criterion example is in the [cookbook](/manual/cookbook#q-criterion-slice-of-a-3d-vortex).
 
 `f` is any expression, operators included. Derivatives are centred differences, second order, taken on each block at its
 own spacing. They read the ghost layers: each operator around another uses one more. On a block without ghosts left the
