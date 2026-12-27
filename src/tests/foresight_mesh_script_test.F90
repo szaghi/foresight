@@ -19,7 +19,7 @@ type(xh5f_object)             :: checkpoint      !< The same files.
 type(mesh_object)             :: mesh            !< Their mesh.
 integer(I4P)                  :: iostat          !< Status.
 character(len=:), allocatable :: iomsg           !< Message.
-logical                       :: test_passed(27) !< Per-check outcome.
+logical                       :: test_passed(28) !< Per-check outcome.
 integer(I4P)                  :: ghosts(2, 3)    !< Ghosts.
 logical, allocatable          :: wanted(:)       !< Every block.
 real(R8P)                     :: v(5)            !< Values.
@@ -118,6 +118,11 @@ test_passed(11) = refused("mesh field 'f' slice z 0.3", 'how many ghost layers')
    test_passed(26) = iostat == 0_I4P .and. rows_of(TABLE, 0.1_R8P) == 5_I4P
    ! a plane of too many points
    test_passed(27) = refused("mesh ghosts 2 field 'f' slice z 0.3 points 100000", 'at most 16384')
+   ! 3D AMR line-of-sight integration and even/odd symmetry mirroring in scripts
+   call run('stats "'//FILE//'" mesh ghosts 2 field "f" los z mirror y even')
+   test_passed(28) = iostat == 0_I4P .and. nint(value('STATS_records')) == 512
+   call run('stats "'//FILE//'" mesh ghosts 2 field "f" los z mirror y odd')
+   test_passed(28) = test_passed(28) .and. iostat == 0_I4P .and. abs(value('STATS_min') + value('STATS_max')) < 1.0e-12_R8P
 
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'

@@ -9,7 +9,7 @@ program mesh_dump
 !< GHOSTS the ghost layers on every side, NULL the axes not varied (`z`, `none`). Not a test of the suite: built by hand
 !< with the objects of a tests mode, see check_mesh.py.
 use foresight_mesh, only : mesh_object
-use foresight_mesh_fields, only : line_field, slice_field
+use foresight_mesh_fields, only : line_field, los_field, slice_field
 use foresight_mesh_slice, only : mesh_line, mesh_plane
 use foresight_mesh_xh5f, only : xh5f_object
 use penf, only : I4P, R8P
@@ -66,6 +66,21 @@ case ('slice')
    else
       read(arg(8), *) p(1)
       call slice_field(mesh, trim(arg(6)), plane, index('xyz', trim(arg(7)), kind=I4P), p(1), iostat=iostat, iomsg=iomsg)
+   endif
+   if (iostat /= 0_I4P) call stop_on(iomsg)
+   write(unit) plane%n, plane%lo, plane%spacing, plane%values
+case ('los')
+   if (arg(7) == '') then
+      call los_field(mesh, trim(arg(6)), plane, iostat=iostat, iomsg=iomsg)
+   else
+      if (arg(8) /= '') then
+         call los_field(mesh, trim(arg(6)), plane, axis=index('xyz', trim(arg(7)), kind=I4P), &
+                        mirror_axis=index('xyz', trim(arg(8)), kind=I4P), &
+                        mirror_odd=(trim(arg(9)) == 'odd'), iostat=iostat, iomsg=iomsg)
+      else
+         call los_field(mesh, trim(arg(6)), plane, axis=index('xyz', trim(arg(7)), kind=I4P), &
+                        iostat=iostat, iomsg=iomsg)
+      endif
    endif
    if (iostat /= 0_I4P) call stop_on(iomsg)
    write(unit) plane%n, plane%lo, plane%spacing, plane%values

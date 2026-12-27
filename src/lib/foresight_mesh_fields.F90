@@ -20,8 +20,10 @@ use penf, only : I4P, I8P, R8P
 
 implicit none
 private
+public :: accumulate_plane_los
 public :: field_expression
 public :: line_field
+public :: los_field
 public :: paint_plane
 public :: sample_line
 public :: slice_field
@@ -1223,6 +1225,94 @@ contains
       enddo
    enddo
    endsubroutine paint_plane
+
+   subroutine los_field(mesh, field, plane, axis, points, mirror_axis, mirror_odd, iostat, iomsg)
+   !< Integrate `field` along line-of-sight `axis` across all AMR blocks (rank-invariant), optionally mirroring.
+   type(mesh_object),             intent(in)           :: mesh        !< Mesh.
+   character(len=*),              intent(in)           :: field       !< Field or expression.
+   type(mesh_plane),              intent(inout)        :: plane       !< Output LOS plane.
+   integer(I4P),                  intent(in), optional :: axis        !< Integration axis (1..3); optional for 2D.
+   integer(I4P),                  intent(in), optional :: points      !< Optional cap on pixels per axis.
+   integer(I4P),                  intent(in), optional :: mirror_axis !< Optional axis (1..3) to mirror about low face.
+   logical,                       intent(in), optional :: mirror_odd  !< Odd mirror symmetry (.false. = even).
+   integer(I4P),                  intent(out)          :: iostat      !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg       !< Error message.
+   type(field_expression)                              :: expression  !< Compiled field.
+
+   call plane%plan_los(mesh, axis, points, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   call expression%compile(field, mesh, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   call accumulate_plane_los(mesh, expression, plane, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   if (present(mirror_axis)) then
+      if (mirror_axis > 0_I4P) call plane%mirror(mirror_axis, mirror_odd, iostat, iomsg)
+   endif
+   endsubroutine los_field
+
+   subroutine accumulate_plane_los(mesh, expression, plane, iostat, iomsg, host)
+   !< Accumulate a compiled field onto a planned LOS plane in deterministic geometric block order (rank-invariant).
+   type(mesh_object),             intent(in)              :: mesh       !< Mesh.
+   type(field_expression),        intent(inout)           :: expression !< Compiled field.
+   type(mesh_plane),              intent(inout)           :: plane      !< Planned LOS plane.
+   integer(I4P),                  intent(out)             :: iostat     !< 0 on success.
+   character(len=:), allocatable, intent(out)             :: iomsg      !< Error message.
+   class(expression_host),        intent(inout), optional :: host       !< Interpreter.
+   real(R8P), allocatable                                 :: v(:,:,:)   !< Windowed block values.
+   integer(I4P)                                           :: v_lo(3), layers(2,3) !< Bounds, ghosts.
+   integer(I4P), allocatable                              :: order(:)   !< Deterministic block order.
+   integer(I4P)                                           :: nb, idx, b !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   nb = size(mesh%blocks, kind=I4P)
+   call sort_by_origin(mesh, order)
+   do idx = 1_I4P, nb
+      b = order(idx)
+      if (.not. plane%cut(b)) cycle
+      call expression%on_block_window(mesh, b, plane%window_los(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg, host)
+      if (iostat /= 0_I4P) return
+      call plane%accumulate_los(mesh%blocks(b), v, layers, v_lo=v_lo)
+   enddo
+   endsubroutine accumulate_plane_los
+
+   pure subroutine sort_by_origin(mesh, order)
+   !< Deterministic lexicographic sort of blocks by `(lo(3), lo(2), lo(1))` for bitwise rank-invariant LOS summation.
+   type(mesh_object),         intent(in)  :: mesh     !< Mesh.
+   integer(I4P), allocatable, intent(out) :: order(:) !< Sorted block indices.
+   integer(I4P)                           :: nb, i, j, key !< Counters.
+
+   nb = size(mesh%blocks, kind=I4P)
+   allocate(order(nb))
+   do i = 1_I4P, nb
+      order(i) = i
+   enddo
+   do i = 2_I4P, nb
+      key = order(i)
+      j = i - 1_I4P
+      do while (j >= 1_I4P)
+         if (origin_le(mesh%blocks(order(j))%lo, mesh%blocks(key)%lo)) exit
+         order(j + 1_I4P) = order(j)
+         j = j - 1_I4P
+      enddo
+      order(j + 1_I4P) = key
+   enddo
+   endsubroutine sort_by_origin
+
+   pure function origin_le(a, b) result(le)
+   !< Lexicographic `(z, y, x)` comparison with 1e-12 tie tolerance.
+   real(R8P), intent(in) :: a(3), b(3) !< Block corners.
+   logical               :: le         !< `a <= b`.
+   real(R8P), parameter  :: TOL = 1.0e-12_R8P
+
+   if (abs(a(3) - b(3)) > TOL) then
+      le = a(3) < b(3)
+   elseif (abs(a(2) - b(2)) > TOL) then
+      le = a(2) < b(2)
+   else
+      le = a(1) <= b(1) + TOL
+   endif
+   endfunction origin_le
 
    pure subroutine sort_coarse_to_fine(mesh, order)
    !< Order blocks by decreasing minimum spacing (coarse first, fine last) so OverlappingAMR fine patches always win.

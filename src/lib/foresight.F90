@@ -9,7 +9,7 @@ use foresight_fit, only : fit, fit_report, fit_result, fit_settings, model_funct
 use foresight_fingerprint, only : file_fingerprint
 use foresight_io_vtk, only : is_vtk_file, read_vtk, write_pvd, write_vtk
 use foresight_mesh, only : mesh_block, mesh_field, mesh_object
-use foresight_mesh_fields, only : line_field, slice_field
+use foresight_mesh_fields, only : line_field, los_field, slice_field
 use foresight_mesh_slice, only : mesh_line, mesh_plane
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
 use foresight_script, only : script_object
@@ -45,8 +45,9 @@ public :: stats_result
 public :: mesh_block
 public :: mesh_field
 public :: mesh_object
-! expose the values of a mesh on a plane and along a line
+! expose the values of a mesh on a plane, along a line, and by line-of-sight integration
 public :: line_field
+public :: los_field
 public :: mesh_line
 public :: mesh_plane
 public :: slice_field

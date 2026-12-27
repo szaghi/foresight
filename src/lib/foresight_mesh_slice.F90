@@ -47,10 +47,14 @@ type :: mesh_plane
    logical,   allocatable :: below(:)                !< Those it only touches, at their high face: painted first.
    real(R8P), allocatable :: values(:,:)             !< Values, NaN in no block.
    contains
-      procedure, pass(self) :: plan   !< Find the blocks cut and size the grid.
-      procedure, pass(self) :: paint  !< Add the values of a block.
-      procedure, pass(self) :: window !< Cells of a block the plane needs.
-      procedure, pass(self) :: x      !< Coordinates of the points along one of the plane's axes.
+      procedure, pass(self) :: plan           !< Find the blocks cut and size the grid.
+      procedure, pass(self) :: plan_los       !< Size the uniform finest grid for 3D line-of-sight integration.
+      procedure, pass(self) :: paint          !< Add the values of a block.
+      procedure, pass(self) :: accumulate_los !< Integrate a block along the LOS axis and upsample onto the grid.
+      procedure, pass(self) :: mirror         !< Reflect the plane about the low face of an axis (even or odd).
+      procedure, pass(self) :: window         !< Cells of a block the plane needs.
+      procedure, pass(self) :: window_los     !< Cells of a block needed for LOS integration + upsampling.
+      procedure, pass(self) :: x              !< Coordinates of the points along one of the plane's axes.
 endtype mesh_plane
 
 type :: mesh_line
@@ -853,4 +857,307 @@ contains
    iostat = 1_I4P
    iomsg = message
    endsubroutine fail
+
+   !--- 3D AMR line-of-sight integration & symmetry mirroring (Phase 4, step 4.2) --------------------------------------
+
+   pure subroutine plan_los(self, mesh, axis, points, iostat, iomsg)
+   !< Plan a uniform finest-spacing grid for 3D line-of-sight integration along `axis` (or 2D mesh projection).
+   class(mesh_plane),             intent(inout)        :: self   !< Plane.
+   type(mesh_object),             intent(in)           :: mesh   !< Mesh.
+   integer(I4P),                  intent(in), optional :: axis   !< Integration axis (1..3); optional for 2D.
+   integer(I4P),                  intent(in), optional :: points !< Optional cap on pixels per axis.
+   integer(I4P),                  intent(out)          :: iostat !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg  !< Error message.
+   integer(I4P)                                        :: nb, b, a, a1, a2, ndims, ncap, k, mult !< Counters.
+   real(R8P)                                           :: lo_all(3), hi_all(3), h(3), span(2) !< Geometry.
+
+   iostat = 0_I4P
+   iomsg = ''
+   if (.not. allocated(mesh%blocks)) then
+      call fail('the mesh has no blocks', iostat, iomsg)
+      return
+   endif
+   nb = size(mesh%blocks, kind=I4P)
+   if (nb == 0_I4P) then
+      call fail('the mesh has no blocks', iostat, iomsg)
+      return
+   endif
+   ndims = count(.not. mesh%null_axis, kind=I4P)
+   if (ndims < 2_I4P) then
+      call fail('los: a 1D mesh has no 2D image', iostat, iomsg)
+      return
+   endif
+   if (ndims == 2_I4P) then
+      self%flat = .true.
+      self%normal = 0_I4P
+      do a = 1_I4P, 3_I4P
+         if (mesh%null_axis(a)) self%normal = a
+      enddo
+   else
+      self%flat = .false.
+      if (.not. present(axis)) then
+         call fail('los: a 3D mesh needs an integration axis (x, y or z)', iostat, iomsg)
+         return
+      endif
+      if (axis < 1_I4P .or. axis > 3_I4P) then
+         call fail('los: axis must be 1, 2 or 3', iostat, iomsg)
+         return
+      endif
+      self%normal = axis
+   endif
+   k = 0_I4P
+   do a = 1_I4P, 3_I4P
+      if (a == self%normal) cycle
+      k = k + 1_I4P
+      self%axes(k) = a
+   enddo
+   a1 = self%axes(1) ; a2 = self%axes(2)
+
+   lo_all = huge(1.0_R8P)
+   hi_all = -huge(1.0_R8P)
+   h = huge(1.0_R8P)
+   do b = 1_I4P, nb
+      if (mesh%blocks(b)%kind == BLOCK_CURVILINEAR) then
+         call fail('los: curvilinear blocks are not supported for line-of-sight integration', iostat, iomsg)
+         return
+      endif
+      lo_all = min(lo_all, mesh%blocks(b)%lo)
+      hi_all = max(hi_all, mesh%blocks(b)%hi)
+      h = min(h, mesh%blocks(b)%spacing)
+   enddo
+   self%position = 0.5_R8P * (lo_all(self%normal) + hi_all(self%normal))
+   self%lo = [lo_all(a1), lo_all(a2)]
+   self%spacing = [h(a1), h(a2)]
+   span = [hi_all(a1) - lo_all(a1), hi_all(a2) - lo_all(a2)]
+   self%n = max(1_I4P, nint(span / self%spacing, I4P))
+   if (present(points)) then
+      ncap = points
+      if (ncap > 0_I4P .and. maxval(self%n) > ncap) then
+         mult = (maxval(self%n) + ncap - 1_I4P) / ncap
+         self%spacing = self%spacing * real(mult, R8P)
+         self%n = max(1_I4P, nint(span / self%spacing, I4P))
+      endif
+   endif
+   if (allocated(self%cut)) deallocate(self%cut)
+   if (allocated(self%below)) deallocate(self%below)
+   if (allocated(self%values)) deallocate(self%values)
+   allocate(self%cut(nb), self%below(nb), self%values(self%n(1), self%n(2)))
+   self%cut = .true.
+   self%below = .false.
+   self%values = 0.0_R8P
+   endsubroutine plan_los
+
+   pure function window_los(self, block) result(w)
+   !< Stored cells of `block` needed for LOS integration (interior along normal, interior + 1 ghost along image axes).
+   class(mesh_plane), intent(in) :: self   !< Planned LOS plane.
+   type(mesh_block),  intent(in) :: block  !< Block.
+   integer(I4P)                  :: w(2,3) !< First and last stored cell per axis.
+   integer(I4P)                  :: st(3), a, k !< Stored counts, axis.
+
+   st = block%stored()
+   do a = 1_I4P, 3_I4P
+      if (a == self%normal) then
+         if (self%flat) then
+            k = block%middle(a)
+            w(1, a) = k ; w(2, a) = k
+         else
+            w(1, a) = block%ghosts(1, a) + 1_I4P
+            w(2, a) = block%ghosts(1, a) + block%cells(a)
+         endif
+      else
+         w(1, a) = max(1_I4P, block%ghosts(1, a))
+         w(2, a) = min(st(a), block%ghosts(1, a) + block%cells(a) + 1_I4P)
+      endif
+   enddo
+   endfunction window_los
+
+   pure subroutine accumulate_los(self, block, v, layers, v_lo)
+   !< Integrate `v` on `block` along `self%normal` and add its 2nd-order upsampled contribution to `self%values`.
+   class(mesh_plane), intent(inout)        :: self        !< LOS plane.
+   type(mesh_block),  intent(in)           :: block       !< Block.
+   real(R8P),         intent(in)           :: v(:,:,:)    !< Field values (full block or compact window).
+   integer(I4P),      intent(in)           :: layers(2,3) !< Valid ghost layers of `v`.
+   integer(I4P),      intent(in), optional :: v_lo(3)     !< Block index of `v(1,1,1)`.
+   integer(I4P)                            :: off(3), sh(3), a1, a2, an, nc1, nc2, k0, k1 !< Indexing.
+   integer(I4P)                            :: lo1, hi1, lo2, hi2, i1, i2, iv, jv, kv, ic(3), m, c, nb !< Loop vars.
+   integer(I4P)                            :: rep1, rep2, i0, j0, nx_b, p1, p2, s1, s2 !< Upsampling.
+   real(R8P), allocatable                  :: slab(:,:), u1(:,:) !< Integrated 2D slab (0:nc1+1, 0:nc2+1) & pass-1.
+   real(R8P)                               :: dm, t, wt, x1, x2, r1, r2, s1r, s2r !< Weights & coords.
+   logical                                 :: exact_amr   !< Exact integer AMR upsampling ratio.
+
+   off = 0_I4P
+   if (present(v_lo)) off = v_lo - 1_I4P
+   sh = shape(v, kind=I4P)
+   a1 = self%axes(1) ; a2 = self%axes(2) ; an = self%normal
+   nc1 = block%cells(a1) ; nc2 = block%cells(a2)
+   if (self%flat) then
+      k0 = block%middle(an) ; k1 = k0
+   else
+      k0 = block%ghosts(1, an) + 1_I4P
+      k1 = block%ghosts(1, an) + block%cells(an)
+   endif
+   ! Available valid index range in `v` along image axes
+   lo1 = max(off(a1) + 1_I4P, block%ghosts(1, a1) + 1_I4P - layers(1, a1))
+   hi1 = min(off(a1) + sh(a1), block%ghosts(1, a1) + block%cells(a1) + layers(2, a1))
+   lo2 = max(off(a2) + 1_I4P, block%ghosts(1, a2) + 1_I4P - layers(1, a2))
+   hi2 = min(off(a2) + sh(a2), block%ghosts(1, a2) + block%cells(a2) + layers(2, a2))
+
+   allocate(slab(0:nc1 + 1_I4P, 0:nc2 + 1_I4P))
+   slab = 0.0_R8P
+   do m = k0, k1
+      if (self%flat) then
+         dm = 1.0_R8P
+      elseif (block%kind == BLOCK_RECTILINEAR) then
+         dm = block%nodes(m + 1_I4P, an) - block%nodes(m, an)
+      else
+         dm = block%spacing(an)
+      endif
+      ic(an) = m - off(an)
+      do i2 = 0_I4P, nc2 + 1_I4P
+         jv = min(max(block%ghosts(1, a2) + i2, lo2), hi2)
+         ic(a2) = jv - off(a2)
+         do i1 = 0_I4P, nc1 + 1_I4P
+            iv = min(max(block%ghosts(1, a1) + i1, lo1), hi1)
+            ic(a1) = iv - off(a1)
+            slab(i1, i2) = slab(i1, i2) + v(ic(1), ic(2), ic(3)) * dm
+         enddo
+      enddo
+   enddo
+
+   ! Check if exact integer upsampling applies (uniform/AMR blocks at finest grid -> shadowgraph.py parity!)
+   exact_amr = block%kind /= BLOCK_RECTILINEAR
+   if (exact_amr) then
+      r1 = block%spacing(a1) / self%spacing(1)
+      r2 = block%spacing(a2) / self%spacing(2)
+      rep1 = max(1_I4P, nint(r1, I4P))
+      rep2 = max(1_I4P, nint(r2, I4P))
+      exact_amr = abs(r1 - real(rep1, R8P)) <= 1.0e-6_R8P * max(1.0_R8P, r1) .and. &
+                  abs(r2 - real(rep2, R8P)) <= 1.0e-6_R8P * max(1.0_R8P, r2)
+   endif
+
+   if (exact_amr) then
+      i0 = nint((block%lo(a1) - self%lo(1)) / self%spacing(1), I4P)
+      j0 = nint((block%lo(a2) - self%lo(2)) / self%spacing(2), I4P)
+      nx_b = nc1 * rep1
+      allocate(u1(nx_b, 0:nc2 + 1_I4P))
+      ! Pass 1: linear upsampling along axis 1 (exact match to shadowgraph.py upsample)
+      if (rep1 == 1_I4P) then
+         u1(1:nc1, :) = slab(1:nc1, :)
+      else
+         do i2 = 0_I4P, nc2 + 1_I4P
+            do c = 1_I4P, nc1
+               do m = 0_I4P, rep1 - 1_I4P
+                  t = (real(m, R8P) + 0.5_R8P) / real(rep1, R8P) - 0.5_R8P
+                  nb = merge(c + 1_I4P, c - 1_I4P, t > 0.0_R8P)
+                  wt = abs(t)
+                  u1((c - 1_I4P) * rep1 + m + 1_I4P, i2) = (1.0_R8P - wt) * slab(c, i2) + wt * slab(nb, i2)
+               enddo
+            enddo
+         enddo
+      endif
+      ! Pass 2: linear upsampling along axis 2 and accumulation into self%values
+      if (rep2 == 1_I4P) then
+         do c = 1_I4P, nc2
+            kv = j0 + c
+            if (kv < 1_I4P .or. kv > self%n(2)) cycle
+            do i1 = 1_I4P, nx_b
+               p1 = i0 + i1
+               if (p1 >= 1_I4P .and. p1 <= self%n(1)) self%values(p1, kv) = self%values(p1, kv) + u1(i1, c)
+            enddo
+         enddo
+      else
+         do c = 1_I4P, nc2
+            do m = 0_I4P, rep2 - 1_I4P
+               kv = j0 + (c - 1_I4P) * rep2 + m + 1_I4P
+               if (kv < 1_I4P .or. kv > self%n(2)) cycle
+               t = (real(m, R8P) + 0.5_R8P) / real(rep2, R8P) - 0.5_R8P
+               nb = merge(c + 1_I4P, c - 1_I4P, t > 0.0_R8P)
+               wt = abs(t)
+               do i1 = 1_I4P, nx_b
+                  p1 = i0 + i1
+                  if (p1 >= 1_I4P .and. p1 <= self%n(1)) then
+                     self%values(p1, kv) = self%values(p1, kv) + (1.0_R8P - wt) * u1(i1, c) + wt * u1(i1, nb)
+                  endif
+               enddo
+            enddo
+         enddo
+      endif
+   else
+      ! General fallback (coarsened by `points` cap or rectilinear): bilinear cell-centre sampling per target pixel
+      do p2 = 1_I4P, self%n(2)
+         x2 = self%lo(2) + (real(p2, R8P) - 0.5_R8P) * self%spacing(2)
+         if (x2 < block%lo(a2) - ROUND_OFF * block%spacing(a2) .or. &
+             x2 > block%hi(a2) + ROUND_OFF * block%spacing(a2)) cycle
+         call find_cell(block, a2, x2, min(layers(:, a2), 1_I4P), i2, s2, r2)
+         i2 = min(max(i2 - block%ghosts(1, a2), 0_I4P), nc2 + 1_I4P)
+         s2 = min(max(s2 - block%ghosts(1, a2), 0_I4P), nc2 + 1_I4P)
+         do p1 = 1_I4P, self%n(1)
+            x1 = self%lo(1) + (real(p1, R8P) - 0.5_R8P) * self%spacing(1)
+            if (x1 < block%lo(a1) - ROUND_OFF * block%spacing(a1) .or. &
+                x1 > block%hi(a1) + ROUND_OFF * block%spacing(a1)) cycle
+            call find_cell(block, a1, x1, min(layers(:, a1), 1_I4P), i1, s1, r1)
+            i1 = min(max(i1 - block%ghosts(1, a1), 0_I4P), nc1 + 1_I4P)
+            s1 = min(max(s1 - block%ghosts(1, a1), 0_I4P), nc1 + 1_I4P)
+            self%values(p1, p2) = self%values(p1, p2) + &
+               (1.0_R8P - r1) * ((1.0_R8P - r2) * slab(i1, i2) + r2 * slab(i1, s2)) + &
+               r1             * ((1.0_R8P - r2) * slab(s1, i2) + r2 * slab(s1, s2))
+         enddo
+      enddo
+   endif
+   endsubroutine accumulate_los
+
+   pure subroutine mirror(self, axis, odd, iostat, iomsg)
+   !< Reflect the plane about the low face of `axis` (must be one of `self%axes`); `odd=.true.` negates mirrored half.
+   class(mesh_plane),             intent(inout)        :: self   !< Plane.
+   integer(I4P),                  intent(in)           :: axis   !< Mesh axis (1=x, 2=y, 3=z) to mirror across.
+   logical,                       intent(in), optional :: odd    !< Odd reflection (negate mirrored half); default even.
+   integer(I4P),                  intent(out), optional :: iostat !< 0 on success.
+   character(len=:), allocatable, intent(out), optional :: iomsg  !< Error message.
+   real(R8P), allocatable                              :: full(:,:) !< Mirrored values.
+   real(R8P)                                           :: sgn    !< +1 even, -1 odd.
+   integer(I4P)                                        :: k, n1, n2, i, j !< Counters.
+
+   if (present(iostat)) iostat = 0_I4P
+   if (present(iomsg)) iomsg = ''
+   if (.not. allocated(self%values)) then
+      if (present(iostat)) iostat = 1_I4P
+      if (present(iomsg)) iomsg = 'mirror: plane has no values'
+      return
+   endif
+   k = 0_I4P
+   if (axis == self%axes(1)) k = 1_I4P
+   if (axis == self%axes(2)) k = 2_I4P
+   if (k == 0_I4P) then
+      if (present(iostat)) iostat = 1_I4P
+      if (present(iomsg)) iomsg = 'mirror: axis '//AXIS_NAME(min(max(axis, 1_I4P), 3_I4P))//' is not an axis of the plane'
+      return
+   endif
+   sgn = 1.0_R8P
+   if (present(odd)) then
+      if (odd) sgn = -1.0_R8P
+   endif
+   n1 = self%n(1) ; n2 = self%n(2)
+   if (k == 1_I4P) then
+      allocate(full(2_I4P * n1, n2))
+      do j = 1_I4P, n2
+         do i = 1_I4P, n1
+            full(i, j) = sgn * self%values(n1 - i + 1_I4P, j)
+            full(n1 + i, j) = self%values(i, j)
+         enddo
+      enddo
+      self%lo(1) = self%lo(1) - real(n1, R8P) * self%spacing(1)
+      self%n(1) = 2_I4P * n1
+   else
+      allocate(full(n1, 2_I4P * n2))
+      do j = 1_I4P, n2
+         do i = 1_I4P, n1
+            full(i, j) = sgn * self%values(i, n2 - j + 1_I4P)
+            full(i, n2 + j) = self%values(i, j)
+         enddo
+      enddo
+      self%lo(2) = self%lo(2) - real(n2, R8P) * self%spacing(2)
+      self%n(2) = 2_I4P * n2
+   endif
+   call move_alloc(full, self%values)
+   endsubroutine mirror
 endmodule foresight_mesh_slice

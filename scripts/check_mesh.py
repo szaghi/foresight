@@ -182,8 +182,38 @@ def check_script(adam: str, command: str, run: str, g: int) -> int:
     return int(status)
 
 
+def check_los(adam: str, command: str, work: str) -> int:
+    """Step 4.2: 3D AMR LOS laplacian(r), grad(r), ddy(r) + mirror parity <= 1e-12 vs shadowgraph.py, rank-invariant."""
+    sg = shadowgraph_module(adam)
+    out, status = Path(work), 0
+    sigma, ngc, nc = 0.18, 2, 12
+    sg.write_synthetic(out / "los1", 1, sigma, ngc, nc)
+    sg.write_synthetic(out / "los4", 4, sigma, ngc, nc)
+    ckpt1 = str(out / "los1/blob-000000000-proc000000.h5")
+    ckpt4 = str(out / "los4/blob-000000000-proc000000.h5")
+    for kind, field, mir in (
+        ("shadowgraph", "laplacian(r)", ""),
+        ("schlieren", "grad(r)", ""),
+        ("schlieren-y", "ddy(r)", ""),
+        ("density", "r", "y"),
+    ):
+        want, ext, _ = sg.image_of_run(out / "los4", 0, kind, "z", [mir] if mir else [])
+        extra = ["z", mir] if mir else ["z"]
+        got1, lo1, _ = slice_of(run_dump(command, out / "los1.bin", "los", ckpt1, ngc, "none", field, *extra))
+        got4, lo4, _ = slice_of(run_dump(command, out / "los4.bin", "los", ckpt4, ngc, "none", field, *extra))
+        err = float(np.abs(got4 - want).max() / max(np.abs(want).max(), 1e-30)) if got4.shape == want.shape else np.inf
+        rank_diff = int(got1.tobytes() != got4.tobytes())
+        ok = err <= 1e-12 and rank_diff == 0 and np.allclose(lo4, (ext[0], ext[2]))
+        status |= not ok
+        print(f"{'ok  ' if ok else 'FAIL'} los {field}{' mirror '+mir if mir else ''}: {got4.shape[0]}x{got4.shape[1]}, "
+              f"max rel diff {err:.2e} vs shadowgraph.py, rank1-vs-rank4 diffs {rank_diff}")
+    return int(status)
+
+
 def main() -> int:
     """Entry point."""
+    if len(sys.argv) == 5 and sys.argv[1] == "los":
+        return check_los(sys.argv[2], sys.argv[3], sys.argv[4])
     if len(sys.argv) == 6 and sys.argv[1] == "script":
         return check_script(sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]))
     if len(sys.argv) == 7 and sys.argv[1] == "reference":

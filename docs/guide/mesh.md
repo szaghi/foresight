@@ -130,6 +130,32 @@ call fig%plot(line%p(1,:), line%values, title='density at y = 0.25')      ! or a
 The values are interpolated as in a slice, along the three axes. `points` is their number, by default one per finest cell
 crossed. A point outside the mesh is NaN, a gap in the curve. The coordinate along a null axis does not count.
 
+## Line-of-sight integration and symmetry mirroring
+
+Optical flow visualizations (shadowgraph, schlieren, interferogram) of 3D flows integrate a density derivative along a
+line of sight across all AMR blocks. `los_field` integrates any derived expression along `axis` (`1=x, 2=y, 3=z`),
+upsamples coarse blocks onto the finest grid with second-order linear interpolation, accumulates blocks in deterministic
+geometric order (bitwise invariant to MPI rank count), and optionally mirrors the plane about the low face of a symmetry
+axis (`mirror_odd=.false.` for even reflection, `.true.` for odd reflection):
+
+```fortran
+use foresight, only : los_field, mesh_plane
+type(mesh_plane) :: plane
+
+call los_field(mesh, 'grad(rho)', plane, axis=3_I4P, mirror_axis=2_I4P, iostat=iostat, iomsg=iomsg)
+! or call plane%mirror(2_I4P, odd=.true.) on any slice or LOS plane
+```
+
+In scripts, use `los AXIS` in place of `slice AXIS POS`, and optionally `mirror AXIS [even|odd]`:
+
+```gnuplot
+plot 'run-000008000-proc000000.h5' mesh ghosts 2 field 'laplacian(r)' los z mirror y even
+```
+
+<Plot name="cb_los_schlieren" svg :width="620" :height="520" />
+
+The 3D AMR line-of-sight example is in the [cookbook](/manual/cookbook#line-of-sight-amr-schlieren-and-mirroring).
+
 ## Derived fields
 
 What is drawn is rarely what the solver stores. Wherever a field is asked for, an expression of

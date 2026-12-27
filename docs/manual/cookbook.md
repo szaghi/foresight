@@ -2403,3 +2403,13 @@ Evaluate `q_criterion(u, v, w)` in a single pass on a 3D Taylor–Green velocity
 <<< @/examples/snippets/cb_q_criterion_slice-qcriterion.f90{fortran}
 
 <Plot name="cb_q_criterion_slice" svg :width="600" :height="520" />
+
+### Line-of-sight AMR schlieren and mirroring
+
+Integrate `grad(rho)` along the $z$-axis across a 2-level 3D AMR symmetry-half mesh with `los_field` and reflect it
+evenly about $y = 0$. See
+[Line-of-sight integration and symmetry mirroring](/guide/mesh#line-of-sight-integration-and-symmetry-mirroring).
+
+<<< @/examples/snippets/cb_los_schlieren-los.f90{fortran}
+
+<Plot name="cb_los_schlieren" svg :width="620" :height="520" />

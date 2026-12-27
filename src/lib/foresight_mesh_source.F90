@@ -23,7 +23,7 @@ use foresight_expression, only : expression_host, symbols_object, value_object
 use foresight_format, only : int_str
 use foresight_io_vtk, only : is_vtk_file, read_vtk
 use foresight_mesh, only : mesh_object
-use foresight_mesh_fields, only : field_expression, paint_plane, sample_line
+use foresight_mesh_fields, only : accumulate_plane_los, field_expression, paint_plane, sample_line
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
 use foresight_tokens, only : token_object, TOKEN_COMMA, TOKEN_STRING
@@ -50,8 +50,12 @@ type :: mesh_item
    logical                       :: null_axis(3) = .false. !< Axes the run does not vary along.
    logical                       :: has_null = .false.    !< They are given.
    integer(I4P)                  :: show = SHOW_SLICE     !< SHOW_SLICE, SHOW_LINE, SHOW_CONTOUR.
-   integer(I4P)                  :: normal = 0_I4P        !< Axis normal to the slice, 0 if not given.
+   logical                       :: is_los = .false.      !< Line-of-sight integration along `normal`.
+   integer(I4P)                  :: normal = 0_I4P        !< Axis normal to slice or LOS axis, 0 if not given.
    real(R8P)                     :: position = 0.0_R8P    !< Position along it.
+   integer(I4P)                  :: nmirrors = 0_I4P      !< Number of mirror reflections (0..2).
+   integer(I4P)                  :: mirror_axes(2) = 0_I4P !< Axes to mirror across (1..3).
+   logical                       :: mirror_odd(2) = .false. !< Odd parity per mirror axis.
    real(R8P)                     :: ends(3,2) = 0.0_R8P   !< Ends of the line.
    integer(I4P)                  :: points = 0_I4P        !< Points along an axis or the line, 0 if not given.
    type(contour_object)          :: contour               !< Levels.
@@ -92,7 +96,11 @@ contains
    iomsg = ''
    self%field = ''
    self%show = SHOW_SLICE
+   self%is_los = .false.
    self%normal = 0_I4P
+   self%nmirrors = 0_I4P
+   self%mirror_axes = 0_I4P
+   self%mirror_odd = .false.
    self%points = 0_I4P
    self%has_step = .false.
    n = size(tokens, kind=I4P)
@@ -101,7 +109,7 @@ contains
       if (tokens(i)%kind == TOKEN_COMMA .or. tokens(i)%kind == TOKEN_STRING) exit
       word = tokens(i)%text
       select case (word)
-      case ('step', 'ghosts', 'null', 'field', 'slice', 'line', 'contour', 'points')
+      case ('step', 'ghosts', 'null', 'field', 'slice', 'los', 'mirror', 'line', 'contour', 'points')
       case default
          exit
       endselect
@@ -161,6 +169,7 @@ contains
             if (found) self%field = word
          endif
       case ('slice')
+         self%is_los = .false.
          self%normal = index('xyz', value, kind=I4P)
          if (len(value) /= 1 .or. self%normal == 0_I4P) then
             call fail('mesh: slice takes an axis, x, y or z, and a position, not '//value, iostat, iomsg)
@@ -178,6 +187,34 @@ contains
             return
          endif
          self%position = v(1)
+      case ('los')
+         self%is_los = .true.
+         self%normal = index('xyz', value, kind=I4P)
+         if (len(value) /= 1 .or. self%normal == 0_I4P) then
+            call fail('mesh: los takes an integration axis, x, y or z, not '//value, iostat, iomsg)
+            return
+         endif
+      case ('mirror')
+         a = index('xyz', value, kind=I4P)
+         if (len(value) /= 1 .or. a == 0_I4P) then
+            call fail('mesh: mirror takes an axis, x, y or z, not '//value, iostat, iomsg)
+            return
+         endif
+         if (self%nmirrors >= 2_I4P) then
+            call fail('mesh: at most two mirror axes supported', iostat, iomsg)
+            return
+         endif
+         self%nmirrors = self%nmirrors + 1_I4P
+         self%mirror_axes(self%nmirrors) = a
+         self%mirror_odd(self%nmirrors) = .false.
+         if (i < n) then
+            if (tokens(i + 1_I4P)%text == 'even') then
+               i = i + 1_I4P
+            elseif (tokens(i + 1_I4P)%text == 'odd') then
+               self%mirror_odd(self%nmirrors) = .true.
+               i = i + 1_I4P
+            endif
+         endif
       case ('line')
          self%show = SHOW_LINE
          self%ends = 0.0_R8P
@@ -310,13 +347,29 @@ contains
          call fail('mesh: points: at most '//int_str(int(MOST_PLANE, I8P))//' along an axis of a plane', iostat, iomsg)
          return
       endif
-      if (self%normal > 0_I4P) then
-         call plane%plan(mesh, self%normal, self%position, points, iostat, iomsg)
+      if (self%is_los) then
+         if (self%points > 0_I4P) then
+            call plane%plan_los(mesh, self%normal, points, iostat, iomsg)
+         else
+            call plane%plan_los(mesh, self%normal, iostat=iostat, iomsg=iomsg)
+         endif
+         if (iostat == 0_I4P .and. .not. vtk_source) call self%checkpoint%load(mesh, expression%needs(), plane%cut, iostat, iomsg)
+         if (iostat == 0_I4P) call accumulate_plane_los(mesh, expression, plane, iostat, iomsg, host)
       else
-         call plane%plan(mesh, points=points, iostat=iostat, iomsg=iomsg)
+         if (self%normal > 0_I4P) then
+            call plane%plan(mesh, self%normal, self%position, points, iostat, iomsg)
+         else
+            call plane%plan(mesh, points=points, iostat=iostat, iomsg=iomsg)
+         endif
+         if (iostat == 0_I4P .and. .not. vtk_source) call self%checkpoint%load(mesh, expression%needs(), plane%cut, iostat, iomsg)
+         if (iostat == 0_I4P) call paint_plane(mesh, expression, plane, iostat, iomsg, host)
       endif
-      if (iostat == 0_I4P .and. .not. vtk_source) call self%checkpoint%load(mesh, expression%needs(), plane%cut, iostat, iomsg)
-      if (iostat == 0_I4P) call paint_plane(mesh, expression, plane, iostat, iomsg, host)
+      if (iostat == 0_I4P) then
+         do vtk_step = 1_I4P, self%nmirrors
+            call plane%mirror(self%mirror_axes(vtk_step), self%mirror_odd(vtk_step), iostat, iomsg)
+            if (iostat /= 0_I4P) exit
+         enddo
+      endif
       if (iostat == 0_I4P) then
          if (self%show == SHOW_CONTOUR) then
             call contour_rows(plane, self%contour, self%rows)

@@ -11,7 +11,7 @@ use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight_mesh, only : BLOCK_UNIFORM, mesh_object
 use foresight_expression, only : symbols_object
-use foresight_mesh_fields, only : field_expression, line_field, slice_field
+use foresight_mesh_fields, only : field_expression, line_field, los_field, slice_field
 use foresight_mesh_slice, only : mesh_line, mesh_plane
 use foresight_mesh_xh5f, only : find_step, rank_file, STEP_LAST, xh5f_object
 use hdfor, only : hdf5_error, hdf5_file
@@ -37,7 +37,7 @@ type(mesh_object)             :: mesh           !< Mesh.
 type(mesh_object)             :: bad            !< A mesh with a fault.
 integer(I4P)                  :: iostat          !< Status.
 character(len=:), allocatable :: iomsg           !< Message.
-logical                       :: test_passed(54) !< Per-check outcome.
+logical                       :: test_passed(57) !< Per-check outcome.
 character(len=:), allocatable :: found_file      !< Checkpoint found by find_step.
 integer(I8P)                  :: found_step      !< Iteration found by find_step.
 real(R8P)                     :: q(8, 8, 8)     !< A field.
@@ -395,6 +395,12 @@ test_passed(52) = check_curvilinear_slice()
 test_passed(53) = check_curvilinear_ops()
 ! Step 3.4: windowed compact on_block_window parity with on_block and OverlappingAMR fine-over-coarse priority
 test_passed(54) = check_windowed_amr()
+! Step 4.2: 3D AMR line-of-sight integration (analytic Gaussian + rank-order bitwise invariance)
+test_passed(55) = check_los_3d()
+! Step 4.2: even and odd symmetry mirroring on slices and LOS planes
+test_passed(56) = check_mirror_parity()
+! Step 4.2: script `los AXIS` and `mirror AXIS [even|odd]` parsing & execution
+test_passed(57) = check_los_errors()
 
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'
@@ -1148,4 +1154,93 @@ contains
    ! Center (0.5, 0.5) must be 2.0 (fine), corner (0.1, 0.1) must be 1.0 (coarse)
    yes = abs(pl%values(8, 8) - 2.0_R8P) <= 1.0e-12_R8P .and. abs(pl%values(2, 2) - 1.0_R8P) <= 1.0e-12_R8P
    endfunction check_windowed_amr
+
+   function check_los_3d() result(yes)
+   !< Verify 3D AMR line-of-sight integration on a 2-level Gaussian: exact analytic integral + bitwise block-order invariance.
+   logical                       :: yes
+   type(mesh_object)             :: m1, m2
+   type(mesh_plane)              :: p1, p2, plap
+   integer(I4P)                  :: nb, b, ios, i, j, k
+   real(R8P), allocatable        :: xs(:), ys(:)
+   real(R8P)                     :: s2, n2, ex_v, err_g, err_ord, z_int, x, y
+   real(R8P), parameter          :: SQRT_PI = sqrt(acos(-1.0_R8P))
+   character(len=:), allocatable :: msg
+
+   yes = .false.
+   call two_levels(m1, NG, 8_I4P)
+   ! Build m2 with exact same 15 blocks in REVERSED order (simulating different MPI rank decomposition)
+   nb = size(m1%blocks, kind=I4P)
+   call m2%init(nb, ['f', 'h', 'g'])
+   do b = 1_I4P, nb
+      associate(sb => m1%blocks(nb - b + 1_I4P))
+         call m2%set_block(b, trim(sb%name), sb%lo, sb%spacing, sb%cells, sb%ghosts, sb%level, iostat=ios, iomsg=msg)
+         call m2%set_field(b, 'f', sb%fields(1)%v, ios, msg)
+         call m2%set_field(b, 'h', sb%fields(2)%v, ios, msg)
+         call m2%set_field(b, 'g', sb%fields(3)%v, ios, msg)
+      endassociate
+   enddo
+   call los_field(m1, 'g', p1, axis=3_I4P, iostat=ios, iomsg=msg)
+   if (ios /= 0_I4P) return
+   call los_field(m2, 'g', p2, axis=3_I4P, iostat=ios, iomsg=msg)
+   if (ios /= 0_I4P) return
+   ! Bitwise invariance to block order
+   err_ord = maxval(abs(p1%values - p2%values))
+   ! Analytic integral of gaussian(x,y,z) = exp(-((x-0.3)^2+(y-0.35)^2+(z-0.3)^2)/0.25^2) over z in [0, 1]:
+   z_int = 0.125_R8P * SQRT_PI * (erf(0.7_R8P / 0.25_R8P) + erf(0.3_R8P / 0.25_R8P))
+   xs = p1%x(1_I4P) ; ys = p1%x(2_I4P)
+   s2 = 0.0_R8P ; n2 = 0.0_R8P
+   do j = 1_I4P, p1%n(2)
+      y = ys(j)
+      do i = 1_I4P, p1%n(1)
+         x = xs(i)
+         ex_v = exp(-((x - 0.3_R8P)**2 + (y - 0.35_R8P)**2) / 0.0625_R8P) * z_int
+         s2 = s2 + (p1%values(i, j) - ex_v)**2
+         n2 = n2 + ex_v**2
+      enddo
+   enddo
+   err_g = sqrt(s2 / n2)
+   ! Also verify laplacian(g) LOS runs cleanly and matches reversed order bitwise
+   call los_field(m1, 'laplacian(g)', plap, axis=3_I4P, iostat=ios, iomsg=msg)
+   if (ios /= 0_I4P) return
+   call los_field(m2, 'laplacian(g)', p2, axis=3_I4P, iostat=ios, iomsg=msg)
+   if (ios /= 0_I4P) return
+   err_ord = max(err_ord, maxval(abs(plap%values - p2%values)))
+   write(output_unit, '(A,2ES10.2)') '3D AMR LOS Gaussian (rel L2, rank-order diff): ', err_g, err_ord
+   yes = err_g <= 1.0e-2_R8P .and. err_ord == 0.0_R8P .and. all(p1%n == 32_I4P)
+   endfunction check_los_3d
+
+   function check_mirror_parity() result(yes)
+   !< Verify even and odd symmetry mirroring on mesh_plane (extent doubled, exact reflection / negation).
+   logical                       :: yes
+   type(mesh_object)             :: m
+   type(mesh_plane)              :: pe, po
+   integer(I4P)                  :: ios, n2
+   character(len=:), allocatable :: msg
+
+   yes = .false.
+   call two_levels(m, NG, NC)
+   call los_field(m, 'f', pe, axis=3_I4P, mirror_axis=2_I4P, mirror_odd=.false., iostat=ios, iomsg=msg)
+   if (ios /= 0_I4P) return
+   call los_field(m, 'f', po, axis=3_I4P, mirror_axis=2_I4P, mirror_odd=.true., iostat=ios, iomsg=msg)
+   if (ios /= 0_I4P) return
+   n2 = pe%n(2) / 2_I4P
+   yes = pe%n(2) == 32_I4P .and. abs(pe%lo(2) + 1.0_R8P) <= 1.0e-14_R8P .and. &
+         maxval(abs(pe%values(:, 1:n2) - pe%values(:, 2*n2:n2+1:-1))) == 0.0_R8P .and. &
+         maxval(abs(po%values(:, 1:n2) + po%values(:, 2*n2:n2+1:-1))) == 0.0_R8P
+   endfunction check_mirror_parity
+
+   function check_los_errors() result(yes)
+   !< Verify error handling on invalid LOS / mirror arguments.
+   logical                       :: yes
+   type(mesh_object)             :: m
+   type(mesh_plane)              :: pl
+   integer(I4P)                  :: ios
+   character(len=:), allocatable :: msg
+
+   call two_levels(m, NG, NC)
+   call los_field(m, 'f', pl, iostat=ios, iomsg=msg)
+   yes = ios /= 0_I4P .and. index(msg, 'integration axis') > 0
+   call los_field(m, 'f', pl, axis=3_I4P, mirror_axis=3_I4P, iostat=ios, iomsg=msg)
+   yes = yes .and. ios /= 0_I4P .and. index(msg, 'not an axis of the plane') > 0
+   endfunction check_los_errors
 endprogram foresight_mesh_test
