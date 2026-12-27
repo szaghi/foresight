@@ -37,6 +37,7 @@ use foresight_time, only : civil_time, DAY_SEC, MON_SEC, WEEK_SEC, YEAR_SEC, str
 
 implicit none
 private
+public :: configure_tics
 public :: linear_ticks
 public :: list_ticks
 public :: log_ticks
@@ -1611,4 +1612,112 @@ contains
    grown(n + 1_I4P) = item
    call move_alloc(grown, list)
    endsubroutine push_item
+
+   pure subroutine configure_tics(tics, caller, message, step, start, end, mirror, positions, labels, minor, add, rotate, &
+                                  justify, out)
+   !< Apply library `set_xtics`/`set_ytics` options to `tics`; sets `message` non-empty on invalid settings.
+   type(tics_object),             intent(inout)        :: tics         !< Axis tick settings.
+   character(len=*),              intent(in)           :: caller       !< Procedure name, for messages.
+   character(len=:), allocatable, intent(out)          :: message      !< Empty on success, else error message.
+   real(R8P),                     intent(in), optional :: step         !< Tick step.
+   real(R8P),                     intent(in), optional :: start        !< First tick.
+   real(R8P),                     intent(in), optional :: end          !< Last tick.
+   logical,                       intent(in), optional :: mirror       !< Ticks also on the opposite border.
+   real(R8P),                     intent(in), optional :: positions(:) !< Explicit list positions.
+   character(len=*),              intent(in), optional :: labels(:)    !< Explicit list labels.
+   logical,                       intent(in), optional :: minor(:)     !< Explicit list minor ticks.
+   logical,                       intent(in), optional :: add          !< Add to the ticks.
+   real(R8P),                     intent(in), optional :: rotate       !< Label angle [deg, counterclockwise].
+   character(len=*),              intent(in), optional :: justify      !< Rotated label justification.
+   logical,                       intent(in), optional :: out          !< Ticks outward.
+   type(tic_item), allocatable                         :: items(:)     !< Explicit list.
+   character(len=:), allocatable                       :: first        !< Start text.
+   character(len=:), allocatable                       :: last         !< End text.
+   character(len=:), allocatable                       :: problem      !< Problem from set_fixed.
+   logical                                             :: adding       !< Add to the ticks.
+   integer(I4P)                                        :: k            !< Item counter.
+
+   message = ''
+   adding = .false.
+   if (present(add)) adding = add
+   if (present(rotate)) then
+      tics%rotate = rotate
+      tics%justify = ''
+   endif
+   if (present(justify)) then
+      if (.not. any(trim(justify) == ['left  ', 'right ', 'center'])) then
+         message = 'foresight: '//caller//': justify must be left, right or center, not "'//trim(justify)//'"'
+         return
+      endif
+      tics%justify = trim(justify)
+   endif
+   if (present(out)) tics%out = out
+   if ((present(rotate) .or. present(justify) .or. present(out)) .and. .not. (present(step) .or. present(start) .or. &
+       present(end) .or. present(positions))) then
+      if (present(mirror)) tics%mirror = mirror
+      call tics%enable
+      return
+   endif
+   if (present(positions)) then
+      if (present(step) .or. present(start) .or. present(end)) then
+         message = 'foresight: '//caller//': positions and a step together (set them apart, with add)'
+         return
+      endif
+      if (present(labels)) then
+         if (size(labels) /= size(positions)) then
+            message = 'foresight: '//caller//': labels and positions differ in size'
+            return
+         endif
+      endif
+      if (present(minor)) then
+         if (size(minor) /= size(positions)) then
+            message = 'foresight: '//caller//': minor and positions differ in size'
+            return
+         endif
+      endif
+      allocate(items(size(positions)))
+      do k = 1_I4P, size(positions, kind=I4P)
+         items(k)%value = positions(k)
+         items(k)%label = ''
+         if (present(labels)) then
+            items(k)%labelled = .true.
+            items(k)%label = trim(labels(k))
+         endif
+         if (present(minor)) items(k)%major = .not. minor(k)
+      enddo
+      call tics%set_list(items, adding)
+      if (present(mirror)) tics%mirror = mirror
+      return
+   endif
+   if (present(labels) .or. present(minor)) then
+      message = 'foresight: '//caller//': labels and minor need positions'
+      return
+   endif
+   if (present(mirror)) then
+      tics%mirror = mirror
+      if (.not. (present(step) .or. present(start) .or. present(end))) then
+         call tics%enable
+         return
+      endif
+   endif
+   if (.not. present(step)) then
+      if (present(start) .or. present(end)) then
+         message = 'foresight: '//caller//': start and end need a step'
+         return
+      endif
+      if (adding) then
+         call tics%enable
+      else
+         call tics%set_auto
+      endif
+      return
+   endif
+   if (.not. adding) call tics%clear_list
+   first = ''
+   last = ''
+   if (present(start)) first = real_str(start)
+   if (present(end)) last = real_str(end)
+   call tics%set_fixed(real_str(step), first, last, problem)
+   if (len(problem) > 0) message = 'foresight: '//caller//': '//problem
+   endsubroutine configure_tics
 endmodule foresight_ticks

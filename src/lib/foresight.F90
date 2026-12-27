@@ -17,6 +17,8 @@ use foresight_optical, only : body_mask, crop_image, crop_plane, film_grain, fri
                               shadowgraph_filter, symmetric_range, tone_map, vignette
 use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
+use foresight_streamlines, only : mesh_streamlines, seed_inflow_rake, streamline_set, trace_streamlines, &
+                                  trace_streamlines_even
 use foresight_surface, only : surface_object
 use foresight_sys, only : rename_file, sleep_ms
 use foresight_theme, only : THEMES
@@ -65,6 +67,12 @@ public :: write_pvd
 public :: write_vtk
 ! expose STL and 2D .loop surface geometry with BVH distance and body masks
 public :: surface_object
+! expose 2D RK4 streamline integration (clustered inflow rake and Jobard-Lefer wake seeding)
+public :: mesh_streamlines
+public :: seed_inflow_rake
+public :: streamline_set
+public :: trace_streamlines
+public :: trace_streamlines_even
 ! expose optical flow visualization presets and composable 2D image filters
 public :: body_mask
 public :: crop_image

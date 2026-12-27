@@ -33,13 +33,15 @@ use foresight_style, only : dash_table, default_color, fill_style, sequence_colo
 use foresight_annotations, only : arrow_object, label_object, pixmap_object, place_object, push, shape_object
 use foresight_theme, only : theme_named, theme_object, THEMES
 use foresight_palette, only : palette_gradient, palette_words
-use foresight_ticks, only : MINOR_AUTO, tic_item, tics_object, TICS_NONE
+use foresight_ticks, only : configure_tics, MINOR_AUTO, tic_item, tics_object, TICS_NONE
 use foresight_font, only : font_object, font_of
 use foresight_contour, only : contour_object, CONTOUR_BSPLINE, CONTOUR_CUBIC, CONTOUR_LINEAR, LEVELS_AUTO, &
                               LEVELS_DISCRETE, LEVELS_INCREMENTAL
 use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : slice_field
 use foresight_mesh_slice, only : mesh_plane, plane_contours
+use foresight_streamlines, only : compute_mesh_streamlines => mesh_streamlines, streamline_set
+use foresight_surface, only : surface_object
 use foresight_expression, only : expression_host
 use foresight_deflate, only : DEFLATE_BEST, DEFLATE_FAST
 use foresight_dgrid3d, only : grid_series, DGRID_BOX, DGRID_CAUCHY, DGRID_EXP, DGRID_GAUSS, DGRID_HANN, DGRID_QNORM, &
@@ -152,7 +154,8 @@ type :: figure_object
       procedure, pass(self) :: clear           !< Remove the series of the current panel, keeping the settings.
       procedure, pass(self) :: image           !< gnuplot `plot ... with image`, a grid of values.
       procedure, pass(self) :: rgbimage        !< gnuplot `plot ... with rgbimage|rgbalpha`, a grid of colors.
-      procedure, pass(self) :: mesh_slice      !< A field of a mesh on a plane: image, contours, body.
+      procedure, pass(self) :: mesh_slice       !< A field of a mesh on a plane: image, contours, body.
+      procedure, pass(self) :: mesh_streamlines !< 2D RK4 streamlines sliced from a mesh velocity field.
       procedure, pass(self) :: init            !< Reset the figure, optionally resizing it.
       procedure, pass(self) :: next_panel      !< Move to the next multiplot panel, carrying the settings over.
       procedure, pass(self) :: plot            !< gnuplot `plot`, one series per call.
@@ -353,6 +356,56 @@ contains
    if (present(equal)) same_units = equal
    if (same_units) call self%set_size(ratio=-1.0_R8P)
    endsubroutine mesh_slice
+
+   subroutine mesh_streamlines(self, mesh, u_expr, v_expr, normal, position, points, seeds, x_start, y_range, n_inflow, &
+                               cluster, spacing, direction, step, max_steps, min_speed, surface, mask_pad, lc, lw, &
+                               title, iostat, iomsg)
+   !< Trace 2D RK4 streamlines from `(u_expr, v_expr)` on `mesh` and plot them on the current panel.
+   class(figure_object),          intent(inout)         :: self       !< Figure.
+   type(mesh_object),             intent(in)            :: mesh       !< Mesh.
+   character(len=*),              intent(in)            :: u_expr     !< Horizontal velocity expression.
+   character(len=*),              intent(in)            :: v_expr     !< Vertical velocity expression.
+   integer(I4P),                  intent(in),  optional :: normal     !< Plane normal axis (1..3).
+   real(R8P),                     intent(in),  optional :: position   !< Plane position.
+   integer(I4P),                  intent(in),  optional :: points     !< Max samples along longest axis.
+   real(R8P),                     intent(in),  optional :: seeds(:,:) !< Explicit seeds `(2, n)`.
+   real(R8P),                     intent(in),  optional :: x_start    !< Inflow rake x coordinate.
+   real(R8P),                     intent(in),  optional :: y_range(2) !< Inflow rake `[y0, y1]`.
+   integer(I4P),                  intent(in),  optional :: n_inflow   !< Number of inflow rake seeds.
+   real(R8P),                     intent(in),  optional :: cluster    !< Inflow power exponent.
+   real(R8P),                     intent(in),  optional :: spacing    !< Jobard-Lefer spacing.
+   character(len=*),              intent(in),  optional :: direction  !< `'forward'`, `'backward'`, `'both'`.
+   real(R8P),                     intent(in),  optional :: step       !< RK4 arc-length step.
+   integer(I4P),                  intent(in),  optional :: max_steps  !< Max RK4 steps per branch.
+   real(R8P),                     intent(in),  optional :: min_speed  !< Stagnation threshold.
+   type(surface_object),          intent(in),  optional :: surface    !< Optional solid body surface.
+   real(R8P),                     intent(in),  optional :: mask_pad   !< Solid mask padding radius.
+   character(len=*),              intent(in),  optional :: lc         !< Line color (default `#1f3a60`).
+   real(R8P),                     intent(in),  optional :: lw         !< Line width (default 0.9).
+   character(len=*),              intent(in),  optional :: title      !< Key title.
+   integer(I4P),                  intent(out), optional :: iostat     !< 0 on success; absent, failure stops.
+   character(len=:), allocatable, intent(out), optional :: iomsg      !< Error message.
+   type(streamline_set)                                 :: sl
+   character(len=:), allocatable                        :: msg, color
+   real(R8P)                                            :: width
+   integer(I4P)                                         :: ios
+
+   call compute_mesh_streamlines(mesh, u_expr, v_expr, sl, normal=normal, position=position, points=points, seeds=seeds, &
+                                 x_start=x_start, y_range=y_range, n_inflow=n_inflow, cluster=cluster, spacing=spacing, &
+                                 direction=direction, step=step, max_steps=max_steps, min_speed=min_speed, &
+                                 surface=surface, mask_pad=mask_pad, iostat=ios, iomsg=msg)
+   if (present(iostat)) iostat = ios
+   if (present(iomsg)) iomsg = msg
+   if (ios /= 0_I4P) then
+      if (self%fail_if(.not. present(iostat), 'foresight: mesh_streamlines: '//msg)) return
+      return
+   endif
+   if (sl%npts > 0_I4P) then
+      color = '#1f3a60' ; if (present(lc)) color = lc
+      width = 0.9_R8P   ; if (present(lw)) width = lw
+      call self%plot(sl%x, sl%y, with='lines', lc=color, lw=width, title=title)
+   endif
+   endsubroutine mesh_streamlines
 
    subroutine rgbimage(self, red, green, blue, x, y, title, alpha)
    !< Image of the colors `red`, `green`, `blue` (and `alpha`, opaque if absent) per pixel (column, row), 0 to 255, as
@@ -3780,13 +3833,7 @@ contains
    endfunction extension
 
    subroutine set_tics(self, tics, caller, step, start, end, mirror, positions, labels, minor, add, rotate, justify, out)
-   !< Fixed ticks from real settings, or automatic ones without `step`; invalid settings stop. `mirror` alone (no
-   !< step, start, end) keeps the tick positions, as gnuplot `set xtics nomirror`, turning off ticks on at their last
-   !< positions. `positions` is an explicit list (gnuplot `set xtics ("label" pos level, ...)`), with `labels` (each
-   !< printed as written, a format if it has a conversion; the axis labels without them) and `minor` (level 1);
-   !< `add` adds the list to the ticks, or a step to the list, instead of replacing them. `rotate` turns the labels by
-   !< that angle [deg, counterclockwise; 0 upright], `justify` (`left`, `right`, `center`) anchors them (left by
-   !< default, gnuplot `rotate by`), `out` points the ticks outward; alone, like `mirror`, they keep the positions.
+   !< Fixed ticks from real settings, or automatic ones without `step`; delegates to `configure_tics`.
    class(figure_object), intent(inout)       :: self         !< Figure.
    type(tics_object),   intent(inout)        :: tics         !< Axis tick settings.
    character(len=*),    intent(in)           :: caller       !< Procedure name, for messages.
@@ -3801,83 +3848,11 @@ contains
    real(R8P),           intent(in), optional :: rotate       !< Label angle [deg, counterclockwise].
    character(len=*),    intent(in), optional :: justify      !< Rotated label justification.
    logical,             intent(in), optional :: out          !< Ticks outward.
-   type(tic_item), allocatable               :: items(:)     !< Explicit list.
-   character(len=:), allocatable             :: first        !< Start text.
-   character(len=:), allocatable             :: last         !< End text.
-   character(len=:), allocatable             :: message      !< Problem.
-   logical                                   :: adding       !< Add to the ticks.
-   integer(I4P)                              :: k            !< Item counter.
+   character(len=:), allocatable             :: message      !< Error message.
 
-   adding = .false.
-   if (present(add)) adding = add
-   if (present(rotate)) then
-      tics%rotate = rotate
-      tics%justify = ''
-   endif
-   if (present(justify)) then
-      if (.not. any(trim(justify) == ['left  ', 'right ', 'center'])) then
-         call self%fail('foresight: '//caller//': justify must be left, right or center, not "'//trim(justify)//'"')
-         return
-      endif
-      tics%justify = trim(justify)
-   endif
-   if (present(out)) tics%out = out
-   if ((present(rotate) .or. present(justify) .or. present(out)) .and. .not. (present(step) .or. present(start) .or. &
-       present(end) .or. present(positions))) then
-      if (present(mirror)) tics%mirror = mirror
-      call tics%enable
-      return
-   endif
-   if (present(positions)) then
-      if (self%fail_if(present(step) .or. present(start) .or. present(end), &
-                       'foresight: '//caller//': positions and a step together (set them apart, with add)')) return
-      if (present(labels)) then
-         if (self%fail_if(size(labels) /= size(positions), 'foresight: '//caller//': labels and positions differ in size')) return
-      endif
-      if (present(minor)) then
-         if (self%fail_if(size(minor) /= size(positions), 'foresight: '//caller//': minor and positions differ in size')) return
-      endif
-      allocate(items(size(positions)))
-      do k = 1_I4P, size(positions, kind=I4P)
-         items(k)%value = positions(k)
-         items(k)%label = ''
-         if (present(labels)) then
-            items(k)%labelled = .true.
-            items(k)%label = trim(labels(k))
-         endif
-         if (present(minor)) items(k)%major = .not. minor(k)
-      enddo
-      call tics%set_list(items, adding)
-      if (present(mirror)) tics%mirror = mirror
-      return
-   endif
-   if (self%fail_if(present(labels) .or. present(minor), 'foresight: '//caller//': labels and minor need positions')) return
-   if (present(mirror)) then
-      tics%mirror = mirror
-      if (.not. (present(step) .or. present(start) .or. present(end))) then
-         call tics%enable
-         return
-      endif
-   endif
-   if (.not. present(step)) then
-      if (self%fail_if(present(start) .or. present(end), 'foresight: '//caller//': start and end need a step')) return
-      if (adding) then
-         call tics%enable
-      else
-         call tics%set_auto
-      endif
-      return
-   endif
-   if (.not. adding) call tics%clear_list
-   first = ''
-   last = ''
-   if (present(start)) first = real_str(start)
-   if (present(end)) last = real_str(end)
-   call tics%set_fixed(real_str(step), first, last, message)
-   if (len(message) > 0) then
-      call self%fail('foresight: '//caller//': '//message)
-      return
-   endif
+   call configure_tics(tics, caller, message, step=step, start=start, end=end, mirror=mirror, positions=positions, &
+                       labels=labels, minor=minor, add=add, rotate=rotate, justify=justify, out=out)
+   if (len(message) > 0) call self%fail(message)
    endsubroutine set_tics
    pure function has_region(words) result(has)
    !< Whether the key position `words` name a region (`inside`, `outside`, a margin, `below`, `above`): they cancel

@@ -276,6 +276,25 @@ d = body%signed_distance([x, y, 0.0_R8P])
 
 The full example is in the [cookbook](/manual/cookbook#stl-surface-signed-distance-and-meridian-cut).
 
+## Streamlines on uniform and AMR slices
+
+`foresight_streamlines` integrates 2D streamlines with normalized arc-length RK4 and $C^1$ bicubic Catmull-Rom velocity
+interpolation (falling back to bilinear near boundaries and solid masks):
+
+- **Power-clustered inflow rake (`seed_inflow_rake`)**: $r_i = y_0 + (y_1 - y_0)((i - 0.5)/N)^c$, matching IRIS
+  `album3d_render.py` (`c > 1` clusters toward the symmetry axis).
+- **Even Jobard-Lefer wake seeding (`trace_streamlines_even`)**: spatial occupancy grid enforcing minimum seed separation
+  `spacing` and stop distance `d_test`, with optional `active_mask` (e.g. `x > x_base .and. M < wake_mach`) and
+  `existing` streamline avoidance.
+- **Solid-body masking**: strict cell and midpoint checking against `surface_object%mask_grid` guarantees zero
+  streamline points enter a solid body.
+- **Library and script**: `fig%mesh_streamlines(mesh, 'u', 'v', ...)` (or `mesh_streamlines` returning a NaN-separated
+  `streamline_set`) and `plot 'FILE' mesh field 'u,v' streamlines [n N] [cluster C] [spacing S] [dir forward|backward|both]`.
+
+<Plot name="cb_streamlines" svg :width="640" :height="380" />
+
+The full example is in the [cookbook](/manual/cookbook#rk4-streamlines-inflow-rake-and-jobard-lefer-wake).
+
 ## How it is checked
 
 `src/tests/foresight_mesh_test.F90` checks the mesh, the files, the slices, the lines and the derivatives on small meshes

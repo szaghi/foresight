@@ -2422,3 +2422,13 @@ Render a 2D supersonic bow-shock density field with `shadowgraph_filter`, `schli
 <<< @/examples/snippets/cb_optical_trio-optical.f90{fortran}
 
 <Plot name="cb_optical_trio" svg :width="960" :height="340" />
+
+### RK4 streamlines: inflow rake and Jobard-Lefer wake
+
+Combine a clustered inflow rake (`seed_inflow_rake` + `trace_streamlines`) with Jobard-Lefer evenly spaced wake
+streamlines (`trace_streamlines_even`) over a cylinder wake with strict solid-body masking. See
+[Streamlines on uniform and AMR slices](/guide/mesh#streamlines-on-uniform-and-amr-slices).
+
+<<< @/examples/snippets/cb_streamlines-streamlines.f90{fortran}
+
+<Plot name="cb_streamlines" svg :width="640" :height="380" />

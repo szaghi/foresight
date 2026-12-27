@@ -27,6 +27,7 @@ use foresight_mesh_fields, only : accumulate_plane_los, field_expression, paint_
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
 use foresight_optical, only : interferogram_filter, schlieren_filter, shadowgraph_filter
+use foresight_streamlines, only : seed_inflow_rake, streamline_set, trace_streamlines, trace_streamlines_even
 use foresight_tokens, only : token_object, TOKEN_COMMA, TOKEN_STRING
 use penf, only : I4P, I8P, R8P
 
@@ -39,6 +40,7 @@ integer(I4P), parameter :: MOST_PLANE   = 16384_I4P !< Most points of a plane al
 integer(I4P), parameter :: SHOW_SLICE   = 1_I4P !< The item is a slice.
 integer(I4P), parameter :: SHOW_LINE    = 2_I4P !< The item is a line.
 integer(I4P), parameter :: SHOW_CONTOUR = 3_I4P !< The item is the contours of a slice.
+integer(I4P), parameter :: SHOW_STREAM  = 4_I4P !< The item is 2D streamlines from a `(u,v)` vector field.
 integer(I4P), parameter :: OPT_NONE     = 0_I4P !< No optical post-filter.
 integer(I4P), parameter :: OPT_SHADOW   = 1_I4P !< Shadowgraph filter.
 integer(I4P), parameter :: OPT_SCHLIER  = 2_I4P !< Schlieren filter.
@@ -68,6 +70,10 @@ type :: mesh_item
    real(R8P)                     :: ends(3,2) = 0.0_R8P   !< Ends of the line.
    integer(I4P)                  :: points = 0_I4P        !< Points along an axis or the line, 0 if not given.
    type(contour_object)          :: contour               !< Levels.
+   integer(I4P)                  :: stream_n = 18_I4P     !< Inflow rake streamline count.
+   real(R8P)                     :: stream_cluster = 1.0_R8P !< Inflow rake clustering exponent.
+   real(R8P)                     :: stream_spacing = 0.0_R8P !< Jobard-Lefer even spacing (>0 enables even seeding).
+   character(len=8)              :: stream_dir = 'forward'   !< Streamline integration direction.
    real(R8P), allocatable        :: rows(:,:)             !< Numbers (column, row); a row of NaN alone ends a block.
    integer(I4P)                  :: block = 0_I4P         !< Rows of each block, 0 where the rows of NaN tell.
    real(R8P)                     :: time = 0.0_R8P        !< Time of the checkpoint, NaN if unknown.
@@ -116,16 +122,82 @@ contains
    self%opt_alt = .false.
    self%points = 0_I4P
    self%has_step = .false.
+   self%stream_n = 18_I4P
+   self%stream_cluster = 1.0_R8P
+   self%stream_spacing = 0.0_R8P
+   self%stream_dir = 'forward'
    n = size(tokens, kind=I4P)
    i = i + 1_I4P
    do while (i <= n)
       if (tokens(i)%kind == TOKEN_COMMA .or. tokens(i)%kind == TOKEN_STRING) exit
       word = tokens(i)%text
       select case (word)
-      case ('step', 'ghosts', 'null', 'field', 'slice', 'los', 'mirror', 'optical', 'line', 'contour', 'points')
+      case ('step', 'ghosts', 'null', 'field', 'slice', 'los', 'mirror', 'optical', 'line', 'contour', 'streamlines', &
+            'points')
       case default
          exit
       endselect
+      if (word == 'streamlines') then
+         self%show = SHOW_STREAM
+         do while (i < n)
+            if (tokens(i + 1_I4P)%kind == TOKEN_COMMA .or. tokens(i + 1_I4P)%kind == TOKEN_STRING) exit
+            select case (tokens(i + 1_I4P)%text)
+            case ('n')
+               if (i + 2_I4P > n) then
+                  call fail('mesh: streamlines n needs a positive integer', iostat, iomsg)
+                  return
+               endif
+               i = i + 2_I4P
+               call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+               if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 1.0_R8P) then
+                  call fail('mesh: streamlines n needs a positive integer', iostat, iomsg)
+                  return
+               endif
+               self%stream_n = nint(v(1), I4P)
+            case ('cluster')
+               if (i + 2_I4P > n) then
+                  call fail('mesh: streamlines cluster needs a positive exponent', iostat, iomsg)
+                  return
+               endif
+               i = i + 2_I4P
+               call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+               if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P) then
+                  call fail('mesh: streamlines cluster needs a positive exponent', iostat, iomsg)
+                  return
+               endif
+               self%stream_cluster = v(1)
+            case ('spacing')
+               if (i + 2_I4P > n) then
+                  call fail('mesh: streamlines spacing needs a positive distance', iostat, iomsg)
+                  return
+               endif
+               i = i + 2_I4P
+               call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+               if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P) then
+                  call fail('mesh: streamlines spacing needs a positive distance', iostat, iomsg)
+                  return
+               endif
+               self%stream_spacing = v(1)
+            case ('dir')
+               if (i + 2_I4P > n) then
+                  call fail('mesh: streamlines dir needs forward, backward or both', iostat, iomsg)
+                  return
+               endif
+               i = i + 2_I4P
+               select case (tokens(i)%text)
+               case ('forward', 'backward', 'both')
+                  self%stream_dir = tokens(i)%text
+               case default
+                  call fail('mesh: streamlines dir needs forward, backward or both, not '//tokens(i)%text, iostat, iomsg)
+                  return
+               endselect
+            case default
+               exit
+            endselect
+         enddo
+         i = i + 1_I4P
+         cycle
+      endif
       if (i == n) then
          call fail('mesh: '//word//' needs a value', iostat, iomsg)
          return
@@ -399,6 +471,11 @@ contains
       self%iteration = mesh%iteration
       if (self%has_step) self%iteration = found
    endif
+   if (self%show == SHOW_STREAM) then
+      call read_streamlines(self, mesh, symbols, host, degrees, vtk_source, iostat, iomsg)
+      if (iostat /= 0_I4P) iomsg = self%file//': '//iomsg
+      return
+   endif
    call expression%compile(self%field, mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
    if (iostat /= 0_I4P) then
       iomsg = self%file//': field '//self%field//': '//iomsg
@@ -485,7 +562,7 @@ contains
    select case (self%show)
    case (SHOW_LINE)
       spec = '4:5'
-   case (SHOW_CONTOUR)
+   case (SHOW_CONTOUR, SHOW_STREAM)
       spec = '1:2'
    case default
       spec = '1:2:3'
@@ -506,7 +583,7 @@ contains
    class(mesh_item), intent(in) :: self !< Item.
    logical                      :: yes  !< They do.
 
-   yes = self%show /= SHOW_CONTOUR
+   yes = self%show /= SHOW_CONTOUR .and. self%show /= SHOW_STREAM
    endfunction has_values
 
    pure function value_column(self) result(column)
@@ -634,6 +711,84 @@ contains
       endif
    enddo
    endsubroutine numbers
+
+   subroutine read_streamlines(self, mesh, symbols, host, degrees, vtk_source, iostat, iomsg)
+   !< Slice a 2-component velocity expression `u,v` and trace 2D streamlines into NaN-separated `self%rows`.
+   class(mesh_item),              intent(inout) :: self
+   type(mesh_object),             intent(inout) :: mesh
+   type(symbols_object),          intent(in)    :: symbols
+   class(expression_host),        intent(inout) :: host
+   logical,                       intent(in)    :: degrees
+   logical,                       intent(in)    :: vtk_source
+   integer(I4P),                  intent(out)   :: iostat
+   character(len=:), allocatable, intent(out)   :: iomsg
+   type(field_expression)                       :: ex_u, ex_v
+   type(mesh_plane)                             :: pu, pv
+   type(streamline_set)                         :: sl
+   real(R8P), allocatable                       :: rake(:,:)
+   real(R8P)                                    :: ext(4)
+   integer(I4P)                                 :: sep, lvl, k, pts, r
+   character(len=:), allocatable                :: u_str, v_str
+
+   iostat = 0_I4P ; iomsg = ''
+   sep = 0_I4P ; lvl = 0_I4P
+   do k = 1_I4P, len(self%field, kind=I4P)
+      if (self%field(k:k) == '(') lvl = lvl + 1_I4P
+      if (self%field(k:k) == ')') lvl = lvl - 1_I4P
+      if (self%field(k:k) == ',' .and. lvl == 0_I4P) then
+         sep = k ; exit
+      endif
+   enddo
+   if (sep <= 1_I4P .or. sep >= len(self%field, kind=I4P)) then
+      call fail('mesh: streamlines requires two velocity expressions separated by a comma: field "u,v"', iostat, iomsg)
+      return
+   endif
+   u_str = trim(adjustl(self%field(1:sep - 1_I4P)))
+   v_str = trim(adjustl(self%field(sep + 1_I4P:)))
+   call ex_u%compile(u_str, mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
+   if (iostat /= 0_I4P) return
+   call ex_v%compile(v_str, mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
+   if (iostat /= 0_I4P) return
+
+   pts = self%points ; if (pts == 0_I4P) pts = 512_I4P
+   if (self%normal > 0_I4P) then
+      call pu%plan(mesh, self%normal, self%position, pts, iostat, iomsg)
+      if (iostat == 0_I4P) call pv%plan(mesh, self%normal, self%position, pts, iostat, iomsg)
+   else
+      call pu%plan(mesh, points=pts, iostat=iostat, iomsg=iomsg)
+      if (iostat == 0_I4P) call pv%plan(mesh, points=pts, iostat=iostat, iomsg=iomsg)
+   endif
+   if (iostat /= 0_I4P) return
+   if (.not. vtk_source) then
+      call self%checkpoint%load(mesh, ex_u%needs(), pu%cut, iostat, iomsg)
+      if (iostat == 0_I4P) call self%checkpoint%load(mesh, ex_v%needs(), pv%cut, iostat, iomsg)
+   endif
+   if (iostat == 0_I4P) call paint_plane(mesh, ex_u, pu, iostat, iomsg, host)
+   if (iostat == 0_I4P) call paint_plane(mesh, ex_v, pv, iostat, iomsg, host)
+   if (iostat /= 0_I4P) return
+
+   ext = [pu%lo(1), pu%lo(1) + real(pu%n(1), R8P) * pu%spacing(1), &
+          pu%lo(2), pu%lo(2) + real(pu%n(2), R8P) * pu%spacing(2)]
+   if (self%stream_spacing > 0.0_R8P) then
+      call trace_streamlines_even(pu%values, pv%values, ext, self%stream_spacing, sl)
+   else
+      call seed_inflow_rake(ext(1) + 0.5_R8P * pu%spacing(1), ext(3) + 0.5_R8P * pu%spacing(2), &
+                            ext(4) - 0.5_R8P * pu%spacing(2), self%stream_n, rake, cluster=self%stream_cluster)
+      call trace_streamlines(pu%values, pv%values, ext, rake, sl, direction=trim(self%stream_dir))
+   endif
+   allocate(self%rows(3, sl%npts))
+   do r = 1_I4P, sl%npts
+      if (ieee_is_nan(sl%x(r))) then
+         self%rows(:, r) = ieee_value(1.0_R8P, ieee_quiet_nan)
+      else
+         self%rows(1, r) = sl%x(r)
+         self%rows(2, r) = sl%y(r)
+         self%rows(3, r) = 0.0_R8P
+      endif
+   enddo
+   self%block = 0_I4P
+   self%one_sided = ex_u%one_sided .or. ex_v%one_sided
+   endsubroutine read_streamlines
 
    pure subroutine fail(message, iostat, iomsg)
    !< Set an error.
