@@ -8,6 +8,7 @@ use foresight_figure, only : figure_info, figure_object
 use foresight_fit, only : fit, fit_report, fit_result, fit_settings, model_function
 use foresight_fingerprint, only : file_fingerprint
 use foresight_io_vtk, only : is_vtk_file, read_vtk, write_pvd, write_vtk
+use foresight_isosurface, only : isosurface_object
 use foresight_mesh, only : mesh_block, mesh_field, mesh_object
 use foresight_mesh_fields, only : line_field, los_field, slice_field
 use foresight_mesh_slice, only : mesh_line, mesh_plane
@@ -67,6 +68,8 @@ public :: is_vtk_file
 public :: read_vtk
 public :: write_pvd
 public :: write_vtk
+! expose Marching Cubes 3D isosurfaces and .vtp export
+public :: isosurface_object
 ! expose STL and 2D .loop surface geometry with BVH distance and body masks
 public :: surface_object
 ! expose 2D RK4 streamline integration (clustered inflow rake and Jobard-Lefer wake seeding)
