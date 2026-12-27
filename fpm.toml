@@ -3,7 +3,7 @@ version = "0.26.0"
 author = "Stefano Zaghi"
 copyright = "Copyright © 2026, Stefano Zaghi"
 license = "Multiple licenses"
-description = "FORtran Easy Svg Interactive Gnuplot-like Html Tool"
+description = "FORtran Engine for Scientific Imaging, Graphics & HPC Tooling"
 homepage = "https://github.com/szaghi/foresight"
 
 [library]

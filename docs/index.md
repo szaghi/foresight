@@ -3,12 +3,12 @@ layout: home
 
 hero:
   name: FORESIGHT
-  text: gnuplot-like plots from pure Fortran
+  text: Scientific plotting and headless CFD-HPC post-processing in pure Fortran
   image:
     light: /logo.svg
     dark: /logo-dark.svg
-    alt: FORESIGHT (FORtran Easy Svg Interactive Gnuplot-like Html Tool), Fuji plotted on two axes with the sun ahead of its slope
-  tagline: "FORtran Easy Svg Interactive Gnuplot-like Html Tool: Plots what gnuplot plots, from your solver or from a gnuplot script: one interactive page per plot, open in any browser and re-rendered live while the job runs; SVG, PDF and LaTeX pictures for the paper, text for the terminal. A library and a command line tool, and nothing but a Fortran compiler: no Python, no gnuplot."
+    alt: FORESIGHT (FORtran Engine for Scientific Imaging, Graphics & HPC Tooling), Fuji plotted on two axes with the sun ahead of its slope
+  tagline: "FORtran Engine for Scientific Imaging, Graphics & HPC Tooling: scientific plotting and headless batch CFD-HPC post-processing from your solver or a script — interactive HTML, SVG, standalone PNG, PDF, LaTeX, terminal text, 2D optical flow plates, 3D isosurfaces and volume raycasting, and OpenMP/MPI batch animations. Pure Fortran: no Python, no gnuplot, no OpenGL, no libhdf5."
   actions:
     - theme: brand
       text: Quick start
@@ -92,10 +92,10 @@ features:
       dark: /icons/cfd-dark.svg
       width: 44
       height: 44
-    title: CFD fields, on their blocks
-    details: Slices, lines and contours of a block-structured simulation, refined or not (AMR), from the solver's arrays or the HDF5 files it writes, redrawn at each checkpoint while it runs. Pressure, Mach number, a density gradient or a shadowgraph are expressions of the fields, with grad and laplacian across the levels.
-    link: /guide/mesh
-    linkText: CFD fields
+    title: CFD-HPC post-processing (2D & 3D)
+    details: Pure-Fortran batch post-processor for block-structured AMR, rectilinear, and curvilinear meshes via HDFor (XH5F + SWMR live watching, zero libhdf5) and VTKFortran (XML/VTKHDF). Slices, vortex criteria (Q, λ₂, Ω), shadowgraph/schlieren/interferogram plates, 2D/3D RK4 streamlines & streamtubes, Marching Cubes isosurfaces, CPU 3D Z-buffer + volume raycasting with STL bodies, and OpenMP/MPI batch animations.
+    link: /guide/cfd-3d
+    linkText: 3D CFD & rendering
   - icon:
       light: /icons/dashboards.svg
       dark: /icons/dashboards-dark.svg
@@ -120,7 +120,7 @@ features:
       width: 44
       height: 44
     title: Command line
-    details: Run the gnuplot scripts you have from the shell, with their arguments, or a plot typed on the command line with no script at all; -o picks HTML, SVG, PDF or text, -t the theme, --watch redraws when the data change.
+    details: Run gnuplot scripts or 3D scene { ... } blocks from the shell, with arguments (-c) or inline commands (-e); -o picks HTML, SVG, PNG, PDF, TeX or text, -t the theme, --watch redraws live, and --orbit / --frames / --encode drive batch animations.
     link: /guide/cli
     linkText: Command line
   - icon:
@@ -194,10 +194,10 @@ project:</p>
 
 ```bash [From the sources]
 git clone https://github.com/szaghi/foresight && cd foresight
-fobis fetch                                                 # PENF, BeFoR64, FACE, StringiFor, BARUCH
+fobis fetch                                                 # PENF, BeFoR64, FACE, StringiFor, BARUCH, HDFor, zip-fortran, FoXy, VTKFortran
 fobis build --mode foresight-static-gnu                     # the library, lib/libforesight.a
 fobis build --mode foresight-gnu                            # the command line, bin/foresight
-fobis build --mode tests-gnu && bash scripts/run_tests.sh   # the tests, golden files included
+fobis build --mode tests-gnu && bash scripts/run_tests.sh   # the 42 serial test programs, golden files included
 ```
 
 ```bash [One-line installer]
@@ -207,14 +207,17 @@ curl -fsSL https://github.com/szaghi/foresight/releases/latest/download/install.
 
 ```ini [FoBiS dependency]
 [dependencies]
-deps_dir   = src/third_party
-PENF       = https://github.com/szaghi/PENF :: branch=master       # foresight's own dependencies: fobis fetch
-BeFoR64    = https://github.com/szaghi/BeFoR64 :: branch=master    # is not transitive
-FACE       = https://github.com/szaghi/FACE :: branch=master
-StringiFor = https://github.com/szaghi/StringiFor :: branch=master
-BARUCH     = https://github.com/szaghi/BARUCH :: branch=main
-VTKFortran = https://github.com/szaghi/VTKFortran :: branch=master
-foresight  = https://github.com/szaghi/foresight :: branch=master
+deps_dir    = src/third_party
+PENF        = https://github.com/szaghi/PENF :: branch=master       # foresight's own dependencies: fobis fetch
+BeFoR64     = https://github.com/szaghi/BeFoR64 :: branch=master    # is not transitive
+FACE        = https://github.com/szaghi/FACE :: branch=master
+StringiFor  = https://github.com/szaghi/StringiFor :: branch=master
+BARUCH      = https://github.com/szaghi/BARUCH :: branch=main
+HDFor       = https://github.com/szaghi/HDFor :: branch=main
+zip-fortran = https://github.com/jacobwilliams/zip-fortran :: tag=0.8.1 :: use=sources
+FoXy        = https://github.com/szaghi/FoXy :: branch=master
+VTKFortran  = https://github.com/szaghi/VTKFortran :: branch=master
+foresight   = https://github.com/szaghi/foresight :: branch=master
 ```
 
 ```toml [fpm dependency]

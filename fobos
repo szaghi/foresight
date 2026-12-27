@@ -1,7 +1,7 @@
 [project]
 name       = foresight
 version    = VERSION
-summary    = FORtran Easy Svg Interactive Gnuplot-like Html Tool
+summary    = FORtran Engine for Scientific Imaging, Graphics & HPC Tooling
 repository = https://github.com/szaghi/foresight
 website    = https://szaghi.github.io/foresight
 email      = stefano.zaghi@gmail.com

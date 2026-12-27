@@ -149,7 +149,7 @@ const docs = [
 
 export default withMermaid({
   title: 'foresight',
-  description: 'gnuplot-like interactive plots from pure Fortran',
+  description: 'Scientific plotting and headless CFD-HPC post-processing in pure Fortran',
   base: '/foresight/',
   // VitePress does not add the base to head hrefs, so they carry /foresight/ explicitly
   head: [
@@ -207,7 +207,7 @@ export default withMermaid({
       {
         text: 'Reference',
         link: '/guide/features',
-        activeMatch: '^/guide/(features|library|cli|gnuplot-subset|gnuplot/|data-files|mesh|viewer|monitoring|output-formats|architecture)',
+        activeMatch: '^/guide/(features|library|cli|gnuplot-subset|gnuplot/|data-files|mesh|optical|cfd-3d|animations|viewer|monitoring|output-formats|architecture)',
       },
       { text: 'API', link: '/api/' },
       {

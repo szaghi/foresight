@@ -6,13 +6,15 @@
   <img src="docs/public/logo.svg" alt="FORESIGHT: Fuji plotted on two axes, the sun ahead" width="320">
 </picture>
 
-#### *gnuplot-like plots from pure Fortran*
+#### *Scientific plotting and headless CFD-HPC post-processing in pure Fortran*
 
-### **FOR**tran **E**asy **S**vg **I**nteractive **G**nuplot-like **H**tml **T**ool
+### **FOR**tran **E**ngine for **S**cientific **I**maging, **G**raphics & **H**PC **T**ooling
 
-> Plots what gnuplot plots, from your solver or from a gnuplot script: one interactive page per plot, open in any
-> browser and re-rendered live while the job runs; SVG, PDF and LaTeX pictures for the paper, text for the terminal.
-> A library and a command line tool, and nothing but a Fortran compiler: no Python, no gnuplot.
+> Scientific plotting and headless batch CFD-HPC post-processing directly from your Fortran solver or a script:
+> interactive HTML pages re-rendered live while a job runs; standalone PNG, SVG, PDF and LaTeX pictures for papers;
+> text plots over ssh; and full 2D/3D CFD visualization (pure-Fortran HDF5/VTK, AMR/curvilinear slices, shadowgraph &
+> schlieren, streamlines, Marching Cubes Q-isosurfaces, CPU volume raycasting, and OpenMP/MPI batch animations).
+> A library and a command-line tool, and nothing but a Fortran compiler: no Python, no gnuplot, no OpenGL, no `libhdf5`.
 
 [![Version](https://img.shields.io/github/v/release/szaghi/foresight?label=version)](https://github.com/szaghi/foresight/releases)
 [![CI](https://github.com/szaghi/foresight/actions/workflows/ci.yml/badge.svg)](https://github.com/szaghi/foresight/actions/workflows/ci.yml)
@@ -43,7 +45,7 @@
 </tr>
 <tr>
 <td><b>📚 Fortran library</b><br><sub>Call <code>fig%plot</code> from your solver with its arrays and <code>fig%save</code> the page: the methods mirror gnuplot's commands, from one line to a multiplot. The interpreter is an object of the library too (<code>script_object</code>), so a program runs gnuplot scripts on its own. <a href="https://szaghi.github.io/foresight/guide/library">Fortran library</a> · <a href="https://szaghi.github.io/foresight/guide/api-reference">API</a></sub></td>
-<td><b>⌨️ Command line</b><br><sub>Run the gnuplot scripts you have from the shell, with their arguments (<code>-c</code>), or a plot typed on the command line with no script at all (<code>-e</code>); <code>-o</code> picks HTML, SVG, PDF or text, <code>-t</code> the theme, <code>--watch</code> redraws when the data change. <a href="https://szaghi.github.io/foresight/guide/cli">Command line</a></sub></td>
+<td><b>⌨️ Command line</b><br><sub>Run gnuplot scripts or 3D <code>scene { ... }</code> blocks from the shell, with arguments (<code>-c</code>) or inline commands (<code>-e</code>); <code>-o</code> picks HTML, SVG, PNG, PDF, TeX or text, <code>-t</code> the theme, <code>--watch</code> redraws as logs or checkpoints grow, and <code>--orbit</code>/<code>--frames</code>/<code>--encode</code> drive batch animations. <a href="https://szaghi.github.io/foresight/guide/cli">Command line</a></sub></td>
 </tr>
 <tr>
 <td><b>🎯 Exact and reproducible</b><br><sub>Tick labels built from integers (<code>0.3</code>, never <code>0.30000000000000004</code>), number formatting that does not depend on the compiler, bit-identical outputs across OpenMP threads and MPI ranks: 42 serial + MPI test programs and 184 golden files of every output format, compared byte for byte. <a href="https://szaghi.github.io/foresight/guide/architecture">How it works</a> · <a href="https://szaghi.github.io/foresight/guide/contributing">Contributing</a></sub></td>
@@ -75,7 +77,7 @@ git clone https://github.com/szaghi/foresight && cd foresight
 fobis fetch                                                   # the dependencies, into src/third_party/
 fobis build --mode foresight-static-gnu                       # the library: lib/libforesight.a, modules in lib/mod
 fobis build --mode foresight-gnu                              # the command line tool: bin/foresight
-fobis build --mode tests-gnu && bash scripts/run_tests.sh     # the 31 test programs, golden files included
+fobis build --mode tests-gnu && bash scripts/run_tests.sh     # the 42 serial test programs, golden files included
 ```
 
 or the one-line installer, the latest release into `~/.local`, usable through pkg-config:
@@ -88,14 +90,17 @@ as a FoBiS dependency, in the `fobos` of your project (then `fobis fetch && fobi
 
 ```ini
 [dependencies]
-deps_dir   = src/third_party
-PENF       = https://github.com/szaghi/PENF :: branch=master       # foresight's own dependencies: fobis fetch
-BeFoR64    = https://github.com/szaghi/BeFoR64 :: branch=master    # is not transitive
-FACE       = https://github.com/szaghi/FACE :: branch=master
-StringiFor = https://github.com/szaghi/StringiFor :: branch=master
-BARUCH     = https://github.com/szaghi/BARUCH :: branch=main
-VTKFortran = https://github.com/szaghi/VTKFortran :: branch=master
-foresight  = https://github.com/szaghi/foresight :: branch=master
+deps_dir    = src/third_party
+PENF        = https://github.com/szaghi/PENF :: branch=master       # foresight's own dependencies: fobis fetch
+BeFoR64     = https://github.com/szaghi/BeFoR64 :: branch=master    # is not transitive
+FACE        = https://github.com/szaghi/FACE :: branch=master
+StringiFor  = https://github.com/szaghi/StringiFor :: branch=master
+BARUCH      = https://github.com/szaghi/BARUCH :: branch=main
+HDFor       = https://github.com/szaghi/HDFor :: branch=main
+zip-fortran = https://github.com/jacobwilliams/zip-fortran :: tag=0.8.1 :: use=sources
+FoXy        = https://github.com/szaghi/FoXy :: branch=master
+VTKFortran  = https://github.com/szaghi/VTKFortran :: branch=master
+foresight   = https://github.com/szaghi/foresight :: branch=master
 ```
 
 or as an fpm dependency, in your `fpm.toml`:
@@ -123,7 +128,7 @@ call fig%set_title('displacement')
 call fig%set_xlabel('time [s]')
 call fig%plot(t, u, title='u(t)', lw=2.0_R8P)
 call fig%plot(t, env, title='envelope', dt=2_I4P, lc='gray')
-call fig%save('qs_library.html')   ! the interactive page; .svg static, .pdf a PDF, .txt text
+call fig%save('qs_library.html')   ! interactive HTML; .svg, .png, .pdf, .tex, or .txt text
 ```
 
 or from the shell, with a gnuplot script:

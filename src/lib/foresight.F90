@@ -1,6 +1,6 @@
-!< foresight, FORtran Easy Svg Interactive Gnuplot-like Html Tool.
+!< foresight, FORtran Engine for Scientific Imaging, Graphics & HPC Tooling.
 module foresight
-!< foresight, FORtran Easy Svg Interactive Gnuplot-like Html Tool.
+!< foresight, FORtran Engine for Scientific Imaging, Graphics & HPC Tooling.
 !<
 !< Library entry point: re-exports the public API of all foresight modules.
 use foresight_backend, only : axes_view, backend_object

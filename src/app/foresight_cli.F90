@@ -1,6 +1,6 @@
-!< foresight command line tool: gnuplot-like scripts rendered to SVG/HTML.
+!< foresight command line tool: scientific plotting and headless CFD-HPC post-processing.
 program foresight_cli
-!< foresight command line tool: gnuplot-like scripts rendered to SVG/HTML.
+!< foresight command line tool: scientific plotting and headless CFD-HPC post-processing.
 !<
 !< `foresight [-e COMMANDS] [-o OUTPUT] [-t THEME] [-w [SECONDS]] [SCRIPT]` runs `COMMANDS` then `SCRIPT`, in the output
 !< `THEME` unless a `set terminal ... theme` of theirs says otherwise. With `--watch` the run
@@ -440,7 +440,7 @@ contains
    write(output_unit, '(A)') 'usage: foresight [options] [SCRIPT]'
    write(output_unit, '(A)') '       foresight [options] -c SCRIPT [ARG1 ... ARG9]'
    write(output_unit, '(A)') ''
-   write(output_unit, '(A)') 'Render a gnuplot-like SCRIPT to interactive HTML (default SCRIPT.html), SVG, PNG, PDF, TeX or text.'
+   write(output_unit, '(A)') 'Render a scientific plotting or CFD scene SCRIPT to HTML (default), SVG, PNG, PDF, TeX or text.'
    write(output_unit, '(A)') ''
    write(output_unit, '(A)') 'options:'
    write(output_unit, '(A)') '  -c, --call SCRIPT ARGS  run SCRIPT with ARGS as ARG1 ... ARG9 (ARGC their number), as gnuplot -c'

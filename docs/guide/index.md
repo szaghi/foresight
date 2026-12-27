@@ -8,19 +8,20 @@ import { withBase } from 'vitepress'
 
 <div class="fs-about-hero">
   <div class="fs-about-name">foresight</div>
-  <p class="fs-about-tagline">Plots from pure Fortran, in gnuplot's language: watch a run live, keep your gnuplot
-  scripts, put the figures in your paper. Nothing to install but a Fortran compiler.</p>
+  <p class="fs-about-tagline">Scientific plotting and headless CFD-HPC post-processing in pure Fortran: watch a run
+  live, keep your gnuplot scripts, put the figures in your paper, and render 2D/3D CFD flows headlessly on any HPC
+  cluster. Nothing to install but a Fortran compiler.</p>
 </div>
 
 # About foresight
 
-**foresight** (FORtran Easy Svg Interactive Gnuplot-like Html Tool) is a Fortran library and a command line tool. It
-is made for three jobs:
+**foresight** (**FOR**tran **E**ngine for **S**cientific **I**maging, **G**raphics &amp; **H**PC **T**ooling) is a
+Fortran library and a command-line tool built for four jobs:
 
 <div class="fs-uses">
   <div class="fs-use">
     <img class="fs-only-light" :src="withBase('/icons/gnuplot.svg')" alt="" /><img class="fs-only-dark" :src="withBase('/icons/gnuplot-dark.svg')" alt="" />
-    <h3>1 · gnuplot, from Fortran</h3>
+    <h3>1 · Scientific plotting &amp; gnuplot scripts</h3>
     <p>gnuplot 6.0's command language, interpreted in Fortran: run your scripts with <code>foresight script.gp</code>,
     or call the same commands from your program (<code>fig%plot</code>, <code>fig%set_logscale</code>). Each feature
     is checked against gnuplot itself.</p>
@@ -29,22 +30,30 @@ is made for three jobs:
   <div class="fs-use">
     <img class="fs-only-light" :src="withBase('/icons/live.svg')" alt="" /><img class="fs-only-dark" :src="withBase('/icons/live-dark.svg')" alt="" />
     <h3>2 · Watch a running job</h3>
-    <p><code>foresight --watch</code> redraws while the solver writes its log. In the browser the page reloads and
-    keeps your zoom, or follows the newest data; over ssh the terminal plot redraws in place.</p>
+    <p><code>foresight --watch</code> redraws while the solver writes its logs or HDF5 checkpoints (including HDFor
+    SWMR). In the browser the page reloads and keeps your zoom; over ssh the terminal plot redraws in place.</p>
     <a href="../manual/paths/b-monitoring/01-a-dashboard">Path B: watching a simulation →</a>
   </div>
   <div class="fs-use">
     <img class="fs-only-light" :src="withBase('/icons/paper.svg')" alt="" /><img class="fs-only-dark" :src="withBase('/icons/paper-dark.svg')" alt="" />
-    <h3>3 · Figures for papers</h3>
-    <p>PDF at the size it is printed, its fonts embedded; TeX math in labels, set as LaTeX sets it; LaTeX pictures
-    whose labels your paper sets; reports with alternative texts, captions and Markdown tables (written and read back
-    as data, through BARUCH).</p>
+    <h3>3 · Figures for papers &amp; reports</h3>
+    <p>PDF at the size it is printed, its fonts embedded; standalone PNG; TeX math in labels, set as LaTeX sets it;
+    LaTeX pictures (<code>cairolatex</code>); reports with alternative texts, captions and Markdown tables through
+    BARUCH.</p>
     <a href="../manual/paths/c-paper/01-a-first-pdf">Path C: figures for a paper →</a>
+  </div>
+  <div class="fs-use">
+    <img class="fs-only-light" :src="withBase('/icons/cfd.svg')" alt="" /><img class="fs-only-dark" :src="withBase('/icons/cfd-dark.svg')" alt="" />
+    <h3>4 · Headless CFD-HPC post-processing</h3>
+    <p>Block-structured AMR, rectilinear and curvilinear meshes via pure-Fortran HDFor &amp; VTKFortran: slices,
+    vortex criteria (Q, &lambda;<sub>2</sub>, &Omega;), shadowgraph/schlieren/interferogram plates, 2D/3D RK4
+    streamlines, Marching Cubes isosurfaces, CPU volume raycasting, and OpenMP/MPI batch animations.</p>
+    <a href="./cfd-3d">3D CFD &amp; rendering →</a>
   </div>
 </div>
 
-One engine serves the three: the same figure comes from a program or a script, and goes to the browser, the terminal
-or the paper.
+One engine serves all four: the same library works in-situ inside a solver or offline in batch jobs, writing to the
+browser, the terminal, the paper, or high-resolution PNG/video frames.
 
 <div class="fs-infographic">
 <svg viewBox="0 0 900 360" role="img" aria-label="Fortran arrays, gnuplot scripts and growing logs flow into foresight's one engine, which writes gnuplot's plots from Fortran, live pages and terminal plots of a running job, and PDF, LaTeX and Markdown for papers and reports" xmlns="http://www.w3.org/2000/svg">
@@ -67,16 +76,16 @@ or the paper.
   <path fill="url(#fsi-in)" d="M222 278 C286 278 298 198 362 198 L362 214 C300 214 290 306 222 306 Z"/>
   <rect x="16" y="40" width="206" height="64" rx="16" class="card"/>
   <use href="#fsi-array" x="30" y="58" width="28" height="28" style="color: var(--vp-c-text-2)"/>
-  <text x="70" y="67" class="t-head" font-size="14">Fortran arrays</text>
-  <text x="70" y="87" class="t-mono" font-size="11">fig%plot(x, y)</text>
+  <text x="70" y="67" class="t-head" font-size="14">Fortran &amp; CFD meshes</text>
+  <text x="70" y="87" class="t-mono" font-size="11">fig%plot · mesh_object</text>
   <rect x="16" y="150" width="206" height="64" rx="16" class="card"/>
   <use href="#fsi-script" x="30" y="168" width="28" height="28" style="color: var(--vp-c-text-2)"/>
-  <text x="70" y="177" class="t-head" font-size="14">gnuplot scripts</text>
-  <text x="70" y="197" class="t-mono" font-size="11">foresight run.gp</text>
+  <text x="70" y="177" class="t-head" font-size="14">scripts &amp; 3D scenes</text>
+  <text x="70" y="197" class="t-mono" font-size="11">run.gp · scene { ... }</text>
   <rect x="16" y="260" width="206" height="64" rx="16" class="card"/>
   <use href="#fsi-log" x="30" y="278" width="28" height="28" style="color: var(--vp-c-text-2)"/>
-  <text x="70" y="287" class="t-head" font-size="14">a growing log</text>
-  <text x="70" y="307" class="t-mono" font-size="11">run.dat, run.csv</text>
+  <text x="70" y="287" class="t-head" font-size="14">logs &amp; checkpoints</text>
+  <text x="70" y="307" class="t-mono" font-size="11">.dat · XH5F · VTK · STL</text>
   <!-- the engine: the icon -->
   <rect x="368" y="82" width="164" height="214" rx="28" class="shade" transform="translate(0 6)"/>
   <rect x="368" y="78" width="164" height="214" rx="28" class="card"/>
@@ -93,9 +102,9 @@ or the paper.
   <rect x="662" y="34" width="72" height="72" rx="12" class="soft"/>
   <path d="M672 96 V44 M672 96 H726" class="axis"/>
   <path d="M674 90 C684 48 694 46 702 68 S716 90 724 54" class="p1-s" stroke-width="2.2" stroke-linecap="round"/>
-  <text x="748" y="56" class="t-head" font-size="13.5">gnuplot, from Fortran</text>
-  <text x="748" y="76" class="t-body" font-size="11.5">its commands, its plots</text>
-  <text x="748" y="94" class="t-mono p1" font-size="10.5">SVG · HTML</text>
+  <text x="748" y="56" class="t-head" font-size="13.5">Plots &amp; CFD imaging</text>
+  <text x="748" y="76" class="t-body" font-size="11.5">2D/3D fields, orbits, plates</text>
+  <text x="748" y="94" class="t-mono p1" font-size="10.5">HTML · SVG · PNG · VTK</text>
   <rect x="648" y="130" width="236" height="100" rx="18" class="card"/>
   <rect x="662" y="144" width="72" height="72" rx="12" class="soft"/>
   <rect x="668" y="150" width="60" height="9" rx="3" style="fill: var(--vp-c-divider)"/>
@@ -118,33 +127,42 @@ or the paper.
 </div>
 
 It draws gnuplot's plot styles (curves, bars, box plots, heatmaps, vector fields, polar and spider plots, `splot`'s 3D
-views) and dashboard charts (readouts, gauges, pies). Its outputs are self-contained interactive HTML pages, SVG, PDF
-with embedded fonts, LaTeX pictures (gnuplot's `cairolatex`) and text.
+views), 1980s dashboard charts (readouts, gauges, pies), and headless 2D/3D CFD-HPC visualizations (AMR/curvilinear
+slices, shadowgraph/schlieren/interferogram plates, 2D/3D streamlines, Marching Cubes Q-isosurfaces, and CPU volume
+raycasting with STL bodies and wedge cutaways). Its outputs are self-contained interactive HTML pages, SVG, standalone
+pure-Fortran PNG, PDF with embedded fonts, LaTeX pictures (gnuplot's `cairolatex`), VTK/VTKHDF datasets, text, and
+optional `ffmpeg`-encoded MP4/GIF animations.
 
 ## Why
 
-Python, gnuplot or MATLAB usually do this work, and each brings its own runtime into a workflow that is otherwise pure
-Fortran: a Python environment to maintain on every cluster, a gnuplot build with the right terminals, glue scripts in a
-second language. foresight takes the opposite path:
+Python, gnuplot, MATLAB, or ParaView/PyVista usually do this work, and each brings a heavy external runtime into a
+workflow that is otherwise pure Fortran: a Python/VTK/OSMesa environment to maintain on every cluster, a gnuplot build
+with the right terminals, glue scripts in a second language. foresight takes the opposite path:
 
-- **the plotting core is Fortran:** data never leaves the language, the solver can plot directly, and the build is one
-  more FoBiS mode or fpm dependency;
-- **the browser is the viewer:** every workstation already has one, and an HTML page with an embedded script gives
-  zoom and pan without any GUI toolkit;
-- **the command language is gnuplot's:** a subset, interpreted by the library, so existing habits and many existing
-  scripts carry over;
+- **the core is pure Fortran:** data never leaves the language, the solver can plot or post-process in-situ, HDF5 and
+  VTK I/O run purely in Fortran through [HDFor](https://github.com/szaghi/HDFor) and
+  [VTKFortran](https://github.com/szaghi/VTKFortran) (zero `libhdf5`, zero OpenGL/EGL), and the build is one more
+  FoBiS mode or fpm dependency;
+- **the browser and standalone PNG are the viewers:** every workstation already has a browser, an HTML page with an
+  embedded script gives zoom and pan without any GUI toolkit, and standalone PNGs/videos render headlessly on compute
+  nodes across OpenMP threads and optional MPI ranks;
+- **the command language is gnuplot's (extended for CFD):** a gnuplot 6.0 subset plus declarative `mesh` and 3D
+  `scene { ... }` blocks, interpreted by the library, so existing habits and scripts carry over;
 - **the fonts are inside:** two families and a math font are compiled in, so every device measures text the same way
-  and a PDF needs nothing from the machine ([Fonts](fonts), [TeX math](math), [LaTeX labels](latex)).
+  and a PDF or PNG needs nothing from the machine ([Fonts](fonts), [TeX math](math), [LaTeX labels](latex)).
 
 ## What it is not
 
 foresight is deliberately scoped:
 - **Not a typesetter.** Display math, matrices and line breaking in labels are LaTeX's job (through `cairolatex`); a
   report's layout belongs to its Markdown renderer.
-- **No PNG, no EPS.** It writes no raster images and no EPS, and has no journal presets and no CMYK.
-- **Not 3D field visualisation.** For volume rendering or large meshes, use ParaView through
-  [VTKFortran](https://github.com/szaghi/VTKFortran). foresight's 3D views are gnuplot's `splot`, drawn as gnuplot
-  draws them; an HTML page can turn them with the mouse, as a sketch.
+- **No EPS, no CMYK.** It writes standalone PNG, SVG, HTML, PDF, and LaTeX pictures, but no EPS and no CMYK color
+  separation.
+- **Not an interactive 3D desktop GUI or unstructured `.vtu` explorer.** For interactive GUI exploration of arbitrary
+  unstructured meshes (`.vtu`), use ParaView through [VTKFortran](https://github.com/szaghi/VTKFortran). foresight
+  targets headless batch and in-situ post-processing of block-structured AMR, rectilinear, and curvilinear CFD meshes
+  (slices, optical plates, streamlines, Marching Cubes isosurfaces, CPU volume raycasting, and batch orbits/transients),
+  plus gnuplot `splot` views rotatable in the HTML page.
 - **No silent skipping.** A command outside the supported gnuplot subset is reported as an error naming the command.
 
 ## Where to start

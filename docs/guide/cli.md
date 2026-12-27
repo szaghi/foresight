@@ -8,7 +8,7 @@ title: Command Line
 usage: foresight [options] [SCRIPT]
        foresight [options] -c SCRIPT [ARG1 ... ARG9]
 
-Render a gnuplot-like SCRIPT to interactive HTML (default SCRIPT.html), SVG, PNG, PDF, TeX or text.
+Render a scientific plotting or CFD scene SCRIPT to HTML (default), SVG, PNG, PDF, TeX or text.
 
 options:
   -c, --call SCRIPT ARGS  run SCRIPT with ARGS as ARG1 ... ARG9 (ARGC their number), as gnuplot -c

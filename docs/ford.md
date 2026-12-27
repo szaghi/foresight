@@ -1,6 +1,6 @@
 ---
 project: foresight
-summary: FORtran Easy Svg Interactive Gnuplot-like Html Tool
+summary: FORtran Engine for Scientific Imaging, Graphics & HPC Tooling
 project_url: https://szaghi.github.io/foresight
 author: Stefano Zaghi
 email: stefano.zaghi@gmail.com
@@ -17,5 +17,7 @@ coloured_edges: true
 graph_maxdepth: 6
 ---
 
-FORtran Easy Svg Interactive Gnuplot-like Html Tool: gnuplot-style plotting from Fortran and from the command line,
-rendered to interactive HTML, SVG or text, with no dependency beyond a Fortran compiler.
+FORtran Engine for Scientific Imaging, Graphics & HPC Tooling: scientific plotting and headless batch CFD-HPC
+post-processing from Fortran and the command line — interactive HTML, SVG, standalone PNG, PDF, LaTeX, terminal text,
+2D optical flow diagnostics, 3D isosurfaces and volume raycasting, and OpenMP/MPI batch animations, with no dependency
+beyond a Fortran compiler.
