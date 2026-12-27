@@ -60,7 +60,9 @@ test_passed(27) = label_of('%.0f %.1e', 25_I8P, -1_I4P) == '2 2.5e+00' .and. len
 ! (12.5, 255, 3.45 to one decimal) the mantissa is libm's pow: glibc (gfortran, gnuplot) rounds it one way, nvfortran's
 ! own library the other, so either label is right there
 test_passed(28) = same('%t', 996_I8P, -2_I4P, '0.996000') .and. &
-                  same('%T', 95_I8P, -1_I4P, '0') .and. &
+                  same('%T', 94_I8P, -1_I4P, '0') .and. &
+                  either('%T', 95_I8P, -1_I4P, '0', '1') .and. &
+                  same('%T', 96_I8P, -1_I4P, '1') .and. &
                   either('%.1t*10^{%T}', 125_I8P, -1_I4P, '1.3*10^{1}', '1.2*10^{1}') .and. &
                   either('%.1t*10^{%T}', 255_I8P, 0_I4P, '2.5*10^{2}', '2.6*10^{2}') .and. &
                   same('%S', -345_I8P, -5_I4P, '-3') .and. &

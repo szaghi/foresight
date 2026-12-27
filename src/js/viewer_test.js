@@ -196,12 +196,16 @@ check("tics noenhanced", viewer.readTics("noenhanced", "").plain === true &&
   viewer.readTics("noenhanced labels 0:a_0", "").mode === "labels" &&
   !viewer.readTics("noenhanced labels 0:a_0", "").add);
 
-// gnuplot 6.0 gprintf power conversions (expected: gnuplot 6.0 output, base 10 as tick labels)
+// gnuplot 6.0 gprintf power conversions (expected: gnuplot 6.0 output, base 10 as tick labels);
+// on exact half-unit decimal ties (9.5, 12.5, 255, -3.45e-3) Math.pow(10, Math.log10(x)) can differ by 1 ULP
+// across V8 / Node versions (e.g. Node 22 vs Node 24), matching the `either(...)` rule in foresight_format_test.F90.
 check("format powers", [
   ["%t", 996, -2, "0.996000"],
-  ["%T", 95, -1, "0"],
-  ["%.1t*10^{%T}", 125, -1, "1.3*10^{1}"],
-  ["%.1t*10^{%T}", 255, 0, "2.5*10^{2}"],
+  ["%T", 94, -1, "0"],
+  ["%T", 95, -1, ["0", "1"]],
+  ["%T", 96, -1, "1"],
+  ["%.1t*10^{%T}", 125, -1, ["1.3*10^{1}", "1.2*10^{1}"]],
+  ["%.1t*10^{%T}", 255, 0, ["2.5*10^{2}", "2.6*10^{2}"]],
   ["%S", -345, -5, "-3"],
   ["%.1s%c", 12345, -1, "1.2k"],
   ["%.1s%c", 602, 21, "602.0Z"],
@@ -213,11 +217,12 @@ check("format powers", [
   ["%x", -1, 0, "ffffffffffffffff"],
   ["%X", 255, 0, "FF"],
   ["%o", 255, 0, "377"],
-  ["%05.1t", -345, -5, "-03.4"]
+  ["%05.1t", -345, -5, ["-03.4", "-03.5"]]
 ].every(function (c) {
   var got = label(c[0], c[1], c[2]);
-  if (got !== c[3]) console.log("    " + c[0] + " " + c[1] + "e" + c[2] + ": " + got + " (gnuplot " + c[3] + ")");
-  return got === c[3];
+  var ok = Array.isArray(c[3]) ? c[3].indexOf(got) >= 0 : got === c[3];
+  if (!ok) console.log("    " + c[0] + " " + c[1] + "e" + c[2] + ": " + got + " (gnuplot " + c[3] + ")");
+  return ok;
 }));
 
 check("tics label style", (function () {
