@@ -6,34 +6,41 @@ title: Architecture
 
 ```mermaid
 flowchart TD
-    CLI["foresight (CLI)<br/>arguments, --watch"] --> SCRIPT
-    SCRIPT["foresight_script<br/>gnuplot subset interpreter"] --> TOKENS["foresight_tokens<br/>lexer"]
+    CLI["foresight / foresight-mpi<br/>CLI, --watch, --orbit, --frames"] --> SCRIPT
+    CLI --> BATCH["foresight_batch / mpi_batch<br/>orbits, transients, ffmpeg"]
+    SCRIPT["foresight_script<br/>gnuplot subset + scene DSL"] --> TOKENS["foresight_tokens<br/>lexer"]
     SCRIPT --> DATA["foresight_datafile<br/>data files"]
-    DATA --> EXPR["foresight_expression<br/>using expressions"]
+    DATA --> EXPR["foresight_expression<br/>using & field expressions"]
     SCRIPT --> MESH["foresight_mesh_source<br/>CFD fields of a script"]
-    MESH --> XH5F["foresight_mesh_xh5f<br/>MOTIOn's HDF5 files"]
-    MESH --> FIELDS["foresight_mesh_fields / _slice<br/>derived fields, planes, lines"]
+    MESH --> XH5F["foresight_mesh_xh5f<br/>HDFor XH5F v0/v1 + SWMR"]
+    MESH --> VTK["foresight_io_vtk<br/>VTKFortran XML / VTKHDF"]
+    MESH --> FIELDS["foresight_mesh_fields / _slice<br/>derived fields, vortex criteria, LOS"]
     FIELDS --> EXPR
+    FIELDS --> OPT["foresight_optical / _streamlines / _plates<br/>shadowgraph, schlieren, RK4, plates"]
+    FIELDS --> CFD3D["foresight_isosurface / _volume / _surface<br/>Marching Cubes, pooling, STL BVH"]
+    CFD3D --> R3D["foresight_render3d / _volume_render<br/>OpenMP 3D Z-buffer + volume raycaster"]
+    BATCH --> R3D
+    BATCH --> SCRIPT
     SCRIPT --> SMOOTH["foresight_smooth<br/>smooth filters"]
     SCRIPT --> CALC["foresight_fit / _stats<br/>fit, stats"]
     EXPR --> MATH["foresight_mathlib<br/>special functions"]
     SCRIPT --> FIG
-    USER["your Fortran code"] --> FIG
+    USER["your Fortran solver"] --> FIG
     USER --> FIELDS
+    USER --> R3D
     FIG["foresight_figure<br/>panels, gnuplot-like API"] --> AXES
     AXES["foresight_axes<br/>layout, key, series drawing"] --> AXIS["foresight_axis<br/>ranges, autoscale"]
     AXES --> SERIES["foresight_series / _style"]
     AXES --> READOUT["foresight_readout<br/>seven-segment glass"]
-    AXES --> VIEW3D["foresight_view3d<br/>3D transform, layout"]
-    AXES --> PM3D["foresight_pm3d<br/>pm3d quadrangles, clipping"]
-    AXES --> CONTOUR["foresight_contour / _dgrid3d<br/>contours, gridding"]
+    AXES --> VIEW3D["foresight_view3d / _pm3d / _contour<br/>gnuplot 3D splot engine"]
     AXES --> NOTES["foresight_annotations<br/>labels, arrows, objects"]
     AXIS --> TICKS["foresight_ticks<br/>gnuplot steps, exact labels"]
     AXES --> BACKEND
     BACKEND["foresight_backend<br/>abstract device"] --> SVG["backend_svg"]
     SVG --> HTML["backend_html<br/>+ embedded viewer.js"]
-    BACKEND --> DUMB["backend_dumb<br/>character cells"]
-    DUMB --> BLOCK["backend_block<br/>block and Braille dots"]
+    BACKEND --> PNG["backend_png<br/>pure-Fortran raster PNG"]
+    BACKEND --> PDF["backend_pdf / texpicture<br/>embedded fonts + cairolatex"]
+    BACKEND --> DUMB["backend_dumb / _block<br/>text, Unicode blocks, Braille"]
 ```
 
 ## Layers
@@ -63,18 +70,38 @@ flowchart TD
   tick placement and labels, number formatting, the seven-segment cells a readout format makes and the segments a value
   lights, the palettes from a value to a color (gnuplot's formulae, gradients and cubehelix; the tables of the named
   palettes, generated); gnuplot's enhanced text and the font metrics of its layout.
-- **CFD fields** (`foresight_mesh` and its extensions): the blocks of a solver in memory, with their ghosts and fields,
-  given by the solver or read by `foresight_mesh_xh5f`, the only module that uses HDF5, through VTKFortran's bindings
-  (stubs in a build without it); `foresight_mesh_fields` evaluates an expression of the fields block by block, its
-  derivatives included, `foresight_mesh_slice` composes the blocks a plane or a line crosses on one grid. None of them
-  draws: a slice is an image like any other, and in a script `foresight_mesh_source` turns it into rows of numbers.
-- **Devices** (`foresight_backend` and its extensions): an abstract drawing interface with two coordinate spaces —
-  page pixels for decorations, the unit square of the plot area for data. Readouts are a semantic primitive
-  (`readout`, `readout_extent`), not polygons: each device draws digits its own way, hexagons in SVG, `_` and `|` in
-  text. `foresight_png` encodes the pixels of an image as a base64 PNG for the SVG. `foresight_deflate` is the zlib
-  encoder of the images (RFC 1950 and 1951: LZ77 through hash chains, then dynamic Huffman codes or stored blocks,
-  whichever is smaller), pure and without module state, so that threads compress at once and every compiler writes the
-  same bytes; `foresight_png`'s inflate reads it back in its test.
+- **CFD fields & I/O** (`foresight_mesh`, `foresight_mesh_xh5f`, `foresight_io_vtk`, `foresight_surface`,
+  `foresight_mesh_fields`, `foresight_mesh_slice`, `foresight_mesh_source`): block-structured AMR, rectilinear, and
+  curvilinear grids in memory or read purely in Fortran via [HDFor](https://github.com/szaghi/HDFor) (MOTIOn XH5F v0/v1
+  and SWMR live watching, zero C `libhdf5`) and [VTKFortran](https://github.com/szaghi/VTKFortran) (XML `.vti`/`.vtr`/
+  `.vts`/`.vtp`/`.vtm`/`.pvd` via FoXy and `.vtkhdf` via HDFor). `foresight_surface` loads ASCII/binary `.stl` and 2D
+  `.loop` bodies with a flat AABB BVH for exact signed distance, meridian cuts, and skin masks. `foresight_mesh_fields`
+  evaluates arbitrary expressions and single-pass velocity-gradient operators (`q_criterion`, `lambda2`, `omega_criterion`,
+  `curl_*`, `vorticity`, `helicity`, `div`, `strain_rate`) block by block with OpenMP parallelism; `foresight_mesh_slice`
+  composes axis-aligned slices, oblique planes, lines, and 3D-to-2D line-of-sight integrals with deterministic ordering.
+- **2D optical flow, streamlines & plates** (`foresight_optical`, `foresight_streamlines`, `foresight_plates`):
+  customizable shadowgraph, schlieren, infinite-fringe interferogram, Gaussian blur, percentile clipping, tone mapping,
+  film grain, and vignette filters; 2D/3D normalized arc-length RK4 streamlines (power-clustered inflow rakes,
+  Jobard–Lefer even wake seeding, and Bishop-frame 3D streamtubes); and full-bleed publication plate helpers (split
+  views, multi-level color-coded AMR grids, translucent colorbar pills, body overlays, and zoomed callout insets).
+- **3D CFD extraction, rendering & batch HPC** (`foresight_isosurface`, `foresight_volume`, `foresight_render3d`,
+  `foresight_volume_render`, `foresight_batch`, plus optional `src/mpi/foresight_mpi_batch` & `foresight_mpi_cli`):
+  slab-streaming Marching Cubes isosurfaces with `.vtp`/`.vtkhdf` export; AMR max/avg volume pooling, 3D Gaussian blur,
+  bow-shock detection, and axisymmetric slice revolution; deterministic OpenMP 32×32 tiled Z-buffer mesh rasterizer
+  (Blinn–Phong, SSAO, 2×2 SSAA) interleaved with an 8×8×8 brick-skipping direct volume raycaster supporting camera-azimuth
+  wedge cutaways and declarative `scene { ... }` DSL blocks; and checkpoint discovery, 360° spherical orbits, `frames.txt`
+  manifests, optional `ffmpeg` H.264/GIF encoding, and optional rank-per-frame MPI + `HDFor` `mpi_store` batch execution
+  (strictly excluded from serial builds).
+- **Devices & fonts** (`foresight_backend`, `foresight_backend_svg`, `foresight_backend_html`, `foresight_backend_png`,
+  `foresight_backend_pdf`, `foresight_texpicture`, `foresight_backend_dumb`, `foresight_backend_block`, `foresight_png`,
+  `foresight_deflate`, `foresight_font`, `foresight_fontdata*`, `foresight_math`, `foresight_mathfont*`,
+  `foresight_markdown`): an abstract drawing interface with two coordinate spaces — page pixels for decorations and the
+  unit square of the plot area for data — plus compiled-in Liberation Sans, Latin Modern Roman, and Latin Modern Math
+  metrics/outlines, pure-Fortran zlib/PNG encoding (`foresight_deflate`, `foresight_png`), standalone anti-aliased raster
+  PNG (`backend_png`), embedded-font PDF (`backend_pdf`), gnuplot-compatible `cairolatex` (`foresight_texpicture`), and
+  BARUCH-backed Markdown tables (`foresight_markdown`). Readouts are a semantic primitive (`readout`, `readout_extent`),
+  so each device draws digits its own way. `foresight_deflate` is pure and stateless so threads compress concurrently and
+  every compiler writes identical bytes.
 - **System** (`foresight_sys`, `foresight_buffer`, `foresight_sort`, `foresight_fingerprint`): the libc calls standard
   Fortran lacks (`rename` for atomic rewrites via stateless unique temporary paths `temp_file_path`, `fopen` and
   `remove` to drop a file that could not be written, `nanosleep`/`Sleep` between the cycles of the watch mode and for
@@ -115,8 +142,9 @@ of Fortran edit descriptors differ between compilers: golden files are byte-exac
 `foresight_ticks`, including the single-rounding power-of-ten scaling, so both sides agree to the last bit; the same
 test cases run on both (`src/tests/foresight_ticks_test.F90`, `src/js/viewer_test.js`).
 
-**Device-measured text.** Margins depend on label widths; each device reports them (`text_width`): estimated for
-vector formats, whose viewer renders the glyphs, exact for character cells.
+**Device-measured text.** Margins depend on label widths; each device reports them (`text_width`): exact advance
+widths and OpenType kerning pairs from the compiled-in Liberation Sans, Latin Modern Roman, and Latin Modern Math font
+tables for SVG, HTML, PNG, PDF, and `cairolatex`, and exact character cells for `dumb`/`block`.
 
 **Decorations regenerated, data never re-plotted.** Grid, ticks and error bar caps are named groups the viewer
 rebuilds; data geometry is written once. Each series is a numbered group, which is all the viewer needs to hide it

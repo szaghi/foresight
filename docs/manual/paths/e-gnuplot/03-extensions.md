@@ -12,9 +12,11 @@ title: E3. What foresight adds
 
 ## Why it works
 
-- foresight's own words are few and named: `theme` on the terminals (`classic`, `washi`, `night`, `vfd`, `lcd`,
-  `paper`), the styles `readout` and `gauge`, `set readout`, `set caption`, `set table ... markdown`, the `html`
-  terminal and its viewer. gnuplot stops on each of them, so they go in the branch only foresight reads.
+- foresight's own words are clearly scoped: `theme` on the terminals (`classic`, `washi`, `night`, `vfd`, `lcd`,
+  `paper`), the styles `readout`, `gauge`, `pie`, `radar`, and `rose`, `set readout`, `set caption`,
+  `set table ... markdown`, the `html` terminal and its viewer, the `mesh` CFD field loader (`slice`, `los`, `mirror`,
+  `optical`, `streamlines`, velocity-gradient operators), and declarative 3D `scene { ... }` blocks. gnuplot stops on
+  each of them, so they go in the branch only foresight reads when sharing a script with gnuplot.
 - `if (...) { ... } else { ... }` is gnuplot's block `if`: both programs parse the whole block and run one branch.
 - Everything else in the script is gnuplot's: a script that keeps its extensions in such branches runs in both.
 
@@ -24,6 +26,8 @@ title: E3. What foresight adds
 - `with gauge` instead of `with readout`: a dial.
 - `set table 'p.md' markdown` and `plot $P with table`: the data as a Markdown table ([F2](../f-reports/02-tables));
   `plot 'p.md' using 1:2` reads it back (a `.md` file is read as its tables, a foresight extension gnuplot lacks).
+- `plot 'run.vtkhdf' mesh field 'grad(r)' optical schlieren`: pure-Fortran CFD slices, optical presets, and 3D
+  `scene { ... }` blocks ([CFD Fields](/guide/mesh), [3D CFD & Rendering](/guide/cfd-3d)).
 
 ## Pitfalls
 

@@ -21,17 +21,20 @@ After installing, [check the install](#check-the-install) and [use the library](
 | **Operating system** | Linux, or another POSIX system | Tested in CI on Linux. foresight calls three POSIX functions through `bind(C)`, `rename`, `nanosleep`, `popen`, and C's `fopen`, `fclose`, `remove`. macOS is POSIX but not tested in CI. |
 | **Windows** | through [WSL 2](https://learn.microsoft.com/windows/wsl/) | WSL runs Linux, and foresight with it. Native Windows (MSVC or MinGW toolchains) is not supported: `nanosleep` and `popen` are not standard there. A page or PDF written in WSL opens in any Windows browser or viewer. With `_WIN32` defined (MinGW, as [FIGURE](https://github.com/szaghi/figure) builds foresight on Windows), saving over an existing file uses `MoveFileExA`, since the C runtime's `rename` refuses to replace a file there. |
 | **Build system** | one of [FoBiS](https://github.com/szaghi/FoBiS) 3.8+ or [fpm](https://fpm.fortran-lang.org) 0.13+ | The one-line installer installs FoBiS itself when it is missing (in a private environment, with Python 3.11+). No CMake or make build is shipped. |
-| **Dependencies** | none to install | PENF, BeFoR64, FACE, StringiFor, BARUCH, HDFor, zip-fortran and VTKFortran are fetched by FoBiS or fpm, and bundled in the release tarball. |
+| **Dependencies** | none to install | PENF, BeFoR64, FACE, StringiFor, BARUCH, HDFor, zip-fortran, FoXy and VTKFortran are fetched by FoBiS or fpm, and bundled in the release tarball. |
 
 What foresight's outputs need:
 
 | To... | You need |
 |---|---|
 | view an interactive page (`.html`) or an SVG | any browser; the page is one self-contained file |
+| write a standalone PNG (2D plot, CFD plate, or 3D render) | nothing: foresight rasterizes and encodes PNG purely in Fortran |
 | write a PDF | nothing: foresight writes PDF itself, with its fonts compiled in |
 | view or print a PDF | any PDF viewer |
 | use TeX math in labels | nothing: foresight lays it out and draws it ([TeX math](math)) |
 | include a `cairolatex` figure | LaTeX with the `graphicx` and `color` packages ([LaTeX labels](latex)) |
+| encode batch frames into `.mp4` or `.gif` (`--encode`) | optional `ffmpeg` (frames + `frames.txt` are always written without it) |
+| build the optional MPI batch runner (`foresight-mpi`) | an MPI Fortran toolchain (e.g. OpenMPI or Intel MPI); serial builds need no MPI |
 | build the example paper | LuaLaTeX or Tectonic (`scripts/build_paper.sh`) |
 | run the viewer's tests, build these docs | [Node.js](https://nodejs.org) |
 | compare pages with gnuplot (fidelity harness) | gnuplot 6.0 and a headless Chrome |
@@ -106,20 +109,21 @@ adapters work out of the box with `foresight-gnu`, `foresight-intel`, and `fpm b
 ### As a FoBiS dependency
 
 Declare foresight and its dependencies at compile time in your project's `fobos` (`fobis fetch` is not transitive):
-PENF, BeFoR64, BARUCH (with StringiFor and FACE), HDFor (with `zip-fortran`), and VTKFortran.
+PENF, BeFoR64, BARUCH (with StringiFor and FACE), HDFor (with `zip-fortran`), FoXy, and VTKFortran.
 
 ```ini
 [dependencies]
 deps_dir    = src/third_party
-PENF        = https://github.com/szaghi/PENF
-BeFoR64     = https://github.com/szaghi/BeFoR64
-FACE        = https://github.com/szaghi/FACE
-StringiFor  = https://github.com/szaghi/StringiFor
+PENF        = https://github.com/szaghi/PENF :: branch=master
+BeFoR64     = https://github.com/szaghi/BeFoR64 :: branch=master
+FACE        = https://github.com/szaghi/FACE :: branch=master
+StringiFor  = https://github.com/szaghi/StringiFor :: branch=master
 BARUCH      = https://github.com/szaghi/BARUCH :: branch=main
 HDFor       = https://github.com/szaghi/HDFor :: branch=main
 zip-fortran = https://github.com/jacobwilliams/zip-fortran :: tag=0.8.1 :: use=sources
-VTKFortran  = https://github.com/szaghi/VTKFortran
-foresight   = https://github.com/szaghi/foresight :: tag=v0.26.0
+FoXy        = https://github.com/szaghi/FoXy :: branch=master
+VTKFortran  = https://github.com/szaghi/VTKFortran :: branch=master
+foresight   = https://github.com/szaghi/foresight :: branch=master
 ```
 
 ```bash
@@ -152,7 +156,7 @@ In your project's `fpm.toml`:
 
 ```toml
 [dependencies]
-foresight = { git = "https://github.com/szaghi/foresight", tag = "v0.20.0" }
+foresight = { git = "https://github.com/szaghi/foresight", branch = "master" }
 ```
 
 `use foresight` in your sources; `fpm build` compiles foresight and its dependencies with your project.
@@ -247,9 +251,10 @@ reads texts as gnuplot's enhanced text: `10^{%L}` writes the powers of ten as su
 
 `save` picks the format from the file name:
 - `.html`: the interactive page above (wheel to zoom, drag to pan, `a` to reset);
-- `.svg`: a static image;
-- `.pdf`: a PDF;
-- `.tex`: a LaTeX picture;
+- `.svg`: a static vector image;
+- `.png`: a standalone pure-Fortran raster PNG;
+- `.pdf`: a PDF with embedded fonts;
+- `.tex`: a LaTeX picture (`cairolatex`);
 - `.txt`: text;
 - `-`: text on the standard output.
 

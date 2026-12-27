@@ -32,12 +32,14 @@ is welcome. The project follows a KISS (Keep It Simple and Stupid) philosophy.
    The Markdown goldens (`table_markdown_N.md`) are also read back, independently of their bytes, by BARUCH
    (`foresight_markdown_test`) and by markdown-it (`npm test --prefix src/js`): both must still find the same tables,
    alignments, cells and titles
-5. A change of the library is also run on threads: `fobis build --mode threads-nvf` (nvfortran `-mp`) or
-   `threads-intel` (ifx `-qopenmp`), then `OMP_NUM_THREADS=16 exe/foresight_threads_test`: 64 figures saved on 16
-   threads must write the bytes they write on one thread. There is no gfortran mode: gfortran 11 to 16.2 keep the
-   length of a deferred-length character function result in a static variable
-   ([GCC PR 113797](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=113797)), and the test fails there, as it should.
-   The CI runs it on the nvfortran and ifx images (`scripts/ci/matrix.sh`)
+5. A change of the library is also run on threads: `fobis build --mode threads-nvf` (nvfortran `-mp`),
+   `threads-intel` (ifx `-qopenmp`), or `threads-gnu-cfd` (gfortran `-fopenmp`, testing the numeric CFD/3D OpenMP
+   pipelines which avoid deferred-length strings inside `!$omp` regions), then `OMP_NUM_THREADS=16 exe/foresight_threads_test`:
+   all concurrent figures, interpreters, slices, LOS shadowgraphs, Q-isosurfaces, and volume renders must write the
+   exact bytes they write on one thread (pass `FORESIGHT_MIN_SPEEDUP=5.0` to enforce a scaling floor). Full concurrent
+   `figure_object` rendering stays disabled on gfortran because gfortran 11 to 16.2 keep deferred-length character
+   function results in a static variable ([GCC PR 113797](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=113797)).
+   The CI runs `threads-nvf` on the nvfortran image (`scripts/ci/matrix.sh`).
 6. Check for unnecessary whitespace: `git diff --check`
 7. Submit a pull request with a clear commit message
 
@@ -48,7 +50,7 @@ is welcome. The project follows a KISS (Keep It Simple and Stupid) philosophy.
 - Name all constants
 - `implicit none` in every module and program
 - Declare `intent` for all procedure arguments, ordered: pass arg → `inout` → `in` → `out` → optional
-- Indent with two spaces (not tabs)
+- Indent with three spaces (not tabs), lines at most 132 columns, lowercase keywords
 - No trailing whitespace; blank lines must contain no spaces
 - Use `>, <, ==` instead of `.gt., .lt., .eq.`
 - Avoid Windows-style CRLF line endings

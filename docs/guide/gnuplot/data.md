@@ -101,9 +101,11 @@ characters are cut.
 
 ## Fields of a simulation
 
-A foresight extension, not gnuplot's: the fields that a block-structured solver writes through
-[MOTIOn](https://github.com/szaghi/MOTIOn), as the data of an item. They need a foresight
-[built with HDF5](/guide/install#with-hdf5); what they are, and how they are read, is in [CFD Fields](/guide/mesh).
+A foresight extension, not gnuplot's: the fields of block-structured AMR, rectilinear, or curvilinear simulations read
+purely in Fortran via [HDFor](https://github.com/szaghi/HDFor) ([MOTIOn](https://github.com/szaghi/MOTIOn) XH5F v0/v1)
+or [VTKFortran](https://github.com/szaghi/VTKFortran) (`.vti`, `.vtr`, `.vts`, `.vtm`, `.vthb`, `.pvd`, `.vtkhdf`),
+built into every default build with no external C `libhdf5`. See [CFD Fields](/guide/mesh) and
+[Optical Flow Visualization](/guide/optical).
 
 ```gnuplot
 gamma = 1.4
@@ -111,6 +113,8 @@ p = '(gamma-1)*(rE - 0.5*(ru**2 + rv**2)/r)'
 plot 'wedge-000006553-proc000000.h5' mesh ghosts 3 null z field p, \
      '' mesh field 'r' contour (1.5, 1.7, 1.9) lc 'white'
 plot 'wedge-000006553-proc000000.h5' mesh ghosts 3 null z field p line (0,0.25) to (1,0.25)
+plot 'run.vtkhdf' mesh field 'laplacian(r)' los z mirror y even optical shadowgraph tanh 1.6
+plot 'run.vtkhdf' mesh field 'u,v' slice z 0 streamlines n 20 cluster 1.5
 ```
 
 `'FILE' mesh OPTIONS` comes first in the item; `using`, `with`, `title` and the other options follow, as after any file.
@@ -118,19 +122,24 @@ plot 'wedge-000006553-proc000000.h5' mesh ghosts 3 null z field p line (0,0.25) 
 | Option | |
 |---|---|
 | `step last`, `step N` | the file name is that of a run, `'out/wedge'` for `out/wedge-000006553-proc000000.h5`: its newest complete checkpoint, or that of the iteration `N` |
-| `ghosts N`, `ghosts (Nx,Ny,Nz)` | the ghost layers stored around each block: the file does not tell, so it is needed (`ghosts 0` for none) |
-| `null AXES` | the axes the run does not vary along: `z`, `yz`, `none`; needed if a block is one cell thick |
-| `field F` | what to show, needed: a field or an expression of the fields, in quotes or in a string variable; the script's variables and functions may be used, and `grad`, `ddx`, `ddy`, `ddz`, `laplacian` |
-| `slice AXIS P` | the plane normal to `x`, `y` or `z` at `P`; a 2D run needs none, and is shown on its own plane |
-| `line (X,Y[,Z]) to (X,Y[,Z])` | the values along a line, instead of a plane |
-| `contour (L1, L2, ...)`, `contour N` | the contour lines of the plane at these levels, or at about `N` of them |
-| `points N` | the most points of a plane along an axis (2048 by default, 16384 at most), or those of a line (by default one per cell crossed) |
+| `ghosts N`, `ghosts (Nx,Ny,Nz)` | ghost layers around each block (`ghosts 0` for none; optional for XH5F v1 and VTK files that carry metadata) |
+| `null AXES` | axes the run does not vary along: `z`, `yz`, `none`; optional when XH5F v1 metadata supplies it |
+| `field F` | required: a field name or expression using script variables/functions and differential / vortex-criterion operators (`ddx`, `ddy`, `ddz`, `grad`, `laplacian`, `div`, `div_axi`, `curl_x`, `curl_y`, `curl_z`, `vorticity`, `enstrophy`, `helicity`, `strain_rate`, `q_criterion`, `lambda2`, `omega_criterion`); for `streamlines`, two comma-separated components `'u,v'` |
+| `slice AXIS P` | plane normal to `x`, `y` or `z` at `P`; a 2D run needs none and uses its own plane |
+| `los AXIS` | 3D-to-2D line-of-sight integral along `x`, `y`, or `z` across all AMR blocks in deterministic geometric order |
+| `mirror AXIS [even\|odd]` | mirror a slice or LOS plane about the low face of `x` or `y` (even symmetry by default, or odd sign flip) |
+| `optical PRESET [ARGS]` | apply an [optical flow preset](/guide/optical): `shadowgraph [tanh GAIN]`, `schlieren [gain G]`, or `interferogram fringe F [ref R0]` |
+| `streamlines [n N] [cluster C] [spacing S] [dir forward\|backward\|both]` | integrate 2D RK4 streamlines on the slice (inflow rake with power clustering `cluster C` or Jobard–Lefer even seeding `spacing S`) |
+| `line (X,Y[,Z]) to (X,Y[,Z])` | values along a line, instead of a plane |
+| `contour (L1, L2, ...)`, `contour N` | contour lines of the plane at explicit levels or about `N` auto levels |
+| `points N` | maximum points along a plane axis (2048 by default, 16384 at most) or along a line (default: one per cell crossed) |
 
 | Data | Columns | Without `using` and `with` |
 |---|---|---|
-| a plane | x, y, value; a blank line after each row of points | `using 1:2:3 with image` |
+| a plane / LOS / optical image | x, y, value; a blank line after each row of points | `using 1:2:3 with image` |
 | a line | x, y, z, distance from its start, value | `using 4:5 with lines`, the field as title |
 | contours | x, y, level; a blank line after each line | `using 1:2 with lines` |
+| streamlines | x, y; a blank line between streamlines | `using 1:2 with lines` |
 
 The file is that of any rank: the others are found, and must all be there. After `for [...]` the options may use its
 variable: `plot for [i=1:4] f mesh ... line (0,i/10.) to (1,i/10.)`. An empty name goes on with the file, the ghosts and the null axes of

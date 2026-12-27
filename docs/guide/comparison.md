@@ -4,29 +4,30 @@ title: Comparison
 
 # Comparison
 
-foresight sits between three families of tools: gnuplot and its front ends, which drive an external plotter; Fortran
-wrappers of gnuplot or matplotlib; and pure Fortran plotting libraries that write images. Its niche is the combination
-none of them covers: pure Fortran, interactive pages that need nothing to view, gnuplot usage, live monitoring, and
-the figures of a paper or a report from the same script.
+foresight sits across four tool families: gnuplot and its front ends; Fortran wrappers of gnuplot or matplotlib; pure
+Fortran plotting libraries; and headless batch CFD post-processors such as ParaView (`pvbatch`) and PyVista. Its niche
+is the combination none of them covers: pure Fortran with zero runtime stack, interactive pages that need only a
+browser, gnuplot compatibility, live monitoring (including HDF5 SWMR), paper-ready vector figures, and headless 2D/3D
+CFD-HPC post-processing (OpenMP + optional MPI) from the same engine.
 
-| | foresight | gnuplot | feedgnuplot | ogpf, gnufor, fplot | pyplot-fortran | fplotlib | fortplot |
-|---|---|---|---|---|---|---|---|
-| Runtime dependency | none | — | gnuplot, Perl | gnuplot | Python + matplotlib | none | none (ffmpeg for video) |
-| Language of the plotter | Fortran | C | gnuplot | gnuplot | Python | Fortran | Fortran |
-| Callable from Fortran | yes | no | no | yes | yes | yes | yes |
-| gnuplot command language | subset | full | through options | full (through gnuplot) | no | no | no |
-| Interactive zoom/pan | self-contained HTML page | own window; HTML page (`canvas` terminal) | gnuplot window | gnuplot window | matplotlib window | no (inline SVG in Jupyter, with LFortran) | no |
-| Live monitoring of files | `--watch`: reloading pages that keep or follow the view; text redrawn in place | `replot`/`reread` loops | `--stream`, scrolling window (`--xlen`) | no | no | no | no |
-| Terminal output | characters, Unicode blocks, Braille, ANSI colors | `dumb`, `block`, sixel graphics | through gnuplot | through gnuplot | no | no | ASCII |
-| Static formats | SVG, standalone pure-Fortran PNG, PDF (fonts embedded), LaTeX picture (`cairolatex`), text; Markdown tables (read back as data too) | many | through gnuplot | through gnuplot | through matplotlib | SVG, PNG, PDF, EPS; animated GIF and PNG | PNG, PDF, SVG; video through ffmpeg |
-| Text in figures | two embedded families with exact metrics; gnuplot's enhanced text; a TeX-math subset set as LaTeX sets it; LaTeX's own labels through `cairolatex` | system fonts; enhanced text; LaTeX through `epslatex`/`cairolatex` | through gnuplot | through gnuplot | matplotlib's mathtext or LaTeX | Lato (regular, bold, italic) and Lete Sans Math, compiled in; TeX math laid out by the font's MATH table, checked against XeTeX | its own text rendering |
-| Interface | gnuplot's commands, and a Fortran API named after them | gnuplot's commands | command-line options | Fortran calls emitting gnuplot | matplotlib's, from Fortran | matplotlib-style Fortran API, stateful calls or `figure_t`/`axes_t` handles | matplotlib-style Fortran API |
-| Functions of x (`plot sin(x)`) | yes | yes | yes (`--equation`) | yes | no | no | no |
-| 2D plot styles | every gnuplot 2D style (lines to spider plots, heatmaps, polar); pies, gauges, readouts | all | through gnuplot | through gnuplot | through matplotlib | many | many |
-| Smoothing, histograms | `smooth`, 11 filters; `bins` | `smooth`, 13 filters; `bins` | through gnuplot | through gnuplot | histograms | histograms | histograms |
-| Fitting | `fit`, gnuplot's Marquardt-Levenberg, in scripts and from Fortran | `fit` | through gnuplot | through gnuplot | no | no | no |
-| 3D, contours | `splot` in 3D views and the map view: meshes with hidden lines, pm3d surfaces (depth sorted, lit), contours, filled contours, gridded and masked surfaces, error bands, 3D bars, polygons, grid walls; turned by the mouse in the HTML page (a sketch of the plot while turned) | yes | through gnuplot | through gnuplot | contours, 3D | 3D lines and points, surfaces (gridded or triangulated, lit), wireframes, boxes, arrows, contours in 2D, 3D and on triangles | contours (filled too), 3D lines and surfaces |
-| Fields of block-structured (AMR) simulations | slices, curvilinear grids, 3D line-of-sight integration, mirroring, vortex criteria (Q, $\lambda_2$, $\Omega$), optical presets (shadowgraph, schlieren, interferogram), 2D RK4 streamlines, STL/`.loop` masks, publication plates, pure-Fortran [MOTIOn](https://github.com/szaghi/MOTIOn) XH5F (via HDFor) and VTK XML/VTKHDF (via VTKFortran), followed live | no | no | no | no | no | no |
+| | foresight | gnuplot | feedgnuplot | ogpf, gnufor, fplot | pyplot-fortran | fplotlib | fortplot | ParaView (`pvbatch`) / PyVista |
+|---|---|---|---|---|---|---|---|---|
+| Runtime dependency | none (`ffmpeg` optional for video) | — | gnuplot, Perl | gnuplot | Python + matplotlib | none | none (ffmpeg for video) | C++ VTK + Python + OpenGL/OSMesa/EGL + HDF5 |
+| Language of the engine | Fortran | C | gnuplot | gnuplot | Python | Fortran | Fortran | C++ / Python |
+| Callable directly from Fortran | yes | no | no | yes | yes | yes | yes | via Catalyst / C++ bridge |
+| gnuplot command language | subset + CFD/3D extensions | full | through options | full (through gnuplot) | no | no | no | no |
+| Interactive zoom/pan | self-contained HTML page | own window; HTML page (`canvas` terminal) | gnuplot window | gnuplot window | matplotlib window | no (inline SVG in Jupyter, with LFortran) | no | full desktop 3D GUI |
+| Live monitoring of files | `--watch`: reloading pages keeping/following view, text redrawn in place, HDF5/XH5F SWMR | `replot`/`reread` loops | `--stream`, scrolling window (`--xlen`) | no | no | no | no | Catalyst live |
+| Terminal output | characters, Unicode blocks, Braille, ANSI colors | `dumb`, `block`, sixel graphics | through gnuplot | through gnuplot | no | no | ASCII | no |
+| Static formats | SVG, standalone pure-Fortran PNG, PDF (fonts embedded), LaTeX picture (`cairolatex`), VTK/VTKHDF, text; Markdown tables | many | through gnuplot | through gnuplot | through matplotlib | SVG, PNG, PDF, EPS; animated GIF and PNG | PNG, PDF, SVG; video through ffmpeg | PNG, TIFF, VTK, MP4 (via ffmpeg) |
+| Text in figures | two embedded families with exact metrics; enhanced text; TeX-math subset set as LaTeX sets it; `cairolatex` | system fonts; enhanced text; LaTeX through `epslatex`/`cairolatex` | through gnuplot | through gnuplot | matplotlib's mathtext or LaTeX | Lato & Lete Sans Math compiled in; TeX math checked against XeTeX | its own text rendering | FreeType / matplotlib mathtext |
+| Interface | gnuplot commands + `scene { ... }` DSL, and Fortran API | gnuplot commands | command-line options | Fortran calls emitting gnuplot | matplotlib's, from Fortran | matplotlib-style Fortran API | matplotlib-style Fortran API | GUI / Python API |
+| Functions of x (`plot sin(x)`) | yes | yes | yes (`--equation`) | yes | no | no | no | programmable filter |
+| 2D plot styles | every gnuplot 2D style (lines to spider plots, heatmaps, polar); pies, gauges, readouts | all | through gnuplot | through gnuplot | through matplotlib | many | many | chart views |
+| Smoothing, histograms | `smooth`, 11 filters; `bins` | `smooth`, 13 filters; `bins` | through gnuplot | through gnuplot | histograms | histograms | histograms | filter pipeline |
+| Fitting | `fit`, gnuplot's Marquardt-Levenberg, in scripts and from Fortran | `fit` | through gnuplot | through gnuplot | no | no | no | no |
+| 3D plots & rendering | `splot` 3D views (hidden3d, pm3d lighting, contours, voxels) **plus** headless CPU 3D Z-buffer mesh rasterizer (Blinn–Phong, SSAO, SSAA) + direct volume raycaster with wedge cutaways | `splot` | through gnuplot | through gnuplot | contours, 3D | 3D lines, lit surfaces, wireframes, boxes, contours | contours, 3D lines and surfaces | full GPU/OSMesa 3D rendering |
+| CFD-HPC meshes & batch animations | block-structured AMR, rectilinear, curvilinear via pure-Fortran HDFor (XH5F + SWMR) & VTKFortran (XML/VTKHDF); slices, oblique/ortho cuts, LOS + mirroring, Q/$\lambda_2$/$\Omega$, shadowgraph/schlieren/interferogram, 2D/3D RK4 streamlines & streamtubes, Marching Cubes (`.vtp`), STL/`.loop` BVH, publication plates, OpenMP + optional MPI batch orbits & transients | no | no | no | no | no | no | structured & unstructured (`.vtu`), MPI parallel |
 
 The rows on other projects summarise their documentation as of October 2026, fplotlib's and fortplot's as of December 2026
 ([feedgnuplot](https://github.com/dkogan/feedgnuplot), [fplotlib](https://github.com/fortran-lang/fplotlib),
@@ -52,16 +53,17 @@ reports with tables, figures and cross-references. The two are siblings, not alt
 depends on no part of it, and borrows its methods (checking a layout against a reference typesetter, glyph by glyph)
 rather than its code.
 
-Choose **fplotlib** when you want matplotlib's interface from Fortran (`plot`, `subplots`, axes objects), raster
-images (PNG, animated GIF or PNG) or EPS, whole documents typeset from Markdown, a small library (a fifth of foresight's
-static library) with no dependencies, or its compilers: its CI builds it with gfortran, flang, ifx and LFortran. With
-nvfortran 26.9 its commit of 27 November 2026 did not link (two module names collide with the mangled names of two
-procedures).
+Choose **fplotlib** when you want matplotlib's interface from Fortran (`plot`, `subplots`, axes objects), EPS or
+dependency-free animated GIF/APNG without `ffmpeg`, whole documents typeset from Markdown, a smaller static library with
+zero external dependencies, or its compilers (its CI builds with gfortran, flang, ifx and LFortran). With nvfortran
+26.9 its commit of 27 November 2026 did not link (two module names collide with the mangled names of two procedures).
 
 Choose **foresight** when the figures already are, or should be, gnuplot scripts (the same script on the cluster, in
-the terminal, in the browser and in the paper); when the paper is LaTeX and its labels should be set by LaTeX
-(`cairolatex`); when the run must be watched while it writes its logs; or when the figure should be an interactive
-page; foresight builds with gfortran 16.2+, nvfortran 26.9+ and ifx 2026.2+.
+the terminal, in the browser and in the paper); when you need standalone PNG, embedded-font PDF, or `cairolatex`
+pictures; when the run must be watched live (logs or HDF5 SWMR checkpoints); when you need headless 2D/3D CFD-HPC
+post-processing (AMR/curvilinear fields, optical shadowgraph/schlieren, Marching Cubes isosurfaces, CPU volume
+raycasting, OpenMP/MPI batch orbits) in pure Fortran; or when the figure should be an interactive HTML page. foresight
+builds with gfortran 16.2+, nvfortran 26.9+ and ifx 2026.2+.
 
 Both return a file that cannot be written as a status when asked (`save(iostat=)`, fplotlib's `status_t`) and stop the
 program otherwise.
@@ -128,7 +130,7 @@ Measured on an 8-core / 16-thread CPU (`i9-13900KF`, `gfortran 16.2.0 -O2 -fopen
 ## When to use something else
 
 - **A figure laid out by TeX itself** (pgfplots' axes in the paper's own layout engine): pgfplots.
-- **Animated GIF or EPS** from pure Fortran: fplotlib.
+- **EPS or dependency-free animated GIF without `ffmpeg`** from pure Fortran: fplotlib.
 - **The full gnuplot language** (the commands foresight [does not support](gnuplot-subset#not-supported), the
   interactive terminals): gnuplot itself.
 - **Unstructured meshes (`.vtu`) and interactive 3D GUI exploration**: ParaView through

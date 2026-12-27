@@ -4,9 +4,11 @@ title: Fortran Library
 
 # Fortran Library
 
-`use foresight` gives two types: `figure_object`, a figure driven by methods that mirror gnuplot commands, and
-`script_object`, the interpreter of gnuplot scripts. The PENF kinds `I4P`, `I8P`, `R4P`, `R8P` are re-exported: real
-data are `real(R8P)`, integer arguments `integer(I4P)`.
+`use foresight` exports the full public API: `figure_object` (gnuplot-like plotting), `script_object` (script &
+`scene` interpreter), plus the CFD-HPC post-processing types (`mesh_object`, `surface_object`, `isosurface_object`,
+`volume_object`, `scene3d_object`, `orbit_spec_object`, `batch_manifest_object`, `xh5f_swmr_watcher`, optical filters,
+streamlines, and publication plate helpers — see [API Reference](api-reference)). The PENF kinds `I4P`, `I8P`, `R4P`,
+`R8P` are re-exported: real data are `real(R8P)`, integer arguments `integer(I4P)`.
 
 ## A figure
 
@@ -180,8 +182,9 @@ call fig%plot(it, res)
 
 ### Output
 
-`save` picks the format from the file name: `.svg` static vector, `.html`/`.htm` interactive page, `.pdf` PDF, `.tex`
-a LaTeX picture (cairolatex), `.txt` text, `-` text on the standard output. See [Output Formats](output-formats).
+`save` picks the format from the file name: `.svg` static vector, `.html`/`.htm` interactive page, `.png` standalone
+raster PNG, `.pdf` PDF, `.tex` a LaTeX picture (cairolatex), `.txt` text, `-` text on the standard output. See
+[Output Formats](output-formats).
 
 ### What a document needs
 
@@ -202,7 +205,7 @@ print '(A)', '*'//meta%caption//'*'
 |---|---|
 | `file` | the file written (`NAME.tex` for a LaTeX picture) |
 | `graphics` | the PDF a LaTeX picture includes (`NAME.pdf`, `NAME-inc.pdf` when standalone), empty otherwise |
-| `format` | `svg`, `html`, `pdf`, `tex` or `txt` |
+| `format` | `svg`, `html`, `png`, `pdf`, `tex` or `txt` |
 | `width_px`, `height_px` | the page size [px]; 0 for text |
 | `width_cm`, `height_cm` | the page size [cm] at 96 px to the inch, the PDF's page; 0 for text |
 | `alt` | an alternative text: the multiplot title, then each panel's title, axis labels and key titles, as sentences (`Plot: Residual history. x axis: iteration. y axis: residual. Series: rho, u.`); enhanced markup dropped, TeX math kept; `Plot.` when the figure has none of these texts |
@@ -358,21 +361,31 @@ compared with what was written, since gfortran reports no error for the data a f
 
 ## Threads
 
-Distinct figures may be drawn and saved at once by distinct threads, each `figure_object` its own, with the compilers
-that let them:
+OpenMP parallelism in foresight has two distinct layers:
 
-| Compiler | Distinct figures at once |
-|---|---|
-| nvfortran 26.9, built with `-mp` | yes: 64 figures on 16 threads write the bytes they write on one thread (`foresight_threads_test`, run by the CI) |
-| ifx 2026.2, built with `-qopenmp` | yes: the same test, run by the CI |
-| gfortran 11 to 16.2 | **no**, whatever the flags: the files come out corrupted |
+1. **Internal CFD-HPC block & tile parallelism (all three compilers, including gfortran):** every numeric CFD extraction
+   and 3D rendering kernel (`slice_field`, `los_field`, `slice_oblique_field`, `isosurface_object%extract_mesh`,
+   `volume_object%pool_mesh`/`gaussian_blur`/`to_u8`, `scene3d_object` 32×32 tile rasterization/SSAO/SSAA, and
+   `raycast_volume_composite`) uses `default(none)` OpenMP regions with zero deferred-length character operations inside
+   parallel regions, achieving **6–8×** bit-identical scaling on `gfortran` (`threads-gnu-cfd`, `foresight-gnu-omp`),
+   `nvfortran` (`threads-nvf`), and `ifx` (`threads-intel`, `foresight-intel-omp`). See
+   [OpenMP Block & Tile Parallelism](cfd-3d#openmp-block-tile-parallelism).
+2. **Concurrent `figure_object` / `script_object` rendering across threads:** distinct figures and interpreters may be
+   drawn and saved at once by distinct threads with the compilers whose deferred-length character runtime is thread-safe:
+
+| Compiler | CFD/3D internal OpenMP | Concurrent `figure_object` / `script_object` |
+|---|---|---|
+| `nvfortran 26.9` (`-mp`, `threads-nvf`) | yes (6.8×, 0 diffs) | yes: 64 figures + 32 interpreters on 16 threads, 0 diffs |
+| `ifx 2026.2` (`-qopenmp`, `threads-intel`) | yes (7.8×, 0 diffs) | yes: 64 figures + 32 interpreters on 16 threads, 0 diffs |
+| `gfortran 11` to `16.2` (`-fopenmp`, `threads-gnu-cfd`) | **yes** (6.2×, 0 diffs) | **no**, whatever the flags (GCC PR 113797) |
 
 gfortran keeps the length of the result of every deferred-length character function in a static variable, shared by
 all the threads that call it, with `-fopenmp` and `-frecursive` too: foresight's text formatting is made of such
 functions. A one-line change of gfortran (`TREE_STATIC` to `TREE_ADDRESSABLE` in `gcc/fortran/trans-expr.cc`, found
 on 16.2.0) makes the same program correct; the defect is
-[GCC PR 113797](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=113797). With gfortran, draw figures on one thread, or
-in separate processes (MPI ranks, `fork`): processes share nothing.
+[GCC PR 113797](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=113797). With gfortran, keep `figure_object%save` on one
+thread (or parallelize across MPI ranks via `foresight-mpi`), while enjoying full OpenMP scaling inside CFD extraction
+and 3D rendering.
 
 No one-time global initialisation is required before starting threads (image base64 encoding is pure and stateless).
 One figure is never used by several threads at once. Script interpreters

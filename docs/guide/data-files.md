@@ -107,10 +107,17 @@ plot 'raw.bin' binary skip=64 record=1000 endian=big format='%float' using 1
 The records read as the columns of a text file: `using 1:2` takes the first two fields, `using 1` puts them against the
 record number (column 0), expressions and `every` work as on text. `set table` writes them as gnuplot does.
 
-## HDF5 files of a simulation
+## CFD meshes, HDF5, VTK, and surfaces
 
-The blocks and fields that [MOTIOn](https://github.com/szaghi/MOTIOn) writes in HDF5 are read by a foresight built with
-HDF5: see [CFD Fields](mesh#files-of-motion). Other HDF5 files are not.
+Through pure-Fortran [HDFor](https://github.com/szaghi/HDFor) and [VTKFortran](https://github.com/szaghi/VTKFortran)
+(built into every default build, zero C `libhdf5` or `libz`), foresight reads and writes simulation meshes and
+immersed-body surfaces directly:
+
+- **MOTIOn XH5F v0 / v1** (`.h5`, `.hdf5`, including SWMR live watching): see [Files of MOTIOn](mesh#files-of-motion).
+- **VTK XML & VTKHDF** (`.vti`, `.vtr`, `.vts`, `.vtp`, `.pvti`, `.pvtr`, `.pvts`, `.vtm`, `.vthb`, `.pvd`, `.series`,
+  `.vtkhdf`): see [VTK XML and VTKHDF files](mesh#vtk-xml-and-vtkhdf-files).
+- **Immersed-body surfaces** (ASCII/binary `.stl` and 2D `.loop` polygons): see
+  [Immersed bodies](mesh#immersed-bodies-stl-and-loop-surfaces).
 
 ## Monitoring logs
 

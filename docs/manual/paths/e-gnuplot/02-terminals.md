@@ -19,11 +19,12 @@ title: E2. Terminals and outputs
 | gnuplot's terminal | foresight writes |
 |---|---|
 | `svg` | SVG, its texts by font name or drawn from the compiled-in glyphs (`fontglyphs`) |
+| `png`, `pngcairo` | standalone pure-Fortran raster PNG (anti-aliased lines, polygons, compiled-in fonts & TeX math, zero libcairo/libpng) |
 | `pdfcairo`, `pdf` | PDF with its fonts embedded ([path C](../c-paper/01-a-first-pdf)) |
 | `cairolatex` | a LaTeX picture and its PDF ([C6](../c-paper/06-labels-set-by-latex)) |
 | `dumb`, `block` | text, with characters or Unicode blocks, in ANSI colors if asked |
 | `html` (foresight's) | an interactive page: zoom, pan, hover, hidden series, live reload |
-| `canvas`, `pngcairo`, `png`, `qt`, `wxt`, `x11`, `epslatex`, `postscript` | not available: an error naming the terminal |
+| `canvas`, `qt`, `wxt`, `x11`, `epslatex`, `postscript` | not available: an error naming the terminal |
 
 - The options are gnuplot's (`size`, `font`, `linewidth`, `dashlength`, `rounded`, `standalone`, ...); `theme NAME` is
   foresight's.
@@ -40,6 +41,7 @@ title: E2. Terminals and outputs
 
 - `set output` without `set terminal` picks the format from the extension in foresight, not in gnuplot: name the
   terminal for a script that runs in both.
-- A PNG is not written: raster output is out of foresight's scope; convert an SVG or a PDF if a raster is needed.
+- EPS and PostScript (`epslatex`, `postscript`) are not written; use `pdfcairo` / `cairolatex` for vector figures or
+  `png` / `pngcairo` for standalone raster plates.
 
 Reference: [Output Formats](/guide/output-formats). Next: [E3. What foresight adds](./03-extensions).
