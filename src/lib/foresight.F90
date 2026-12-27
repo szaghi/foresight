@@ -14,6 +14,7 @@ use foresight_mesh_slice, only : mesh_line, mesh_plane
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
 use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
+use foresight_surface, only : surface_object
 use foresight_sys, only : rename_file, sleep_ms
 use foresight_theme, only : THEMES
 use foresight_time, only : civil_time, strftime, strptime
@@ -58,6 +59,8 @@ public :: is_vtk_file
 public :: read_vtk
 public :: write_pvd
 public :: write_vtk
+! expose STL and 2D .loop surface geometry with BVH distance and body masks
+public :: surface_object
 ! expose foresight gnuplot-subset interpreter
 public :: script_object
 ! expose gnuplot's time conversions (seconds since 1970 UTC)

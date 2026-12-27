@@ -2375,3 +2375,13 @@ render a mid-plane slice with contours. See [VTK XML and VTKHDF files](/guide/me
 <<< @/examples/snippets/cb_vtk_amr-vtkhdf.f90{fortran}
 
 <Plot name="cb_vtk_amr" svg :width="600" :height="500" />
+
+### STL surface signed distance and meridian cut
+
+Build or load a 3D triangulated surface with `surface_object`, evaluate its BVH-accelerated signed distance field on
+the meridian plane, and overlay the exact `plane_cut` silhouette. See
+[Immersed bodies: STL and `.loop` surfaces](/guide/mesh#immersed-bodies-stl-and-loop-surfaces).
+
+<<< @/examples/snippets/cb_stl_silhouette-surface.f90{fortran}
+
+<Plot name="cb_stl_silhouette" svg :width="640" :height="340" />

@@ -201,6 +201,30 @@ call read_vtk('amr.vtkhdf', loaded, iostat, iomsg)
 
 The full example is in the [cookbook](/manual/cookbook#vtk-xml-and-vtkhdf-amr-round-trip).
 
+## Immersed bodies: STL and `.loop` surfaces
+
+`surface_object` loads ASCII or binary `.stl` triangulated surfaces and 2D `.loop` polygon files (pure Fortran, no
+external geometry library) and builds a flat AABB BVH for fast exact queries:
+
+- `load(file)` / `load_stl(file)` / `load_loop(file)`: auto-detects ASCII vs binary STL or 2D `.loop` curves.
+- `projected_triangles(axes, tris_2d)`: projects 3D triangles onto a 2D view plane for silhouette rendering.
+- `plane_cut(normal, position, segs)`: exact triangle-plane meridian intersection segments.
+- `unsigned_distance(p)`, `inside(p)`, `signed_distance(p)`, `mask_grid(x, y, normal, position, skin, mask)`:
+  BVH-accelerated exact point-to-surface distance and body-skin masks for optical filters and streamlines.
+
+```fortran
+use foresight, only : surface_object
+type(surface_object) :: body
+
+call body%load('body.stl', iostat, iomsg)
+call body%plane_cut(3_I4P, 0.0_R8P, segs)
+d = body%signed_distance([x, y, 0.0_R8P])
+```
+
+<Plot name="cb_stl_silhouette" svg :width="640" :height="340" />
+
+The full example is in the [cookbook](/manual/cookbook#stl-surface-signed-distance-and-meridian-cut).
+
 ## How it is checked
 
 `src/tests/foresight_mesh_test.F90` checks the mesh, the files, the slices, the lines and the derivatives on small meshes
