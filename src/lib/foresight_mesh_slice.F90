@@ -48,11 +48,13 @@ type :: mesh_plane
    logical,   allocatable :: below(:)                !< Those it only touches, at their high face: painted first.
    real(R8P), allocatable :: values(:,:)             !< Values, NaN in no block.
    contains
-      procedure, pass(self) :: plan           !< Find the blocks cut and size the grid.
-      procedure, pass(self) :: plan_los       !< Size the uniform finest grid for 3D line-of-sight integration.
-      procedure, pass(self) :: paint          !< Add the values of a block.
-      procedure, pass(self) :: accumulate_los !< Integrate a block along the LOS axis and upsample onto the grid.
-      procedure, pass(self) :: mirror         !< Reflect the plane about the low face of an axis (even or odd).
+      procedure, pass(self) :: plan             !< Find the blocks cut and size the grid.
+      procedure, pass(self) :: plan_los         !< Size the uniform finest grid for 3D line-of-sight integration.
+      procedure, pass(self) :: paint            !< Add the values of a block.
+      procedure, pass(self) :: accumulate_los   !< Integrate a block along the LOS axis and upsample onto the grid.
+      procedure, pass(self) :: compute_los_slab !< Integrate a block along the LOS axis into a 2D slab (thread-safe).
+      procedure, pass(self) :: add_los_slab     !< Upsample a precomputed 2D slab onto the LOS grid.
+      procedure, pass(self) :: mirror           !< Reflect the plane about the low face of an axis (even or odd).
       procedure, pass(self) :: window         !< Cells of a block the plane needs.
       procedure, pass(self) :: window_los     !< Cells of a block needed for LOS integration + upsampling.
       procedure, pass(self) :: x              !< Coordinates of the points along one of the plane's axes.
@@ -204,7 +206,7 @@ contains
    self%values = ieee_value(1.0_R8P, ieee_quiet_nan)
    endsubroutine plan
 
-   pure subroutine paint(self, block, v, layers, v_lo)
+   subroutine paint(self, block, v, layers, v_lo)
    !< Add the values `v` of a block cut by the plane: `v` holds the window starting at block index `v_lo` (default `[1,1,1]`),
    !< with `layers` ghost layers valid.
    class(mesh_plane), intent(inout)        :: self        !< Plane.
@@ -262,6 +264,9 @@ contains
       ca(i) = ca(i) - off(self%axes(1))
       oa(i) = oa(i) - off(self%axes(1))
    enddo
+   !$omp parallel do default(none) if(last(2) - first(2) >= 16_I4P) &
+   !$omp shared(self, block, layers, off, first, last, ca, oa, ta, layer) &
+   !$omp private(j, i, c, o, t, cl, ol, p, q) schedule(static)
    do j = first(2), last(2)
       call find_cell(block, self%axes(2), self%lo(2) + (real(j, R8P) - 0.5_R8P) * self%spacing(2), &
                      layers(:, self%axes(2)), c, o, t)
@@ -278,6 +283,7 @@ contains
          self%values(i, j) = p
       enddo
    enddo
+   !$omp end parallel do
    endsubroutine paint
 
    pure subroutine paint_curvilinear(self, block, v, layers, off)
@@ -990,19 +996,17 @@ contains
    enddo
    endfunction window_los
 
-   pure subroutine accumulate_los(self, block, v, layers, v_lo)
-   !< Integrate `v` on `block` along `self%normal` and add its 2nd-order upsampled contribution to `self%values`.
-   class(mesh_plane), intent(inout)        :: self        !< LOS plane.
-   type(mesh_block),  intent(in)           :: block       !< Block.
-   real(R8P),         intent(in)           :: v(:,:,:)    !< Field values (full block or compact window).
-   integer(I4P),      intent(in)           :: layers(2,3) !< Valid ghost layers of `v`.
-   integer(I4P),      intent(in), optional :: v_lo(3)     !< Block index of `v(1,1,1)`.
-   integer(I4P)                            :: off(3), sh(3), a1, a2, an, nc1, nc2, k0, k1 !< Indexing.
-   integer(I4P)                            :: lo1, hi1, lo2, hi2, i1, i2, iv, jv, kv, ic(3), m, c, nb !< Loop vars.
-   integer(I4P)                            :: rep1, rep2, i0, j0, nx_b, p1, p2, s1, s2 !< Upsampling.
-   real(R8P), allocatable                  :: slab(:,:), u1(:,:) !< Integrated 2D slab (0:nc1+1, 0:nc2+1) & pass-1.
-   real(R8P)                               :: dm, t, wt, x1, x2, r1, r2, s1r, s2r !< Weights & coords.
-   logical                                 :: exact_amr   !< Exact integer AMR upsampling ratio.
+   pure subroutine compute_los_slab(self, block, v, layers, v_lo, slab)
+   !< Integrate `v` on `block` along `self%normal` into an independent 2D slab `(0:nc1+1, 0:nc2+1)` (thread-safe).
+   class(mesh_plane),      intent(in)           :: self        !< LOS plane (read-only).
+   type(mesh_block),       intent(in)           :: block       !< Block.
+   real(R8P),              intent(in)           :: v(:,:,:)    !< Field values (full block or compact window).
+   integer(I4P),           intent(in)           :: layers(2,3) !< Valid ghost layers of `v`.
+   integer(I4P),           intent(in), optional :: v_lo(3)     !< Block index of `v(1,1,1)`.
+   real(R8P), allocatable, intent(out)          :: slab(:,:)   !< Integrated 2D slab `(0:nc1+1, 0:nc2+1)`.
+   integer(I4P)                                 :: off(3), sh(3), a1, a2, an, nc1, nc2, k0, k1
+   integer(I4P)                                 :: lo1, hi1, lo2, hi2, i1, i2, iv, jv, ic(3), m
+   real(R8P)                                    :: dm
 
    off = 0_I4P
    if (present(v_lo)) off = v_lo - 1_I4P
@@ -1015,7 +1019,6 @@ contains
       k0 = block%ghosts(1, an) + 1_I4P
       k1 = block%ghosts(1, an) + block%cells(an)
    endif
-   ! Available valid index range in `v` along image axes
    lo1 = max(off(a1) + 1_I4P, block%ghosts(1, a1) + 1_I4P - layers(1, a1))
    hi1 = min(off(a1) + sh(a1), block%ghosts(1, a1) + block%cells(a1) + layers(2, a1))
    lo2 = max(off(a2) + 1_I4P, block%ghosts(1, a2) + 1_I4P - layers(1, a2))
@@ -1042,8 +1045,22 @@ contains
          enddo
       enddo
    enddo
+   endsubroutine compute_los_slab
 
-   ! Check if exact integer upsampling applies (uniform/AMR blocks at finest grid -> shadowgraph.py parity!)
+   pure subroutine add_los_slab(self, block, layers, slab)
+   !< Upsample a precomputed 2D LOS slab `(0:nc1+1, 0:nc2+1)` and accumulate into `self%values`.
+   class(mesh_plane), intent(inout) :: self        !< LOS plane.
+   type(mesh_block),  intent(in)    :: block       !< Block.
+   integer(I4P),      intent(in)    :: layers(2,3) !< Valid ghost layers.
+   real(R8P),         intent(in)    :: slab(0:,0:) !< Precomputed 2D slab `(0:nc1+1, 0:nc2+1)`.
+   integer(I4P)                     :: a1, a2, nc1, nc2, i1, i2, kv, m, c, nb
+   integer(I4P)                     :: rep1, rep2, i0, j0, nx_b, p1, p2, s1, s2
+   real(R8P), allocatable           :: u1(:,:)
+   real(R8P)                        :: t, wt, x1, x2, r1, r2
+   logical                          :: exact_amr
+
+   a1 = self%axes(1) ; a2 = self%axes(2)
+   nc1 = block%cells(a1) ; nc2 = block%cells(a2)
    exact_amr = block%kind /= BLOCK_RECTILINEAR
    if (exact_amr) then
       r1 = block%spacing(a1) / self%spacing(1)
@@ -1059,7 +1076,6 @@ contains
       j0 = nint((block%lo(a2) - self%lo(2)) / self%spacing(2), I4P)
       nx_b = nc1 * rep1
       allocate(u1(nx_b, 0:nc2 + 1_I4P))
-      ! Pass 1: linear upsampling along axis 1 (exact match to shadowgraph.py upsample)
       if (rep1 == 1_I4P) then
          u1(1:nc1, :) = slab(1:nc1, :)
       else
@@ -1074,7 +1090,6 @@ contains
             enddo
          enddo
       endif
-      ! Pass 2: linear upsampling along axis 2 and accumulation into self%values
       if (rep2 == 1_I4P) then
          do c = 1_I4P, nc2
             kv = j0 + c
@@ -1102,7 +1117,6 @@ contains
          enddo
       endif
    else
-      ! General fallback (coarsened by `points` cap or rectilinear): bilinear cell-centre sampling per target pixel
       do p2 = 1_I4P, self%n(2)
          x2 = self%lo(2) + (real(p2, R8P) - 0.5_R8P) * self%spacing(2)
          if (x2 < block%lo(a2) - ROUND_OFF * block%spacing(a2) .or. &
@@ -1123,6 +1137,19 @@ contains
          enddo
       enddo
    endif
+   endsubroutine add_los_slab
+
+   pure subroutine accumulate_los(self, block, v, layers, v_lo)
+   !< Integrate `v` on `block` along `self%normal` and add its 2nd-order upsampled contribution to `self%values`.
+   class(mesh_plane), intent(inout)        :: self        !< LOS plane.
+   type(mesh_block),  intent(in)           :: block       !< Block.
+   real(R8P),         intent(in)           :: v(:,:,:)    !< Field values (full block or compact window).
+   integer(I4P),      intent(in)           :: layers(2,3) !< Valid ghost layers of `v`.
+   integer(I4P),      intent(in), optional :: v_lo(3)     !< Block index of `v(1,1,1)`.
+   real(R8P), allocatable                  :: slab(:,:)
+
+   call self%compute_los_slab(block, v, layers, v_lo, slab)
+   call self%add_los_slab(block, layers, slab)
    endsubroutine accumulate_los
 
    pure subroutine mirror(self, axis, odd, iostat, iomsg)
@@ -1357,7 +1384,7 @@ contains
    enddo
    endfunction window_oblique
 
-   pure subroutine paint_oblique(self, block, v, layers, v_lo)
+   subroutine paint_oblique(self, block, v, layers, v_lo)
    !< Paint trilinearly interpolated values from `block` onto all oblique-plane pixels inside `block`'s AABB.
    class(mesh_oblique_plane), intent(inout)        :: self        !< Oblique plane.
    type(mesh_block),          intent(in)           :: block       !< Block.
@@ -1374,6 +1401,9 @@ contains
    lim = shape(v, kind=I4P)
    tol = ROUND_OFF * block%spacing
 
+   !$omp parallel do default(none) if(self%n(2) >= 16_I4P) &
+   !$omp shared(self, block, v, layers, off, lim, tol) &
+   !$omp private(iv, iu, p, val, a, c, o, t, ci, oi, i, j, k, v00, v10, v01, v11, v0, v1) schedule(static)
    do iv = 1_I4P, self%n(2)
       do iu = 1_I4P, self%n(1)
          p = self%point(iu, iv)
@@ -1398,6 +1428,7 @@ contains
          endif
       enddo
    enddo
+   !$omp end parallel do
    endsubroutine paint_oblique
 
    pure subroutine eval_curvilinear_point(block, v, off, lim, p, val)

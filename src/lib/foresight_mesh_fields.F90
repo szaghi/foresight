@@ -75,11 +75,23 @@ type :: field_expression
    type(expression_object)          :: expression          !< Whole expression, reading fields, coords and operators.
    logical                          :: one_sided = .false. !< Set if a difference had to be one-sided.
    contains
-      procedure, pass(self) :: compile         !< Compile a field or an expression for a mesh.
-      procedure, pass(self) :: needs           !< Fields of the mesh it reads.
-      procedure, pass(self) :: on_block        !< Compute full-block indexed values (public API).
-      procedure, pass(self) :: on_block_window !< Compute values in a compact window-sized array.
+      procedure, pass(self) :: compile                 !< Compile a field or an expression for a mesh.
+      procedure, pass(self) :: needs                   !< Fields of the mesh it reads.
+      procedure, pass(self) :: is_parallel_safe        !< True when pure-numeric evaluation needs no host or strings.
+      procedure, pass(self) :: on_block                !< Compute full-block indexed values (public API).
+      procedure, pass(self) :: on_block_window         !< Compute values in a compact window-sized array.
+      procedure, pass(self) :: on_block_window_numeric !< Thread-safe pure-numeric window evaluation (0 strings).
 endtype field_expression
+
+type :: block_eval_buf
+   !< Per-block scratch buffer for deterministic OpenMP block-parallel extraction.
+   real(R8P), allocatable :: v(:,:,:)
+   real(R8P), allocatable :: slab(:,:)
+   integer(I4P)           :: v_lo(3) = 1_I4P
+   integer(I4P)           :: layers(2,3) = 0_I4P
+   integer(I4P)           :: iostat = 0_I4P
+   logical                :: one_sided = .false.
+endtype block_eval_buf
 
 contains
    subroutine compile(self, text, mesh, iostat, iomsg, symbols, degrees)
@@ -221,6 +233,124 @@ contains
       fields(n) = f
    enddo
    endfunction needs
+
+   pure function is_parallel_safe(self) result(yes)
+   !< Whether `self` can execute inside an OpenMP parallel region with zero host callbacks or deferred-length strings.
+   class(field_expression), intent(in) :: self
+   logical                             :: yes
+   integer(I4P)                        :: k, a
+
+   if (self%plain > 0_I4P) then
+      yes = .true.
+      return
+   endif
+   yes = (single_column_of(self%expression) > 0_I4P .or. can_vectorize(self%expression))
+   if (.not. yes) return
+   if (allocated(self%operators)) then
+      do k = 1_I4P, size(self%operators, kind=I4P)
+         do a = 1_I4P, self%operators(k)%nargs
+            if (single_column_of(self%operators(k)%args(a)) <= 0_I4P .and. &
+                .not. can_vectorize(self%operators(k)%args(a))) then
+               yes = .false.
+               return
+            endif
+         enddo
+      enddo
+   endif
+   endfunction is_parallel_safe
+
+   subroutine on_block_window_numeric(self, mesh, b, window, v, v_lo, layers, iostat, one_sided)
+   !< Thread-safe, zero-string numeric evaluation of `self` on block `b` inside `window` (for OpenMP parallel loops).
+   class(field_expression), intent(in)  :: self        !< Compiled field (read-only).
+   type(mesh_object),       intent(in)  :: mesh        !< Mesh, needed fields in memory.
+   integer(I4P),            intent(in)  :: b           !< Block index.
+   integer(I4P),            intent(in)  :: window(2,3) !< First and last block cell wanted.
+   real(R8P), allocatable,  intent(out) :: v(:,:,:)    !< Compact values `(w_hi - w_lo + 1)`.
+   integer(I4P),            intent(out) :: v_lo(3)     !< Block index of `v(1,1,1)`.
+   integer(I4P),            intent(out) :: layers(2,3) !< Valid ghost layers.
+   integer(I4P),            intent(out) :: iostat      !< 0 on success, 1 if field missing.
+   logical,                 intent(out) :: one_sided   !< True if any one-sided stencil was used.
+   real(R8P),    allocatable            :: columns(:,:,:,:)
+   real(R8P),    allocatable            :: operand(:,:,:), op_v(:,:,:), op_w(:,:,:), op_e(:,:,:)
+   integer(I4P), allocatable            :: depth(:,:,:), fields(:)
+   integer(I4P)                         :: wreq(2,3), halo_w(2,3), cur_w(2,3)
+   integer(I4P)                         :: h_lo(3), c_lo(3), lay_v(2,3), lay_w(2,3), lay_e(2,3)
+   integer(I4P)                         :: n(3), nop, nbase, pad, k, sh(3)
+   logical                              :: has_w, has_e
+
+   iostat = 0_I4P
+   one_sided = .false.
+   n = mesh%blocks(b)%stored()
+   fields = self%needs()
+   do k = 1_I4P, size(fields, kind=I4P)
+      if (.not. allocated(mesh%blocks(b)%fields(fields(k))%v)) then
+         iostat = 1_I4P
+         return
+      endif
+   enddo
+   wreq(1, :) = max(1_I4P, window(1, :))
+   wreq(2, :) = min(n, window(2, :))
+   v_lo = wreq(1, :)
+   if (self%plain > 0_I4P) then
+      v = mesh%blocks(b)%fields(self%plain)%v(wreq(1, 1):wreq(2, 1), wreq(1, 2):wreq(2, 2), wreq(1, 3):wreq(2, 3))
+      layers = mesh%blocks(b)%ghosts
+      return
+   endif
+
+   nop = size(self%operators, kind=I4P)
+   nbase = self%fields + self%ncoords
+   pad = merge(max(nop + 1_I4P, 2_I4P), 0_I4P, nop > 0_I4P)
+   if (mesh%blocks(b)%kind == BLOCK_CURVILINEAR .and. nop > 0_I4P) pad = max(2_I4P * nop, 2_I4P)
+   halo_w(1, :) = max(1_I4P, wreq(1, :) - pad)
+   halo_w(2, :) = min(n, wreq(2, :) + pad)
+   h_lo = halo_w(1, :)
+   sh = halo_w(2, :) - halo_w(1, :) + 1_I4P
+
+   allocate(columns(sh(1), sh(2), sh(3), nop))
+   allocate(depth(2, 3, nbase + nop))
+   do k = 1_I4P, nbase
+      depth(:, :, k) = mesh%blocks(b)%ghosts
+   enddo
+   do k = 1_I4P, nop
+      cur_w = halo_w
+      c_lo = cur_w(1, :)
+      if (self%operators(k)%op <= OP_GRAD) then
+         call evaluate_cells(self%operators(k)%args(1), mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, &
+                             self%null_axis, columns, h_lo, depth, k - 1_I4P, cur_w, operand, layers)
+         call differences(self%operators(k)%op, mesh%blocks(b), mesh%null_axis, operand, c_lo, layers, cur_w, &
+                          columns(:, :, :, k), h_lo, depth(:, :, nbase + k), one_sided)
+      else
+         call evaluate_cells(self%operators(k)%args(1), mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, &
+                             self%null_axis, columns, h_lo, depth, k - 1_I4P, cur_w, operand, layers)
+         call evaluate_cells(self%operators(k)%args(2), mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, &
+                             self%null_axis, columns, h_lo, depth, k - 1_I4P, cur_w, op_v, lay_v)
+         layers = min(layers, lay_v)
+         has_w = self%operators(k)%nargs >= 3_I4P
+         has_e = self%operators(k)%nargs >= 4_I4P
+         if (has_w) then
+            call evaluate_cells(self%operators(k)%args(3), mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, &
+                                self%null_axis, columns, h_lo, depth, k - 1_I4P, cur_w, op_w, lay_w)
+            layers = min(layers, lay_w)
+         else
+            if (allocated(op_w)) deallocate(op_w)
+            allocate(op_w(1, 1, 1)) ; op_w = 0.0_R8P
+         endif
+         if (has_e) then
+            call evaluate_cells(self%operators(k)%args(4), mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, &
+                                self%null_axis, columns, h_lo, depth, k - 1_I4P, cur_w, op_e, lay_e)
+            layers = min(layers, lay_e)
+         else
+            if (allocated(op_e)) deallocate(op_e)
+            allocate(op_e(1, 1, 1)) ; op_e = OMEGA_EPS_DEF
+         endif
+         call velocity_gradient_op(self%operators(k)%op, mesh%blocks(b), mesh%null_axis, operand, op_v, has_w, op_w, &
+                                   has_e, op_e, c_lo, layers, cur_w, columns(:, :, :, k), h_lo, &
+                                   depth(:, :, nbase + k), one_sided)
+      endif
+   enddo
+   call evaluate_cells(self%expression, mesh%blocks(b), self%fields, self%ncoords, self%coord_kind, self%null_axis, &
+                       columns, h_lo, depth, nop, wreq, v, layers)
+   endsubroutine on_block_window_numeric
 
    subroutine on_block(self, mesh, b, window, v, layers, iostat, iomsg, host)
    !< Public full-block indexed wrapper around `on_block_window`.
@@ -1208,23 +1338,59 @@ contains
    character(len=:), allocatable, intent(out)             :: iomsg      !< Error message.
    class(expression_host),        intent(inout), optional :: host       !< Interpreter.
    real(R8P), allocatable                                 :: v(:,:,:)   !< Windowed values.
-   integer(I4P)                                           :: v_lo(3), layers(2,3) !< Window origin, ghosts.
-   integer(I4P), allocatable                              :: order(:)   !< Coarse-to-fine block order.
-   integer(I4P)                                           :: nb, idx, b, pass !< Counters.
+   integer(I4P)                                           :: v_lo(3), layers(2,3), win(2,3) !< Window origin, ghosts.
+   integer(I4P), allocatable                              :: order(:), act(:) !< Coarse-to-fine & active blocks.
+   type(block_eval_buf), allocatable                      :: bufs(:)    !< Parallel block buffers.
+   integer(I4P)                                           :: nb, nact, idx, b, pass !< Counters.
 
    iostat = 0_I4P
    iomsg = ''
    nb = size(mesh%blocks, kind=I4P)
    call sort_coarse_to_fine(mesh, order)
    do pass = 1_I4P, 2_I4P
+      allocate(act(nb))
+      nact = 0_I4P
       do idx = 1_I4P, nb
          b = order(idx)
          if (.not. plane%cut(b)) cycle
          if (plane%below(b) .neqv. pass == 1_I4P) cycle
-         call expression%on_block_window(mesh, b, plane%window(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg, host)
-         if (iostat /= 0_I4P) return
-         call plane%paint(mesh%blocks(b), v, layers, v_lo=v_lo)
+         nact = nact + 1_I4P
+         act(nact) = b
       enddo
+      if (nact >= 2_I4P .and. (.not. present(host)) .and. expression%is_parallel_safe()) then
+         allocate(bufs(nact))
+         !$omp parallel do default(none) shared(nact, act, mesh, expression, plane, bufs) &
+         !$omp private(idx, b, win) schedule(dynamic, 1)
+         do idx = 1_I4P, nact
+            b = act(idx)
+            win = plane%window(mesh%blocks(b))
+            call expression%on_block_window_numeric(mesh, b, win, bufs(idx)%v, bufs(idx)%v_lo, bufs(idx)%layers, &
+                                                    bufs(idx)%iostat, bufs(idx)%one_sided)
+         enddo
+         !$omp end parallel do
+         do idx = 1_I4P, nact
+            b = act(idx)
+            if (bufs(idx)%one_sided) expression%one_sided = .true.
+            if (bufs(idx)%iostat /= 0_I4P) then
+               call expression%on_block_window(mesh, b, plane%window(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg)
+               deallocate(bufs, act)
+               return
+            endif
+            call plane%paint(mesh%blocks(b), bufs(idx)%v, bufs(idx)%layers, v_lo=bufs(idx)%v_lo)
+         enddo
+         deallocate(bufs)
+      else
+         do idx = 1_I4P, nact
+            b = act(idx)
+            call expression%on_block_window(mesh, b, plane%window(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg, host)
+            if (iostat /= 0_I4P) then
+               deallocate(act)
+               return
+            endif
+            call plane%paint(mesh%blocks(b), v, layers, v_lo=v_lo)
+         enddo
+      endif
+      deallocate(act)
    enddo
    endsubroutine paint_plane
 
@@ -1261,21 +1427,55 @@ contains
    character(len=:), allocatable, intent(out)             :: iomsg      !< Error message.
    class(expression_host),        intent(inout), optional :: host       !< Interpreter.
    real(R8P), allocatable                                 :: v(:,:,:)   !< Windowed block values.
-   integer(I4P)                                           :: v_lo(3), layers(2,3) !< Bounds, ghosts.
-   integer(I4P), allocatable                              :: order(:)   !< Deterministic block order.
-   integer(I4P)                                           :: nb, idx, b !< Counters.
+   integer(I4P)                                           :: v_lo(3), layers(2,3), win(2,3) !< Bounds, ghosts.
+   integer(I4P), allocatable                              :: order(:), act(:) !< Deterministic block order.
+   type(block_eval_buf), allocatable                      :: bufs(:)    !< Parallel per-block slabs.
+   integer(I4P)                                           :: nb, nact, idx, b !< Counters.
 
    iostat = 0_I4P
    iomsg = ''
    nb = size(mesh%blocks, kind=I4P)
    call sort_by_origin(mesh, order)
+   allocate(act(nb))
+   nact = 0_I4P
    do idx = 1_I4P, nb
       b = order(idx)
       if (.not. plane%cut(b)) cycle
-      call expression%on_block_window(mesh, b, plane%window_los(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg, host)
-      if (iostat /= 0_I4P) return
-      call plane%accumulate_los(mesh%blocks(b), v, layers, v_lo=v_lo)
+      nact = nact + 1_I4P
+      act(nact) = b
    enddo
+   if (nact >= 2_I4P .and. (.not. present(host)) .and. expression%is_parallel_safe()) then
+      allocate(bufs(nact))
+      !$omp parallel do default(none) shared(nact, act, mesh, expression, plane, bufs) &
+      !$omp private(idx, b, win, v) schedule(dynamic, 1)
+      do idx = 1_I4P, nact
+         b = act(idx)
+         win = plane%window_los(mesh%blocks(b))
+         call expression%on_block_window_numeric(mesh, b, win, v, bufs(idx)%v_lo, bufs(idx)%layers, &
+                                                 bufs(idx)%iostat, bufs(idx)%one_sided)
+         if (bufs(idx)%iostat == 0_I4P) then
+            call plane%compute_los_slab(mesh%blocks(b), v, bufs(idx)%layers, bufs(idx)%v_lo, bufs(idx)%slab)
+         endif
+         if (allocated(v)) deallocate(v)
+      enddo
+      !$omp end parallel do
+      do idx = 1_I4P, nact
+         b = act(idx)
+         if (bufs(idx)%one_sided) expression%one_sided = .true.
+         if (bufs(idx)%iostat /= 0_I4P) then
+            call expression%on_block_window(mesh, b, plane%window_los(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg)
+            return
+         endif
+         call plane%add_los_slab(mesh%blocks(b), bufs(idx)%layers, bufs(idx)%slab)
+      enddo
+   else
+      do idx = 1_I4P, nact
+         b = act(idx)
+         call expression%on_block_window(mesh, b, plane%window_los(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg, host)
+         if (iostat /= 0_I4P) return
+         call plane%accumulate_los(mesh%blocks(b), v, layers, v_lo=v_lo)
+      enddo
+   endif
    endsubroutine accumulate_plane_los
 
    pure subroutine sort_by_origin(mesh, order)
@@ -1891,18 +2091,49 @@ contains
    class(expression_host),        intent(inout), optional :: host      !< Expression host.
    type(field_expression)                                 :: field     !< Compiled field.
    real(R8P), allocatable                                 :: v(:,:,:)  !< Block values.
-   integer(I4P)                                           :: b, v_lo(3), layers(2,3) !< Block loop.
+   integer(I4P), allocatable                              :: act(:)    !< Active blocks.
+   type(block_eval_buf), allocatable                      :: bufs(:)   !< Parallel block buffers.
+   integer(I4P)                                           :: nb, nact, idx, b, v_lo(3), layers(2,3), win(2,3) !< Block loop.
 
    call field%compile(text, mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
    if (iostat /= 0_I4P) return
    call plane%plan(mesh, origin, normal, iostat, iomsg, nu=nu, nv=nv, u_hint=u_hint, width=width, height=height)
    if (iostat /= 0_I4P) return
-   do b = 1_I4P, size(mesh%blocks, kind=I4P)
+   nb = size(mesh%blocks, kind=I4P)
+   allocate(act(nb))
+   nact = 0_I4P
+   do b = 1_I4P, nb
       if (.not. plane%cut(b)) cycle
-      call field%on_block_window(mesh, b, plane%window(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg, host)
-      if (iostat /= 0_I4P) return
-      call plane%paint(mesh%blocks(b), v, layers, v_lo=v_lo)
+      nact = nact + 1_I4P
+      act(nact) = b
    enddo
+   if (nact >= 2_I4P .and. (.not. present(host)) .and. field%is_parallel_safe()) then
+      allocate(bufs(nact))
+      !$omp parallel do default(none) shared(nact, act, mesh, field, plane, bufs) &
+      !$omp private(idx, b, win) schedule(dynamic, 1)
+      do idx = 1_I4P, nact
+         b = act(idx)
+         win = plane%window(mesh%blocks(b))
+         call field%on_block_window_numeric(mesh, b, win, bufs(idx)%v, bufs(idx)%v_lo, bufs(idx)%layers, &
+                                            bufs(idx)%iostat, bufs(idx)%one_sided)
+      enddo
+      !$omp end parallel do
+      do idx = 1_I4P, nact
+         b = act(idx)
+         if (bufs(idx)%iostat /= 0_I4P) then
+            call field%on_block_window(mesh, b, plane%window(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg)
+            return
+         endif
+         call plane%paint(mesh%blocks(b), bufs(idx)%v, bufs(idx)%layers, v_lo=bufs(idx)%v_lo)
+      enddo
+   else
+      do idx = 1_I4P, nact
+         b = act(idx)
+         call field%on_block_window(mesh, b, plane%window(mesh%blocks(b)), v, v_lo, layers, iostat, iomsg, host)
+         if (iostat /= 0_I4P) return
+         call plane%paint(mesh%blocks(b), v, layers, v_lo=v_lo)
+      enddo
+   endif
    endsubroutine slice_oblique_field
 
    subroutine ortho_slices(mesh, text, center, px, py, pz, iostat, iomsg, points)

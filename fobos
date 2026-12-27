@@ -39,9 +39,9 @@ VTKFortran = https://github.com/szaghi/VTKFortran :: branch=master
 modes = tests-gnu tests-gnu-debug
         tests-intel tests-intel-debug
         tests-nvf tests-nvf-debug
-        threads-nvf threads-intel
+        threads-nvf threads-intel threads-gnu-cfd
         tests-lfortran
-        foresight-gnu foresight-intel
+        foresight-gnu foresight-gnu-omp foresight-intel foresight-intel-omp
         foresight-static-gnu foresight-static-intel
 
 [common-variables]
@@ -123,17 +123,42 @@ target    = src/tests/foresight_threads_test.F90
 cflags    = $CSTATIC_INT $OPTIMIZE -qopenmp
 lflags    = $OPTIMIZE -qopenmp
 
+# gfortran OpenMP verification of the pure-numeric CFD/3D pipelines (avoids GCC PR 113797 on deferred-length strings)
+[threads-gnu-cfd]
+template  = template-static-gnu
+build_dir = exe
+src       = src/lib/ src/tests/
+target    = src/tests/foresight_threads_test.F90
+cflags    = $CSTATIC_GNU $OPTIMIZE -fopenmp -DFORESIGHT_OMP_CFD_ONLY
+lflags    = $OPTIMIZE -fopenmp
+
 [foresight-gnu]
 template  = template-static-gnu
 build_dir = bin
 target    = src/app/foresight_cli.F90
 output    = foresight
 
+[foresight-gnu-omp]
+template  = template-static-gnu
+build_dir = bin
+target    = src/app/foresight_cli.F90
+output    = foresight
+cflags    = $CSTATIC_GNU $OPTIMIZE -fopenmp
+lflags    = $OPTIMIZE -fopenmp
+
 [foresight-intel]
 template  = template-static-intel
 build_dir = bin
 target    = src/app/foresight_cli.F90
 output    = foresight
+
+[foresight-intel-omp]
+template  = template-static-intel
+build_dir = bin
+target    = src/app/foresight_cli.F90
+output    = foresight
+cflags    = $CSTATIC_INT $OPTIMIZE -qopenmp
+lflags    = $OPTIMIZE -qopenmp
 
 [foresight-static-gnu]
 template  = template-static-gnu

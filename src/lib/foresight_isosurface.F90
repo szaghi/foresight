@@ -309,6 +309,10 @@ contains
    real(R8P), allocatable                              :: xc(:), yc(:), zc(:)    !< 1D coordinates.
    real(R8P), allocatable                              :: pts(:,:,:,:)           !< Curvilinear cell centers.
    type(isosurface_object)                             :: blk_iso                !< Single-block extraction.
+   type(isosurface_object), allocatable                :: blk_isos(:)            !< Per-block parallel results.
+   integer(I4P), allocatable                           :: blk_ios(:)             !< Per-block status.
+   integer(I4P)                                        :: tot_v, tot_t, v_off, t_off, nv_b, nt_b !< Deterministic merge.
+   logical                                             :: par_ok, dummy_os       !< Parallel eligibility.
 
    call self%free()
    iostat = 0_I4P
@@ -344,6 +348,133 @@ contains
    endif
 
    call mesh%bounds(dom_lo, dom_hi)
+
+   par_ok = (nb >= 2_I4P) .and. f_iso%is_parallel_safe()
+   if (has_color) par_ok = par_ok .and. f_col%is_parallel_safe()
+
+   if (par_ok) then
+      allocate(blk_isos(nb), blk_ios(nb))
+      blk_ios = 0_I4P
+      !$omp parallel do default(none) &
+      !$omp shared(nb, mesh, dom_hi, f_iso, f_col, has_color, level, blk_isos, blk_ios) &
+      !$omp private(b, n, c, g1, g2, ax, win, fv, v_lo, layers, cv, c_lo, c_layers, sh, &
+      !$omp         i0, i1, j0, j1, k0, k1, ii, jj, kk, pts, xc, yc, zc, gx, gy, gz, dummy_os) &
+      !$omp schedule(dynamic, 1)
+      do b = 1_I4P, nb
+         n = mesh%blocks(b)%stored()
+         c = mesh%blocks(b)%cells
+         g1 = mesh%blocks(b)%ghosts(1, :)
+         g2 = mesh%blocks(b)%ghosts(2, :)
+         if (any(c < 2_I4P)) cycle
+         do ax = 1_I4P, 3_I4P
+            win(1, ax) = max(1_I4P, g1(ax) + 1_I4P - min(g1(ax), 1_I4P))
+            win(2, ax) = min(n(ax), g1(ax) + c(ax) + min(g2(ax), 1_I4P))
+         enddo
+         call f_iso%on_block_window_numeric(mesh, b, win, fv, v_lo, layers, blk_ios(b), dummy_os)
+         if (blk_ios(b) /= 0_I4P) cycle
+         if (has_color) then
+            call f_col%on_block_window_numeric(mesh, b, win, cv, c_lo, c_layers, blk_ios(b), dummy_os)
+            if (blk_ios(b) /= 0_I4P) cycle
+         endif
+         if (minval(fv) >= level .or. maxval(fv) < level) cycle
+
+         sh = shape(fv, kind=I4P)
+         i0 = (g1(1) + 1_I4P) - v_lo(1) + 1_I4P
+         j0 = (g1(2) + 1_I4P) - v_lo(2) + 1_I4P
+         k0 = (g1(3) + 1_I4P) - v_lo(3) + 1_I4P
+         i1 = (g1(1) + c(1) - 1_I4P) - v_lo(1) + 1_I4P
+         j1 = (g1(2) + c(2) - 1_I4P) - v_lo(2) + 1_I4P
+         k1 = (g1(3) + c(3) - 1_I4P) - v_lo(3) + 1_I4P
+         if (g2(1) >= 1_I4P .and. mesh%blocks(b)%hi(1) < dom_hi(1) - 0.5_R8P * mesh%blocks(b)%spacing(1) .and. &
+             i1 + 1_I4P < sh(1)) i1 = i1 + 1_I4P
+         if (g2(2) >= 1_I4P .and. mesh%blocks(b)%hi(2) < dom_hi(2) - 0.5_R8P * mesh%blocks(b)%spacing(2) .and. &
+             j1 + 1_I4P < sh(2)) j1 = j1 + 1_I4P
+         if (g2(3) >= 1_I4P .and. mesh%blocks(b)%hi(3) < dom_hi(3) - 0.5_R8P * mesh%blocks(b)%spacing(3) .and. &
+             k1 + 1_I4P < sh(3)) k1 = k1 + 1_I4P
+         i0 = max(1_I4P, i0) ; i1 = min(sh(1) - 1_I4P, i1)
+         j0 = max(1_I4P, j0) ; j1 = min(sh(2) - 1_I4P, j1)
+         k0 = max(1_I4P, k0) ; k1 = min(sh(3) - 1_I4P, k1)
+         if (i1 < i0 .or. j1 < j0 .or. k1 < k0) cycle
+
+         if (mesh%blocks(b)%kind == BLOCK_CURVILINEAR .and. allocated(mesh%blocks(b)%xyz)) then
+            allocate(pts(3, sh(1), sh(2), sh(3)))
+            do kk = 1_I4P, sh(3)
+               do jj = 1_I4P, sh(2)
+                  do ii = 1_I4P, sh(1)
+                     pts(:, ii, jj, kk) = mesh%blocks(b)%cell_center(v_lo(1) + ii - 1_I4P, &
+                                                                     v_lo(2) + jj - 1_I4P, &
+                                                                     v_lo(3) + kk - 1_I4P)
+                  enddo
+               enddo
+            enddo
+            call compute_curvilinear_gradient(fv, pts, gx, gy, gz)
+            if (has_color) then
+               call extract_curvilinear_core(blk_isos(b), fv, gx, gy, gz, pts, i0, i1, j0, j1, k0, k1, level, &
+                                             color_field=cv)
+            else
+               call extract_curvilinear_core(blk_isos(b), fv, gx, gy, gz, pts, i0, i1, j0, j1, k0, k1, level)
+            endif
+            deallocate(pts)
+         else
+            allocate(xc(sh(1)), yc(sh(2)), zc(sh(3)))
+            do ii = 1_I4P, sh(1)
+               xc(ii) = mesh%blocks(b)%center(1_I4P, v_lo(1) + ii - 1_I4P)
+            enddo
+            do jj = 1_I4P, sh(2)
+               yc(jj) = mesh%blocks(b)%center(2_I4P, v_lo(2) + jj - 1_I4P)
+            enddo
+            do kk = 1_I4P, sh(3)
+               zc(kk) = mesh%blocks(b)%center(3_I4P, v_lo(3) + kk - 1_I4P)
+            enddo
+            call compute_rectilinear_gradient(fv, xc, yc, zc, gx, gy, gz)
+            if (has_color) then
+               call extract_rectilinear_core(blk_isos(b), fv, gx, gy, gz, xc, yc, zc, i0, i1, j0, j1, k0, k1, level, &
+                                             color_field=cv)
+            else
+               call extract_rectilinear_core(blk_isos(b), fv, gx, gy, gz, xc, yc, zc, i0, i1, j0, j1, k0, k1, level)
+            endif
+            deallocate(xc, yc, zc)
+         endif
+         if (allocated(fv)) deallocate(fv)
+         if (allocated(cv)) deallocate(cv)
+         if (allocated(gx)) deallocate(gx)
+         if (allocated(gy)) deallocate(gy)
+         if (allocated(gz)) deallocate(gz)
+      enddo
+      !$omp end parallel do
+
+      ! Check errors and merge deterministically in ascending block order `1..nb`
+      tot_v = 0_I4P ; tot_t = 0_I4P
+      do b = 1_I4P, nb
+         if (blk_ios(b) /= 0_I4P) then
+            call fail('extract_mesh: required field missing on block', iostat, iomsg)
+            return
+         endif
+         tot_v = tot_v + blk_isos(b)%n_vertices
+         tot_t = tot_t + blk_isos(b)%n_triangles
+      enddo
+      if (tot_v > 0_I4P .and. tot_t > 0_I4P) then
+         self%n_vertices = tot_v
+         self%n_triangles = tot_t
+         allocate(self%vertices(3, tot_v), self%normals(3, tot_v), self%triangles(3, tot_t))
+         if (has_color) then
+            allocate(self%scalars(tot_v))
+            self%scalar_name = trim(cname)
+         endif
+         v_off = 0_I4P ; t_off = 0_I4P
+         do b = 1_I4P, nb
+            nv_b = blk_isos(b)%n_vertices ; nt_b = blk_isos(b)%n_triangles
+            if (nv_b <= 0_I4P .or. nt_b <= 0_I4P) cycle
+            self%vertices(:, v_off + 1_I4P:v_off + nv_b) = blk_isos(b)%vertices(:, 1:nv_b)
+            self%normals(:,  v_off + 1_I4P:v_off + nv_b) = blk_isos(b)%normals(:,  1:nv_b)
+            self%triangles(:, t_off + 1_I4P:t_off + nt_b) = blk_isos(b)%triangles(:, 1:nt_b) + v_off
+            if (has_color) self%scalars(v_off + 1_I4P:v_off + nv_b) = blk_isos(b)%scalars(1:nv_b)
+            v_off = v_off + nv_b ; t_off = t_off + nt_b
+         enddo
+         call self%update_bounds()
+      endif
+      return
+   endif
 
    do b = 1_I4P, nb
       n = mesh%blocks(b)%stored()
@@ -950,11 +1081,7 @@ contains
    if (has_col) then
       allocate(iso%scalars(nv))
       iso%scalars = sb(1:nv)
-      if (present(color_name)) then
-         iso%scalar_name = trim(color_name)
-      else
-         iso%scalar_name = 'scalar'
-      endif
+      if (present(color_name)) iso%scalar_name = trim(color_name)
    endif
 
    need_fallback = .false.

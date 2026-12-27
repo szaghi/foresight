@@ -32,6 +32,11 @@ public :: oblique_to_mesh
 public :: plane_to_mesh
 public :: volume_object
 
+type :: vol_blk_buf
+   !< Per-block scratch array for deterministic OpenMP block-parallel pooling.
+   real(R8P), allocatable :: fv(:,:,:)
+endtype vol_blk_buf
+
 type :: volume_object
    !< Uniform 3D scalar volume with optional 8-bit quantized render buffer and bow-shock band mask.
    integer(I4P)              :: nx = 0_I4P       !< Grid cells along x.
@@ -130,7 +135,10 @@ contains
    integer(I4P), allocatable                           :: cnt(:,:,:) !< Average count buffer.
    logical,      allocatable                           :: hit(:,:,:) !< Whether max voxel was written.
    real(R8P)                                           :: blo(3), bhi(3), bsp(3), q(3), x0, x1, y0, y1, z0, z1, val
-   logical                                             :: aligned_pow2
+   logical                                             :: aligned_pow2, par_ok, dummy_os
+   integer(I4P), allocatable                           :: act(:), blk_ios(:)
+   integer(I4P)                                        :: nact, idx
+   type(vol_blk_buf), allocatable                      :: bufs(:)
 
    call self%free()
    iostat = 0_I4P
@@ -169,16 +177,51 @@ contains
       hit = .false.
    endif
 
+   allocate(act(nb))
+   nact = 0_I4P
    do b = 1_I4P, nb
       blo = mesh%blocks(b)%lo
       bhi = mesh%blocks(b)%hi
       if (any(bhi <= lo) .or. any(blo >= lo + real(nt, R8P) * spacing)) cycle
+      nact = nact + 1_I4P
+      act(nact) = b
+   enddo
+
+   par_ok = (nact >= 2_I4P) .and. f_expr%is_parallel_safe()
+   if (par_ok) then
+      allocate(bufs(nact), blk_ios(nact))
+      blk_ios = 0_I4P
+      !$omp parallel do default(none) shared(nact, act, mesh, f_expr, bufs, blk_ios) &
+      !$omp private(idx, b, c, g1, win, v_lo, layers, dummy_os) schedule(dynamic, 1)
+      do idx = 1_I4P, nact
+         b = act(idx)
+         c = mesh%blocks(b)%cells
+         g1 = mesh%blocks(b)%ghosts(1, :)
+         win(1, :) = g1 + 1_I4P
+         win(2, :) = g1 + c
+         call f_expr%on_block_window_numeric(mesh, b, win, bufs(idx)%fv, v_lo, layers, blk_ios(idx), dummy_os)
+      enddo
+      !$omp end parallel do
+   endif
+
+   do idx = 1_I4P, nact
+      b = act(idx)
+      blo = mesh%blocks(b)%lo
+      bhi = mesh%blocks(b)%hi
       c = mesh%blocks(b)%cells
       g1 = mesh%blocks(b)%ghosts(1, :)
       win(1, :) = g1 + 1_I4P
       win(2, :) = g1 + c
-      call f_expr%on_block_window(mesh, b, win, fv, v_lo, layers, iostat, iomsg)
-      if (iostat /= 0_I4P) return
+      if (par_ok) then
+         if (blk_ios(idx) /= 0_I4P) then
+            call f_expr%on_block_window(mesh, b, win, fv, v_lo, layers, iostat, iomsg)
+            return
+         endif
+         call move_alloc(bufs(idx)%fv, fv)
+      else
+         call f_expr%on_block_window(mesh, b, win, fv, v_lo, layers, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+      endif
 
       bsp = mesh%blocks(b)%spacing
       q = spacing / bsp
@@ -398,6 +441,7 @@ contains
 
    ! Pass 1: blur along X
    if (self%nx > 1_I4P) then
+      !$omp parallel do default(none) shared(self, ker, rad, tmp) private(k, j, i, m, ii, acc) schedule(static)
       do k = 1_I4P, self%nz
          do j = 1_I4P, self%ny
             do i = 1_I4P, self%nx
@@ -410,11 +454,13 @@ contains
             enddo
          enddo
       enddo
+      !$omp end parallel do
       self%v = tmp
    endif
 
    ! Pass 2: blur along Y
    if (self%ny > 1_I4P) then
+      !$omp parallel do default(none) shared(self, ker, rad, tmp) private(k, j, i, m, jj, acc) schedule(static)
       do k = 1_I4P, self%nz
          do j = 1_I4P, self%ny
             do i = 1_I4P, self%nx
@@ -427,11 +473,13 @@ contains
             enddo
          enddo
       enddo
+      !$omp end parallel do
       self%v = tmp
    endif
 
    ! Pass 3: blur along Z
    if (self%nz > 1_I4P) then
+      !$omp parallel do default(none) shared(self, ker, rad, tmp) private(k, j, i, m, kk, acc) schedule(static)
       do k = 1_I4P, self%nz
          do j = 1_I4P, self%ny
             do i = 1_I4P, self%nx
@@ -444,6 +492,7 @@ contains
             enddo
          enddo
       enddo
+      !$omp end parallel do
       self%v = tmp
    endif
    endsubroutine gaussian_blur
@@ -544,6 +593,7 @@ contains
 
    ny0 = self%ny ; nz0 = self%nz
    allocate(q(self%nx, ny0, nz0))
+   !$omp parallel do default(none) shared(self, ny0, nz0, inv_g, kl, inv_lk, fade, q) private(k, j, i, val, iv) schedule(static)
    do k = 1_I4P, nz0
       do j = 1_I4P, ny0
          do i = 1_I4P, self%nx
@@ -558,25 +608,30 @@ contains
          enddo
       enddo
    enddo
+   !$omp end parallel do
 
    if (my) then
       allocate(full(self%nx, 2_I4P * ny0, nz0))
+      !$omp parallel do default(none) shared(ny0, nz0, full, q) private(k, j) schedule(static)
       do k = 1_I4P, nz0
          do j = 1_I4P, ny0
             full(:, j, k) = q(:, ny0 - j + 1_I4P, k)
             full(:, ny0 + j, k) = q(:, j, k)
          enddo
       enddo
+      !$omp end parallel do
       call move_alloc(full, q)
       self%lo(2) = self%lo(2) - real(ny0, R8P) * self%spacing(2)
       self%ny = 2_I4P * ny0
    endif
    if (mz) then
       allocate(full(self%nx, self%ny, 2_I4P * nz0))
+      !$omp parallel do default(none) shared(nz0, full, q) private(k) schedule(static)
       do k = 1_I4P, nz0
          full(:, :, k) = q(:, :, nz0 - k + 1_I4P)
          full(:, :, nz0 + k) = q(:, :, k)
       enddo
+      !$omp end parallel do
       call move_alloc(full, q)
       self%lo(3) = self%lo(3) - real(nz0, R8P) * self%spacing(3)
       self%nz = 2_I4P * nz0

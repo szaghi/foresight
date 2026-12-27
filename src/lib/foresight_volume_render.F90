@@ -399,7 +399,7 @@ contains
    !$omp         tx, ty, tz, s000, s100, s010, s110, s001, s101, s011, s111, sval, lut_i, sig, alpha_s, c_s, &
    !$omp         ic, jc, kc, im, ip, jm, jp, km, kp, gx, gy, gz, g2, inv_g, ndl, hvec, ndh, shade_f, spec_f, &
    !$omp         u_c, v_c, r_uv, nsteps, st) &
-   !$omp schedule(dynamic, 4)
+   !$omp schedule(dynamic, 1)
    do py = 1_I4P, h
       sy = hh - (real(py, R4P) - 0.5_R4P)
       do px = 1_I4P, w

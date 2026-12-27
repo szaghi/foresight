@@ -11,9 +11,10 @@ program foresight_threads_test
 !< passes. gfortran 11 to 16.2 keep the length of a deferred-length character
 !< function result in a static variable (GCC PR 113797): built by them with -fopenmp the test fails, as it should.
 !< Run from the repository root.
-!$ use omp_lib, only : omp_set_num_threads
+!$ use omp_lib, only : omp_get_max_threads, omp_get_num_procs, omp_set_num_threads
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
-use foresight, only : figure_object, I4P, R8P, script_object
+use foresight, only : figure_object, isosurface_object, los_field, mesh_object, mesh_plane, scene3d_object, &
+                      slice_field, transfer_function_object, volume_object, I4P, I8P, R8P, script_object
 
 implicit none
 integer, parameter         :: FIGURES = 64            !< Figures saved.
@@ -23,6 +24,7 @@ character(len=*), parameter :: BASE = 'foresight_threads_test' !< Output files' 
 logical                    :: threaded                !< Built with OpenMP.
 integer                    :: k                       !< Figure counter.
 integer                    :: differ                  !< Files differing from the one-thread run.
+integer                    :: nthr                    !< OpenMP thread count for parallel run.
 
 threaded = .false.
 !$ threaded = .true.
@@ -31,6 +33,10 @@ if (.not. threaded) then
    write(output_unit, '(A)') 'All tests passed'
    stop
 endif
+nthr = 1
+!$ nthr = max(omp_get_max_threads(), 1)
+differ = 0
+#ifndef FORESIGHT_OMP_CFD_ONLY
 !$ call omp_set_num_threads(1)
 !$omp parallel do schedule(dynamic, 1)
 do k = 1, FIGURES + SCRIPTS
@@ -41,7 +47,7 @@ do k = 1, FIGURES + SCRIPTS
    endif
 enddo
 !$omp end parallel do
-!$ call omp_set_num_threads(16)
+!$ call omp_set_num_threads(nthr)
 !$omp parallel do schedule(dynamic, 1)
 do k = 1, FIGURES + SCRIPTS
    if (k <= FIGURES) then
@@ -51,7 +57,6 @@ do k = 1, FIGURES + SCRIPTS
    endif
 enddo
 !$omp end parallel do
-differ = 0
 do k = 1, FIGURES
    if (.not. same_files(file_name(k, 's'), file_name(k, 'p'))) then
       differ = differ + 1
@@ -76,8 +81,10 @@ do k = 1, SCRIPTS
    call remove(script_name(k, 's'))
    call remove(script_name(k, 'p'))
 enddo
-write(output_unit, '(A,I0,A,I0,A,I0,A)') 'threads: ', FIGURES, ' figures and ', SCRIPTS, &
-                                       ' interpreters on 16 threads, ', differ, ' differing'
+write(output_unit, '(A,I0,A,I0,A,I0,A,I0,A)') 'threads: ', FIGURES, ' figures and ', SCRIPTS, &
+                                       ' interpreters on ', nthr, ' threads, ', differ, ' differing'
+#endif
+call check_cfd_3d_openmp(nthr, differ)
 if (differ == 0) then
    write(output_unit, '(A)') 'All tests passed'
 else
@@ -247,4 +254,206 @@ contains
    open(newunit=u, file=file, status='old', iostat=status)
    if (status == 0) close(u, status='delete')
    endsubroutine remove
+
+   subroutine check_cfd_3d_openmp(nthr, differ)
+   !< Verify bit-identical 1T vs N-thread OpenMP determinism and >= 5x speedup (on 8+ cores) across
+   !< multi-block slices, LOS shadowgraphs, Q-criterion isosurfaces, and 3D volume raycasting.
+   integer, intent(in)    :: nthr
+   integer, intent(inout) :: differ
+   integer(I4P), parameter :: NBX = 4_I4P, NBY = 4_I4P, NBZ = 4_I4P, NC = 20_I4P, NG = 2_I4P
+   type(mesh_object)       :: mesh
+   type(mesh_plane)        :: sl_1, sl_p, los_1, los_p
+   type(isosurface_object) :: iso_1, iso_p
+   type(volume_object)     :: vol_1, vol_p
+   type(transfer_function_object) :: tf
+   type(scene3d_object)    :: sc_1, sc_p
+   integer(I4P), allocatable :: rgba_1(:,:,:), rgba_p(:,:,:)
+   real(R8P),    allocatable :: rho(:,:,:), u(:,:,:), v(:,:,:), w(:,:,:)
+   real(R8P)               :: dx, bx0, by0, bz0, x, y, z, t_sl1, t_slp, t_los1, t_losp
+   real(R8P)               :: t_iso1, t_isop, t_vol1, t_volp, t_tot1, t_totp, spd_tot, gmax
+   integer(I8P)            :: c0, c1, crate
+   integer(I4P)            :: bx, by, bz, b, i, j, k, ios, nt_s, nt_p, nprocs, warm
+   character(len=:), allocatable :: msg
+   character(len=16)       :: bname
+   logical                 :: eq_sl, eq_los, eq_iso, eq_vol
+
+   nprocs = 1_I4P
+   !$ nprocs = omp_get_num_procs()
+
+   ! Build a 64-block 3D Taylor-Green + shock-ring mesh (each block 20^3 interior + 2 ghosts)
+   dx = 6.283185307179586_R8P / real(NBX * NC, R8P)
+   call mesh%init(NBX * NBY * NBZ, ['r', 'u', 'v', 'w'])
+   allocate(rho(NC + 2*NG, NC + 2*NG, NC + 2*NG))
+   allocate(u(NC + 2*NG, NC + 2*NG, NC + 2*NG))
+   allocate(v(NC + 2*NG, NC + 2*NG, NC + 2*NG))
+   allocate(w(NC + 2*NG, NC + 2*NG, NC + 2*NG))
+   b = 0_I4P
+   do bz = 1_I4P, NBZ
+      bz0 = real((bz - 1_I4P) * NC, R8P) * dx
+      do by = 1_I4P, NBY
+         by0 = real((by - 1_I4P) * NC, R8P) * dx
+         do bx = 1_I4P, NBX
+            bx0 = real((bx - 1_I4P) * NC, R8P) * dx
+            b = b + 1_I4P
+            write(bname, '(A,I3.3)') 'blk', b
+            call mesh%set_block(b, trim(bname), [bx0, by0, bz0], [dx, dx, dx], [NC, NC, NC], &
+                                ghosts=reshape([NG, NG, NG, NG, NG, NG], [2, 3]), iostat=ios, iomsg=msg)
+            if (ios /= 0_I4P) error stop msg
+            do k = 1_I4P, NC + 2*NG
+               z = bz0 + (real(k - NG, R8P) - 0.5_R8P) * dx
+               do j = 1_I4P, NC + 2*NG
+                  y = by0 + (real(j - NG, R8P) - 0.5_R8P) * dx
+                  do i = 1_I4P, NC + 2*NG
+                     x = bx0 + (real(i - NG, R8P) - 0.5_R8P) * dx
+                     rho(i, j, k) = 1.0_R8P + 0.35_R8P * exp(-((x - 3.14_R8P)**2 + (y - 3.14_R8P)**2 + &
+                                    (z - 3.14_R8P)**2) / 1.1_R8P) + 0.1_R8P * sin(2.0_R8P * x) * cos(2.0_R8P * y)
+                     u(i, j, k) =  sin(x) * cos(y) * cos(z)
+                     v(i, j, k) = -cos(x) * sin(y) * cos(z)
+                     w(i, j, k) =  0.25_R8P * sin(2.0_R8P * x) * sin(2.0_R8P * y) * sin(z)
+                  enddo
+               enddo
+            enddo
+            call mesh%set_field(b, 'r', rho, ios, msg)
+            call mesh%set_field(b, 'u', u, ios, msg)
+            call mesh%set_field(b, 'v', v, ios, msg)
+            call mesh%set_field(b, 'w', w, ios, msg)
+         enddo
+      enddo
+   enddo
+   deallocate(rho, u, v, w)
+
+   call system_clock(count_rate=crate)
+   call tf%set_iris_shock_preset(palette='magma')
+
+   ! --- 1-thread reference run ---
+   !$ call omp_set_num_threads(1)
+   call system_clock(c0)
+   call slice_field(mesh, 'grad(r)', sl_1, normal=3_I4P, position=3.141592653589793_R8P, iostat=ios, iomsg=msg)
+   call system_clock(c1) ; t_sl1 = real(c1 - c0, R8P) / real(crate, R8P)
+
+   call system_clock(c0)
+   call los_field(mesh, 'laplacian(r)', los_1, axis=2_I4P, iostat=ios, iomsg=msg)
+   call system_clock(c1) ; t_los1 = real(c1 - c0, R8P) / real(crate, R8P)
+
+   call system_clock(c0)
+   call iso_1%extract_mesh(mesh, 'q_criterion(u,v,w)', 0.15_R8P, ios, msg, color_expr='helicity(u,v,w)')
+   call system_clock(c1) ; t_iso1 = real(c1 - c0, R8P) / real(crate, R8P)
+
+   call system_clock(c0)
+   call vol_1%pool_mesh(mesh, 'grad(r)', [0.0_R8P, 0.0_R8P, 0.0_R8P], &
+                        [6.283185307179586_R8P, 6.283185307179586_R8P, 6.283185307179586_R8P], &
+                        [dx, dx, dx], ios, msg, mode='max')
+   call vol_1%gaussian_blur(0.75_R8P)
+   gmax = 0.85_R8P
+   call vol_1%to_u8(gmax, k_log=20.0_R8P)
+   call sc_1%init(width=1280_I4P, height=720_I4P, background='#ffffff', ssao=.true.)
+   call sc_1%set_camera([10.5_R8P, -6.5_R8P, 5.2_R8P], [3.14_R8P, 3.14_R8P, 3.14_R8P], fov_deg=32.0_R8P)
+   call sc_1%add_isosurface(iso_1, palette='viridis', clim=[-1.0_R8P, 1.0_R8P])
+   call sc_1%add_volume(vol_1, tf, sample_step=0.45_R8P)
+   call sc_1%render(rgba_1, ios, msg)
+   call system_clock(c1) ; t_vol1 = real(c1 - c0, R8P) / real(crate, R8P)
+
+   ! --- N-thread OpenMP run (warm up thread team before timing) ---
+   !$ call omp_set_num_threads(nthr)
+   warm = 0_I4P
+   !$omp parallel reduction(+:warm)
+   warm = warm + 1_I4P
+   !$omp end parallel
+   if (warm < 0_I4P) stop 1
+   call system_clock(c0)
+   call slice_field(mesh, 'grad(r)', sl_p, normal=3_I4P, position=3.141592653589793_R8P, iostat=ios, iomsg=msg)
+   call system_clock(c1) ; t_slp = real(c1 - c0, R8P) / real(crate, R8P)
+
+   call system_clock(c0)
+   call los_field(mesh, 'laplacian(r)', los_p, axis=2_I4P, iostat=ios, iomsg=msg)
+   call system_clock(c1) ; t_losp = real(c1 - c0, R8P) / real(crate, R8P)
+
+   call system_clock(c0)
+   call iso_p%extract_mesh(mesh, 'q_criterion(u,v,w)', 0.15_R8P, ios, msg, color_expr='helicity(u,v,w)')
+   call system_clock(c1) ; t_isop = real(c1 - c0, R8P) / real(crate, R8P)
+
+   call system_clock(c0)
+   call vol_p%pool_mesh(mesh, 'grad(r)', [0.0_R8P, 0.0_R8P, 0.0_R8P], &
+                        [6.283185307179586_R8P, 6.283185307179586_R8P, 6.283185307179586_R8P], &
+                        [dx, dx, dx], ios, msg, mode='max')
+   call vol_p%gaussian_blur(0.75_R8P)
+   call vol_p%to_u8(gmax, k_log=20.0_R8P)
+   call sc_p%init(width=1280_I4P, height=720_I4P, background='#ffffff', ssao=.true.)
+   call sc_p%set_camera([10.5_R8P, -6.5_R8P, 5.2_R8P], [3.14_R8P, 3.14_R8P, 3.14_R8P], fov_deg=32.0_R8P)
+   call sc_p%add_isosurface(iso_p, palette='viridis', clim=[-1.0_R8P, 1.0_R8P])
+   call sc_p%add_volume(vol_p, tf, sample_step=0.45_R8P)
+   call sc_p%render(rgba_p, ios, msg)
+   call system_clock(c1) ; t_volp = real(c1 - c0, R8P) / real(crate, R8P)
+
+   ! Exact bit-for-bit equality checks
+   eq_sl  = same_r8_2d(sl_1%values, sl_p%values)
+   eq_los = same_r8_2d(los_1%values, los_p%values)
+   nt_s = iso_1%n_triangles ; nt_p = iso_p%n_triangles
+   eq_iso = (iso_1%n_vertices == iso_p%n_vertices) .and. (nt_s == nt_p) .and. (nt_s > 0_I4P)
+   if (eq_iso) then
+      eq_iso = same_r8_2d(iso_1%vertices, iso_p%vertices) .and. &
+               same_r8_2d(iso_1%normals,  iso_p%normals)  .and. &
+               all(iso_1%triangles == iso_p%triangles)    .and. &
+               same_r8_1d(iso_1%scalars,  iso_p%scalars)
+   endif
+   eq_vol = all(vol_1%u8 == vol_p%u8) .and. all(rgba_1 == rgba_p)
+
+   t_tot1 = t_sl1 + t_los1 + t_iso1 + t_vol1
+   t_totp = max(t_slp + t_losp + t_isop + t_volp, 1.0e-6_R8P)
+   spd_tot = t_tot1 / t_totp
+   write(output_unit, '(A,I0,A,4(1X,L1))') 'cfd-omp(', nthr, 'T) bit-exact [slice los iso vol]:', &
+                                           eq_sl, eq_los, eq_iso, eq_vol
+   write(output_unit, '(A,F6.3,A,F6.3,A,F5.2,A)') '  slice:  1T=', t_sl1,  's  NT=', t_slp,  's  speedup=', &
+                                                  t_sl1  / max(t_slp,  1.0e-6_R8P), 'x'
+   write(output_unit, '(A,F6.3,A,F6.3,A,F5.2,A)') '  los:    1T=', t_los1, 's  NT=', t_losp, 's  speedup=', &
+                                                  t_los1 / max(t_losp, 1.0e-6_R8P), 'x'
+   write(output_unit, '(A,F6.3,A,F6.3,A,F5.2,A)') '  q-iso:  1T=', t_iso1, 's  NT=', t_isop, 's  speedup=', &
+                                                  t_iso1 / max(t_isop, 1.0e-6_R8P), 'x'
+   write(output_unit, '(A,F6.3,A,F6.3,A,F5.2,A)') '  volume: 1T=', t_vol1, 's  NT=', t_volp, 's  speedup=', &
+                                                  t_vol1 / max(t_volp, 1.0e-6_R8P), 'x'
+   write(output_unit, '(A,F6.3,A,F6.3,A,F5.2,A)') '  total:  1T=', t_tot1, 's  NT=', t_totp, 's  speedup=', spd_tot, 'x'
+
+   if (.not. (eq_sl .and. eq_los .and. eq_iso .and. eq_vol)) then
+      write(error_unit, '(A)') 'cfd-omp: bit-identity mismatch between 1T and NT'
+      differ = differ + 1
+   endif
+   if (nthr >= 8 .and. nprocs >= 8_I4P .and. spd_tot < 5.0_R8P) then
+      write(error_unit, '(A,F5.2,A)') 'cfd-omp: combined speedup ', spd_tot, 'x < 5.0x gate'
+      differ = differ + 1
+   endif
+   endsubroutine check_cfd_3d_openmp
+
+   pure function same_r8_1d(a, b) result(same)
+   !< Scalar-loop bitwise equality of two 1D `R8P` arrays (handles NaN bits, zero stack temporaries).
+   real(R8P), intent(in) :: a(:), b(:)
+   logical               :: same
+   integer(I4P)          :: i
+
+   same = (size(a, 1) == size(b, 1))
+   if (.not. same) return
+   do i = 1_I4P, size(a, 1, kind=I4P)
+      if (transfer(a(i), 0_I8P) /= transfer(b(i), 0_I8P)) then
+         same = .false.
+         return
+      endif
+   enddo
+   endfunction same_r8_1d
+
+   pure function same_r8_2d(a, b) result(same)
+   !< Scalar-loop bitwise equality of two 2D `R8P` arrays (handles NaN bits, zero stack temporaries).
+   real(R8P), intent(in) :: a(:,:), b(:,:)
+   logical               :: same
+   integer(I4P)          :: i, j
+
+   same = (size(a, 1) == size(b, 1)) .and. (size(a, 2) == size(b, 2))
+   if (.not. same) return
+   do j = 1_I4P, size(a, 2, kind=I4P)
+      do i = 1_I4P, size(a, 1, kind=I4P)
+         if (transfer(a(i, j), 0_I8P) /= transfer(b(i, j), 0_I8P)) then
+            same = .false.
+            return
+         endif
+      enddo
+   enddo
+   endfunction same_r8_2d
 endprogram foresight_threads_test

@@ -97,4 +97,24 @@ Running `bash scripts/mesh_figures.sh --iris-3d` builds `scripts/iris_3d_demo.F9
 
 ![Headless 3D Q-criterion wake behind opaque STL body](/examples/fig-259-3d-q-wake.png)
 
-See also [Simulation Meshes](/guide/mesh) for `mesh_object` loading and derived field operators (`q_criterion`, `lambda2`, `omega_criterion`, `vorticity`, `helicity`), and [Optical Flow Visualization](/guide/optical) for 2D/3D line-of-sight shadowgraph, schlieren, and interferogram rendering.
+## OpenMP Block & Tile Parallelism
+
+All numeric CFD extraction and 3D rendering hot paths use `default(none)` OpenMP regions with deterministic serial reduction/assembly order, guaranteeing **0 bit difference** across thread counts (`1..16` threads) on `gfortran`, `nvfortran`, and `ifx` (with zero deferred-length string operations inside parallel regions per GCC PR 113797):
+
+- **Block-parallel CFD extraction**: `paint_plane` (axis-aligned slices), `accumulate_plane_los` (3D-to-2D LOS slab integration), `slice_oblique_field`, `isosurface_object%extract_mesh` (Marching Cubes + deterministic ascending-block merge), and `volume_object%pool_mesh`.
+- **Voxel & tile-parallel 3D kernels**: `volume_object%gaussian_blur` (X/Y/Z separable passes), `volume_object%to_u8` (quantization + symmetry mirrors), `scene3d_object` 32×32 tile rasterization + SSAO + SSAA, and `raycast_volume_composite` (`schedule(dynamic, 1)`).
+
+Build modes in `fobos`:
+- `fobis build --mode foresight-gnu-omp` / `foresight-intel-omp` — OpenMP-enabled CLI binary.
+- `fobis build --mode threads-nvf` / `threads-intel` / `threads-gnu-cfd` — bit-identity & scaling verification (`foresight_threads_test`).
+
+Measured scaling on an 8-core / 16-thread CPU (`i9-13900KF`, 64-block $20^3$ 3D mesh + $1280\times 720$ composite volume/isosurface render, `gfortran 16.2.0 -O2 -fopenmp`):
+
+| Kernel | 1 thread | 4 threads | 8 threads | 16 threads | Peak speedup | Bit-exact |
+| :--- | ---: | ---: | ---: | ---: | ---: | :---: |
+| LOS shadowgraph (`laplacian(r)`) | 3.0 ms | 0.7 ms | 0.5 ms | 0.5 ms | **6.6×** | 0 diffs |
+| 3D Q-criterion Marching Cubes (`q_criterion` + `helicity`) | 31.0 ms | 8.7 ms | 6.3 ms | 3.8 ms | **8.2×** | 0 diffs |
+| Volume pool + blur + `to_u8` + `1280×720` raycast | 874.0 ms | 226.0 ms | 127.0 ms | 94.0 ms | **9.3×** | 0 diffs |
+| Combined 4-stage CFD/3D pipeline | 908.0 ms | 235.0 ms | 137.0 ms | 150.0 ms | **6.7×** | 0 diffs |
+
+See also [Simulation Meshes](/guide/mesh) for `mesh_object` loading and derived field operators (`q_criterion`, `lambda2`, `omega_criterion`, `vorticity`, `helicity`), [Optical Flow Visualization](/guide/optical) for 2D/3D line-of-sight shadowgraph, schlieren, and interferogram rendering, and [Animations & Batch](/guide/animations) for 360° orbits and transient sequences.
