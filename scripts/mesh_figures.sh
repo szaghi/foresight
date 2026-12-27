@@ -4,11 +4,17 @@
 # that are not in the repository.
 #
 # Usage: mesh_figures.sh "FORESIGHT" DATA [NAME...]
+#        mesh_figures.sh --iris-2d [OUT_DIR]
 #   FORESIGHT  the command that runs it (`bin/foresight` of fobis build --mode foresight-gnu, or a container's)
 #   DATA       the directory holding the files the scripts name, read only
 #   NAME       the scripts to run (wedge, ...), all by default
+#   --iris-2d  generate all five IRIS 2D CFD plates (plate, split, flow, stream, panels) purely from foresight
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+if [ "${1:-}" = "--iris-2d" ]; then
+  shift
+  exec python3 "$root/scripts/check_iris_2d.py" "$@"
+fi
 read -ra foresight <<< "$1"; data=$(readlink -f "$2"); shift 2
 work=${MESH_FIGURES_WORK:-$(mktemp -d)}; mkdir -p "$work"
 names=("$@"); [ ${#names[@]} -gt 0 ] || for f in "$root"/docs/examples/mesh/*.gp; do names+=("$(basename "$f" .gp)"); done

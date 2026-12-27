@@ -5,7 +5,8 @@ title: D8. The fields of a simulation
 # D8. The fields of a simulation
 
 **Goal:** the pressure past a wedge and its shock, checked against theory, straight from the files a flow solver writes,
-one per rank. It needs a foresight [built with HDF5](/guide/install#with-hdf5).
+one per rank — read purely in Fortran through HDFor (MOTIOn XH5F) or VTKFortran (VTK XML / VTKHDF) with no external
+C HDF5 library required.
 
 ## The figure
 
@@ -34,9 +35,12 @@ The data are not in the repository: take a checkpoint of your own, written by a 
 
 ## Try this
 
-- `field 'grad(r)'` with `set palette gray negative`: a numerical schlieren.
+- `field 'grad(r)' optical schlieren` or `field 'laplacian(r)' los z mirror y optical shadowgraph`: numerical schlieren
+  and line-of-sight shadowgraphs (see [Optical Flow Visualization](/guide/optical)).
+- `field 'u,v' streamlines n 20 cluster 1.5`: 2D RK4 streamlines directly from a checkpoint slice.
 - `stats 'FILE' mesh ghosts 3 null z field p`, then `print STATS_max`.
-- `set terminal dumb` on the cluster: the line as characters, without copying a file.
+- `set terminal png size 900,500` or `set terminal dumb` on the cluster: standalone PNG plates or terminal characters
+  with zero external dependencies.
 
 ## Pitfalls
 

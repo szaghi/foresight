@@ -295,6 +295,27 @@ interpolation (falling back to bilinear near boundaries and solid masks):
 
 The full example is in the [cookbook](/manual/cookbook#rk4-streamlines-inflow-rake-and-jobard-lefer-wake).
 
+## Publication CFD plates
+
+`foresight_plates` composes full-bleed 2D CFD plates directly on `figure_object`, exporting identically to SVG and
+standalone pure-Fortran PNG:
+
+- **Full-bleed plates (`plate_begin`)**: zero-margin, borderless canvas with configurable background (black for
+  schlieren/split plates, white for paper figures) and manual multiplot layering.
+- **Split views (`plate_split`)**: upper half colored by one palette (e.g. Mach in `magma`) and lower mirrored half by
+  an independent palette (e.g. schlieren in `gray`), with a symmetry-axis divider.
+- **AMR block overlays (`mesh_block_outlines`, `plate_amr_levels`)**: NaN-separated block outlines and per-level
+  color-coded AMR block maps with optional mirroring across the symmetry axis.
+- **Translucent colorbar pills (`plate_colorbar_pill`)**: dark translucent pill embedded inside the field with
+  horizontal palette ramp, min/max ticks, and crisp label.
+- **Zoomed insets with callouts (`plate_inset`)**: highlight rectangle on the parent field, non-crossing callout
+  connectors, and a framed zoomed inset panel at exact normalized canvas coordinates.
+- **Body overlays (`plate_body_overlay`)**: filled 2D `.loop` polygons or 3D STL meridian `plane_cut` silhouettes.
+
+![Split Mach and mirrored schlieren CFD plate with AMR blocks and colorbar pill](/examples/cb_cfd_split.png)
+
+![Magma schlieren plate with sonic line, annotations, and zoomed apex inset](/examples/cb_cfd_inset.png)
+
 ## How it is checked
 
 `src/tests/foresight_mesh_test.F90` checks the mesh, the files, the slices, the lines and the derivatives on small meshes

@@ -537,13 +537,13 @@ contains
    endsubroutine data_polygon
 
    subroutine data_image(self, x0, y0, x1, y1, rgba)
-   !< Clipped raster image in unit-square plot coordinates.
+   !< Clipped raster image in unit-square plot coordinates (`y0` bottom, `y1` top; `rgba` rows top-to-bottom).
    class(backend_png), intent(inout) :: self        !< Device.
    real(R8P),          intent(in)    :: x0, y0, x1, y1 !< Unit-square corners.
    integer(I4P),       intent(in)    :: rgba(:,:,:) !< Pixels.
 
-   call self%image(self%area(1) + x0 * self%area(3), self%area(2) + (1.0_R8P - y0) * self%area(4), &
-                   self%area(1) + x1 * self%area(3), self%area(2) + (1.0_R8P - y1) * self%area(4), rgba)
+   call self%image(self%area(1) + x0 * self%area(3), self%area(2) + (1.0_R8P - y1) * self%area(4), &
+                   self%area(1) + x1 * self%area(3), self%area(2) + (1.0_R8P - y0) * self%area(4), rgba)
    endsubroutine data_image
 
    subroutine data_bars(self, x1, y1, x2, y2, color, line_width, cap, vertical)

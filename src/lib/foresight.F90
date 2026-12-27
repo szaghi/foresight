@@ -15,6 +15,8 @@ use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
 use foresight_optical, only : body_mask, crop_image, crop_plane, film_grain, fringe_count, gaussian_blur, &
                               interferogram_filter, optical_percentile, percentile_clip, schlieren_filter, &
                               shadowgraph_filter, symmetric_range, tone_map, vignette
+use foresight_plates, only : mesh_block_outlines, plate_amr_levels, plate_begin, plate_body_overlay, &
+                             plate_colorbar_pill, plate_inset, plate_scalar_rgb, plate_split
 use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
 use foresight_streamlines, only : mesh_streamlines, seed_inflow_rake, streamline_set, trace_streamlines, &
@@ -88,6 +90,15 @@ public :: shadowgraph_filter
 public :: symmetric_range
 public :: tone_map
 public :: vignette
+! expose IRIS-grade 2D CFD publication plate composition helpers
+public :: mesh_block_outlines
+public :: plate_amr_levels
+public :: plate_begin
+public :: plate_body_overlay
+public :: plate_colorbar_pill
+public :: plate_inset
+public :: plate_scalar_rgb
+public :: plate_split
 ! expose foresight gnuplot-subset interpreter
 public :: script_object
 ! expose gnuplot's time conversions (seconds since 1970 UTC)

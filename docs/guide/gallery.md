@@ -295,6 +295,10 @@ The fields of a simulation on its blocks, refined or not: see [CFD Fields](mesh)
   <Plot name="cb_streamlines" svg :width="640" :height="380" caption="2D RK4 streamlines: inflow rake and Jobard-Lefer wake seeding" />
 </div>
 
+![Split Mach and mirrored schlieren CFD plate](/examples/cb_cfd_split.png)
+
+![Annotated schlieren flow plate with zoomed apex inset](/examples/cb_cfd_inset.png)
+
 ## 3D plots
 
 splot: surfaces, views, hidden lines, pm3d, lighting, contours, voxels, maps.
