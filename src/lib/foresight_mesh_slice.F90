@@ -264,7 +264,7 @@ contains
       ca(i) = ca(i) - off(self%axes(1))
       oa(i) = oa(i) - off(self%axes(1))
    enddo
-   !$omp parallel do default(none) if(last(2) - first(2) >= 16_I4P) &
+   !$omp parallel do default(none) if((last(1) - first(1) + 1_I4P) * (last(2) - first(2) + 1_I4P) >= 65536_I4P) &
    !$omp shared(self, block, layers, off, first, last, ca, oa, ta, layer) &
    !$omp private(j, i, c, o, t, cl, ol, p, q) schedule(static)
    do j = first(2), last(2)
@@ -1401,7 +1401,7 @@ contains
    lim = shape(v, kind=I4P)
    tol = ROUND_OFF * block%spacing
 
-   !$omp parallel do default(none) if(self%n(2) >= 16_I4P) &
+   !$omp parallel do default(none) if(self%n(1) * self%n(2) >= 65536_I4P) &
    !$omp shared(self, block, v, layers, off, lim, tol) &
    !$omp private(iv, iu, p, val, a, c, o, t, ci, oi, i, j, k, v00, v10, v01, v11, v0, v1) schedule(static)
    do iv = 1_I4P, self%n(2)

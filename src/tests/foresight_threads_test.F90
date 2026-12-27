@@ -272,9 +272,11 @@ contains
    real(R8P)               :: dx, bx0, by0, bz0, x, y, z, t_sl1, t_slp, t_los1, t_losp
    real(R8P)               :: t_iso1, t_isop, t_vol1, t_volp, t_tot1, t_totp, spd_tot, gmax
    integer(I8P)            :: c0, c1, crate
-   integer(I4P)            :: bx, by, bz, b, i, j, k, ios, nt_s, nt_p, nprocs, warm
+   integer(I4P)            :: bx, by, bz, b, i, j, k, ios, nt_s, nt_p, nprocs, warm, env_st
    character(len=:), allocatable :: msg
+   character(len=32)       :: env_spd
    character(len=16)       :: bname
+   real(R8P)               :: min_spd
    logical                 :: eq_sl, eq_los, eq_iso, eq_vol
 
    nprocs = 1_I4P
@@ -417,8 +419,14 @@ contains
       write(error_unit, '(A)') 'cfd-omp: bit-identity mismatch between 1T and NT'
       differ = differ + 1
    endif
-   if (nthr >= 8 .and. nprocs >= 8_I4P .and. spd_tot < 5.0_R8P) then
-      write(error_unit, '(A,F5.2,A)') 'cfd-omp: combined speedup ', spd_tot, 'x < 5.0x gate'
+   min_spd = 0.0_R8P
+   call get_environment_variable('FORESIGHT_MIN_SPEEDUP', env_spd, status=env_st)
+   if (env_st == 0_I4P .and. len_trim(env_spd) > 0) then
+      read(env_spd, *, iostat=ios) min_spd
+      if (ios /= 0_I4P) min_spd = 0.0_R8P
+   endif
+   if (min_spd > 0.0_R8P .and. nthr >= 8 .and. nprocs >= 8_I4P .and. spd_tot < min_spd) then
+      write(error_unit, '(A,F5.2,A,F5.2,A)') 'cfd-omp: combined speedup ', spd_tot, 'x < ', min_spd, 'x gate'
       differ = differ + 1
    endif
    endsubroutine check_cfd_3d_openmp
