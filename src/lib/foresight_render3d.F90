@@ -33,6 +33,7 @@ use omp_lib, only : omp_get_max_threads
 
 implicit none
 private
+public :: build_scene_dsl
 public :: camera3d_object
 public :: material3d_object
 public :: mesh3d_item
@@ -1023,6 +1024,18 @@ contains
 
    subroutine run_scene_dsl(body, iostat, iomsg)
    !< Execute a declarative `scene { ... }` block (or its inner body) and save the rendered PNG(s).
+   character(len=*),              intent(in)  :: body   !< Full `scene { ... }` or inner statements.
+   integer(I4P),                  intent(out) :: iostat !< 0 on success.
+   character(len=:), allocatable, intent(out) :: iomsg  !< Error message.
+   type(scene3d_object)                       :: sc
+   character(len=:), allocatable              :: out_file
+
+   call build_scene_dsl(body, sc, out_file, iostat, iomsg, render_output=.true.)
+   call sc%free()
+   endsubroutine run_scene_dsl
+
+   subroutine build_scene_dsl(body, sc, out_file, iostat, iomsg, render_output)
+   !< Parse a declarative `scene { ... }` block into `sc`, optionally saving on `output` directives.
    !<
    !< Supported directives (one per line or `;`-separated; `#` starts a comment):
    !< - `size W, H`
@@ -1035,17 +1048,20 @@ contains
    !< - `isosurface mesh 'file' field 'expr' level L [color_field 'cexpr'] [palette 'viridis'] [clim LO,HI] [color '#hex']`
    !< - `slice mesh 'file' field 'expr' axis x|y|z pos P [palette 'magma'] [clim LO,HI]`
    !< - `oblique mesh 'file' field 'expr' origin X,Y,Z normal NX,NY,NZ [palette 'magma'] [clim LO,HI]`
+   !< - `volume mesh 'file' field 'expr' [palette 'magma'] [spacing S] [step DS] [cutaway [ANG]] [linear]`
    !< - `output 'scene.png'`
-   character(len=*),              intent(in)  :: body   !< Full `scene { ... }` or inner statements.
-   integer(I4P),                  intent(out) :: iostat !< 0 on success.
-   character(len=:), allocatable, intent(out) :: iomsg  !< Error message.
-   type(scene3d_object)                       :: sc
+   character(len=*),              intent(in)           :: body          !< Full `scene { ... }` or inner statements.
+   type(scene3d_object),          intent(out)          :: sc            !< Populated 3D scene.
+   character(len=:), allocatable, intent(out)          :: out_file      !< Last `output` filename (empty if none).
+   integer(I4P),                  intent(out)          :: iostat        !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg         !< Error message.
+   logical,                       intent(in), optional :: render_output !< Save on `output` directive (default `.false.`).
    character(len=:), allocatable              :: inner, line, words(:), kw
    integer(I4P)                               :: p0, p1, pos, nlen, nw, i, w, h, ax
    real(R8P)                                  :: cpos(3), cfoc(3), cup(3), fov, oscale, lvl, spos, orig(3), norm(3)
    real(R8P)                                  :: amb, dif, spc, shi, clim(2), rad, str
-   logical                                    :: ortho, has_clim, has_col, has_pal, has_cfield, rendered
-   character(len=:), allocatable              :: path, fexpr, cexpr, pal, col, out_file
+   logical                                    :: ortho, has_clim, has_col, has_pal, has_cfield, rendered, do_render
+   character(len=:), allocatable              :: path, fexpr, cexpr, pal, col
    type(surface_object)                       :: surf
    type(isosurface_object)                    :: iso
    type(mesh_object)                          :: mesh
@@ -1058,6 +1074,9 @@ contains
 
    iostat = 0_I4P
    iomsg = ''
+   out_file = ''
+   do_render = .false.
+   if (present(render_output)) do_render = render_output
    call sc%init()
    cpos = sc%camera%position ; cfoc = sc%camera%focal ; cup = sc%camera%up
    fov = sc%camera%fov_deg ; ortho = .false. ; oscale = 0.0_R8P
@@ -1282,8 +1301,10 @@ contains
             iostat = 1_I4P ; iomsg = 'scene: output expects a PNG filename' ; return
          endif
          out_file = trim(words(2))
-         call sc%save(out_file, iostat, iomsg)
-         if (iostat /= 0_I4P) return
+         if (do_render) then
+            call sc%save(out_file, iostat, iomsg)
+            if (iostat /= 0_I4P) return
+         endif
          rendered = .true.
 
       case ('volume')
@@ -1328,10 +1349,10 @@ contains
          iostat = 1_I4P ; iomsg = 'scene: unknown directive "'//trim(words(1))//'"' ; return
       endselect
    enddo
-   if (.not. rendered) then
+   if (do_render .and. .not. rendered) then
       iostat = 1_I4P ; iomsg = 'scene: missing "output" directive'
    endif
-   endsubroutine run_scene_dsl
+   endsubroutine build_scene_dsl
 
    !--- Internal Helpers -----------------------------------------------------------------------------------------------
 

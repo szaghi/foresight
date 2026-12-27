@@ -17,6 +17,13 @@ options:
   -t, --theme NAME        default output theme: classic vfd lcd washi night paper
   -w, --watch [SECONDS]   re-run when SCRIPT or its data files change (default 1 s)
       --max-cycles N      stop watching after N polls
+      --frames RANGE      render checkpoints matching --run (all or START:END[:STRIDE])
+      --run PREFIX        checkpoint path prefix for --frames
+      --orbit N[,EL[,R]]  render N-frame 360-deg camera orbit of a scene { ... } script
+      --out-dir DIR       output directory for numbered frames and frames.txt (default frames)
+      --prefix NAME       frame filename prefix (default frame)
+      --encode FILE       encode frames via ffmpeg to .mp4 or .gif
+      --fps N             frame rate for --encode (default 24)
   -V, --version           show the version
   -h, --help              show this help
 ```
@@ -64,6 +71,10 @@ line is the arguments, at most 9. Without `-c`, `ARGC` is 0. A script calls anot
 ```bash
 foresight -c panel.gp cd 3          # ARG1 = "cd", ARG2 = "3"
 ```
+
+## Batch animations and orbits
+
+`--orbit N[,ELEV[,RADIUS]]` parses a `scene { ... }` script once and renders `N` frames spanning a 360° spherical orbit into `--out-dir` (`frames.txt` + numbered PNGs). `--frames START:END[:STRIDE]` with `--run PREFIX` discovers matching XH5F or VTK checkpoints and evaluates the script per frame (substituting `{{FRAME}}`, `{{FILE}}`, `{{ITERATION}}`, `{{TIME}}`, and `{{OUT}}`). Add `--encode out.mp4` (or `.gif`) with `--fps N` to encode via `ffmpeg`. See [Animations & Batch](animations).
 
 ## Watch mode
 

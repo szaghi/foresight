@@ -8,8 +8,11 @@ program foresight_cli
 !< run it shows by its newest checkpoint (`mesh step last`) has a newer one, complete, the
 !< HTML output reloading itself in the browser; errors in a cycle are reported and watching goes on.
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
-use foresight, only : file_fingerprint, find_step, FORESIGHT_VERSION, STEP_LAST, I4P, I8P, R8P, script_object, sleep_ms, &
-                      THEMES
+use foresight, only : batch_manifest_object, build_scene_dsl, discover_checkpoints, encode_animation, file_fingerprint, &
+                      find_step, FORESIGHT_VERSION, orbit_spec_object, parse_frame_range, parse_orbit_spec_str, &
+                      render_orbit, render_transient_script, scene3d_object, STEP_LAST, I4P, I8P, R8P, script_object, &
+                      sleep_ms, THEMES
+use foresight_mesh_xh5f, only : FILE_NAME_LEN
 
 implicit none
 character(len=:), allocatable :: script      !< Script file, empty for none.
@@ -25,8 +28,20 @@ real(R8P)                     :: period      !< Watch period [s], 0 for no watch
 integer(I4P)                  :: max_cycles  !< Watch polls before stopping, negative for forever.
 integer(I4P)                  :: cycle_count !< Watch polls done.
 integer(I4P)                  :: status      !< Run status.
+character(len=:), allocatable :: frames_spec !< `--frames` range spec, empty if unused.
+character(len=:), allocatable :: run_prefix  !< `--run` checkpoint prefix for `--frames`.
+character(len=:), allocatable :: orbit_spec  !< `--orbit` spec, empty if unused.
+character(len=:), allocatable :: out_dir     !< Batch frame directory (`--out-dir`).
+character(len=:), allocatable :: frame_pref  !< Frame filename prefix (`--prefix`).
+character(len=:), allocatable :: encode_file !< Optional `--encode` video/GIF path.
+integer(I4P)                  :: fps         !< Frame rate for `--encode` (`--fps`).
 
 call parse_arguments
+if (len(orbit_spec) > 0 .or. len(frames_spec) > 0) then
+   status = run_batch()
+   if (status /= 0_I4P) stop 1, quiet=.true.
+   stop
+endif
 status = run()
 if (period <= 0.0_R8P) then
    if (status /= 0_I4P) stop 1, quiet=.true.
@@ -64,6 +79,13 @@ contains
    theme = ''
    period = 0.0_R8P
    max_cycles = -1_I4P
+   frames_spec = ''
+   run_prefix = ''
+   orbit_spec = ''
+   out_dir = 'frames'
+   frame_pref = 'frame'
+   encode_file = ''
+   fps = 24_I4P
    n = command_argument_count()
    a = 1_I4P
    do while (a <= n)
@@ -108,6 +130,22 @@ contains
          value = option_value(a)
          read(value, *, iostat=ios) max_cycles
          if (ios /= 0_I4P) call usage_error('--max-cycles needs an integer')
+      case ('--frames')
+         frames_spec = option_value(a)
+      case ('--run')
+         run_prefix = option_value(a)
+      case ('--orbit')
+         orbit_spec = option_value(a)
+      case ('--out-dir')
+         out_dir = option_value(a)
+      case ('--prefix')
+         frame_pref = option_value(a)
+      case ('--encode')
+         encode_file = option_value(a)
+      case ('--fps')
+         value = option_value(a)
+         read(value, *, iostat=ios) fps
+         if (ios /= 0_I4P .or. fps < 1_I4P) call usage_error('--fps needs a positive integer')
       case default
          if (arg(1:1) == '-') call usage_error('unknown option "'//arg//'"')
          if (len(script) > 0) call usage_error('only one script can be given')
@@ -143,6 +181,125 @@ contains
       write(output_unit, '(A)') 'foresight: '//interpreter%output
    endif
    endfunction run
+
+   function run_batch() result(status)
+   !< Execute `--orbit` or `--frames` batch animation pipeline (and optional `--encode`).
+   integer(I4P)                              :: status
+   character(len=:), allocatable             :: text, iomsg, out_file
+   type(scene3d_object)                      :: sc
+   type(orbit_spec_object)                   :: orb
+   type(batch_manifest_object)               :: manifest
+   integer(I4P)                              :: n_frames, stride
+   logical                                   :: has_elev, has_rad, has_start, has_end
+   real(R8P)                                 :: elev_deg, radius
+   integer(I8P)                              :: s_start, s_end
+   character(len=FILE_NAME_LEN), allocatable :: files(:)
+   integer(I8P),                 allocatable :: iters(:)
+   real(R8P),                    allocatable :: times(:)
+
+   status = 0_I4P
+   iomsg = ''
+   if (len(script) > 0) then
+      call read_text_file(script, text, status, iomsg)
+      if (status /= 0_I4P) then
+         write(error_unit, '(A)') 'foresight: '//iomsg ; return
+      endif
+      if (len(commands) > 0) text = commands//text
+   else
+      text = commands
+   endif
+
+   if (len(orbit_spec) > 0) then
+      call parse_orbit_spec_str(orbit_spec, n_frames, has_elev, elev_deg, has_rad, radius, status, iomsg)
+      if (status /= 0_I4P) then
+         write(error_unit, '(A)') 'foresight: '//iomsg ; return
+      endif
+      call build_scene_dsl(text, sc, out_file, status, iomsg, render_output=.false.)
+      if (status /= 0_I4P) then
+         write(error_unit, '(A)') 'foresight: '//iomsg ; return
+      endif
+      if (has_elev .and. has_rad) then
+         call orb%from_camera(sc%camera, n_frames, elevation_deg=elev_deg, radius=radius)
+      elseif (has_elev) then
+         call orb%from_camera(sc%camera, n_frames, elevation_deg=elev_deg)
+      elseif (has_rad) then
+         call orb%from_camera(sc%camera, n_frames, radius=radius)
+      else
+         call orb%from_camera(sc%camera, n_frames)
+      endif
+      call render_orbit(sc, orb, out_dir, frame_pref, manifest, status, iomsg)
+      call sc%free()
+      if (status /= 0_I4P) then
+         write(error_unit, '(A)') 'foresight: '//iomsg ; return
+      endif
+      write(output_unit, '(A,I0,A)') 'foresight: rendered ', manifest%n, ' orbit frames in '//out_dir
+   elseif (len(frames_spec) > 0) then
+      if (len(run_prefix) == 0) then
+         status = 1_I4P
+         write(error_unit, '(A)') 'foresight: --frames requires --run PREFIX'
+         return
+      endif
+      call parse_frame_range(frames_spec, has_start, s_start, has_end, s_end, stride, status, iomsg)
+      if (status /= 0_I4P) then
+         write(error_unit, '(A)') 'foresight: '//iomsg ; return
+      endif
+      if (has_start .and. has_end) then
+         call discover_checkpoints(run_prefix, files, iters, times, status, iomsg, &
+                                   step_start=s_start, step_end=s_end, step_stride=stride)
+      elseif (has_start) then
+         call discover_checkpoints(run_prefix, files, iters, times, status, iomsg, &
+                                   step_start=s_start, step_stride=stride)
+      elseif (has_end) then
+         call discover_checkpoints(run_prefix, files, iters, times, status, iomsg, &
+                                   step_end=s_end, step_stride=stride)
+      else
+         call discover_checkpoints(run_prefix, files, iters, times, status, iomsg, step_stride=stride)
+      endif
+      if (status /= 0_I4P) then
+         write(error_unit, '(A)') 'foresight: '//iomsg ; return
+      endif
+      call render_transient_script(text, out_dir, frame_pref, files, iters, times, manifest, status, iomsg, theme=theme)
+      if (status /= 0_I4P) then
+         write(error_unit, '(A)') 'foresight: '//iomsg ; return
+      endif
+      write(output_unit, '(A,I0,A)') 'foresight: rendered ', manifest%n, ' transient frames in '//out_dir
+   endif
+
+   if (len(encode_file) > 0) then
+      call encode_animation(out_dir, frame_pref, encode_file, status, iomsg, fps=fps)
+      if (status /= 0_I4P) then
+         write(error_unit, '(A)') 'foresight: '//iomsg ; return
+      endif
+      write(output_unit, '(A)') 'foresight: '//encode_file
+   endif
+   endfunction run_batch
+
+   subroutine read_text_file(path, text, iostat, iomsg)
+   !< Read entire text file into an allocatable string.
+   character(len=*),              intent(in)  :: path
+   character(len=:), allocatable, intent(out) :: text
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+   integer(I4P)                               :: u, sz, ios
+
+   iostat = 0_I4P ; iomsg = '' ; text = ''
+   inquire(file=trim(path), size=sz)
+   if (sz < 0_I4P) then
+      iostat = 1_I4P ; iomsg = trim(path)//': no such file' ; return
+   endif
+   if (sz == 0_I4P) return
+   deallocate(text)
+   allocate(character(len=sz) :: text)
+   open(newunit=u, file=trim(path), access='stream', form='unformatted', action='read', status='old', iostat=ios)
+   if (ios /= 0_I4P) then
+      iostat = 1_I4P ; iomsg = trim(path)//': cannot open file' ; return
+   endif
+   read(u, iostat=ios) text
+   close(u)
+   if (ios /= 0_I4P) then
+      iostat = 1_I4P ; iomsg = trim(path)//': read error'
+   endif
+   endsubroutine read_text_file
 
    function fingerprints(look) result(prints)
    !< Fingerprints of the script and of the data files read in the last run, one per column, then the newest complete
@@ -240,6 +397,13 @@ contains
    write(output_unit, '(A)') '  -t, --theme NAME        default output theme: '//THEMES
    write(output_unit, '(A)') '  -w, --watch [SECONDS]   re-run when SCRIPT or its data files change (default 1 s)'
    write(output_unit, '(A)') '      --max-cycles N      stop watching after N polls'
+   write(output_unit, '(A)') '      --frames RANGE      render checkpoints matching --run (all or START:END[:STRIDE])'
+   write(output_unit, '(A)') '      --run PREFIX        checkpoint path prefix for --frames'
+   write(output_unit, '(A)') '      --orbit N[,EL[,R]]  render N-frame 360-deg camera orbit of a scene { ... } script'
+   write(output_unit, '(A)') '      --out-dir DIR       output directory for numbered frames and frames.txt (default frames)'
+   write(output_unit, '(A)') '      --prefix NAME       frame filename prefix (default frame)'
+   write(output_unit, '(A)') '      --encode FILE       encode frames via ffmpeg to .mp4 or .gif'
+   write(output_unit, '(A)') '      --fps N             frame rate for --encode (default 24)'
    write(output_unit, '(A)') '  -V, --version           show the version'
    write(output_unit, '(A)') '  -h, --help              show this help'
    endsubroutine print_usage
