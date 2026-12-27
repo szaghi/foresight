@@ -33,9 +33,13 @@ do k = 1_I4P, 9_I4P
    call get_command_argument(k, arg(k))
 enddo
 read(arg(3), *) g
-ghosts = g
-call files%open(trim(arg(2)), mesh, ghosts, [index(arg(4), 'x') > 0, index(arg(4), 'y') > 0, index(arg(4), 'z') > 0], &
-                iostat, iomsg)
+if (g < 0_I4P) then
+   call files%open(trim(arg(2)), mesh, iostat=iostat, iomsg=iomsg)
+else
+   ghosts = g
+   call files%open(trim(arg(2)), mesh, ghosts, [index(arg(4), 'x') > 0, index(arg(4), 'y') > 0, index(arg(4), 'z') > 0], &
+                   iostat, iomsg)
+endif
 if (iostat /= 0_I4P) call stop_on(iomsg)
 open(newunit=unit, file=trim(arg(5)), access='stream', form='unformatted', status='replace')
 allocate(all_blocks(size(mesh%blocks)))

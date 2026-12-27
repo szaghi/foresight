@@ -4,15 +4,15 @@ program foresight_sys_test
 use, intrinsic :: iso_c_binding, only : c_char, c_int, c_null_char
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use foresight, only : figure_object, I4P, I8P, R8P, rename_file, sleep_ms
-use foresight_sys, only : file_bytes, temp_file_path
+use foresight_sys, only : file_bytes, list_directory, temp_file_path
 
 implicit none
 character(len=*), parameter   :: old = 'foresight_sys_test.tmp'     !< Source of the rename.
 character(len=*), parameter   :: new = 'foresight_sys_test.out.tmp' !< Pre-existing target of the rename.
 character(len=*), parameter   :: bin = 'foresight_sys_test.bin.tmp' !< Binary byte-count scratch file.
 character(len=16)             :: line                               !< Line read back from the target.
-character(len=:), allocatable :: tmp1, tmp2                         !< Generated temporary paths.
-logical                       :: test_passed(9)                     !< Per-check outcome.
+character(len=:), allocatable :: tmp1, tmp2, listing                !< Generated temporary paths and dir listing.
+logical                       :: test_passed(10)                    !< Per-check outcome.
 logical                       :: exists                             !< File existence flag.
 integer(I4P)                  :: unit                               !< Scratch unit.
 integer(I4P)                  :: iostat                             !< I/O status.
@@ -96,7 +96,13 @@ tmp1 = temp_file_path('plot.svg', 1_I4P)
 tmp2 = temp_file_path('plot.svg', 2_I4P)
 test_passed(9) = index(tmp1, 'plot.svg.tmp.') == 1 .and. index(tmp2, 'plot.svg.tmp.') == 1 .and. tmp1 /= tmp2
 
-write(output_unit, '(A,9L2)') 'foresight_sys checks:', test_passed
+! list_directory lists existing directories and fails explicitly on missing ones
+call list_directory('src/tests/mesh', listing, iostat)
+test_passed(10) = iostat == 0_I4P .and. index(listing, 'plane.h5'//achar(0)) > 0
+call list_directory('src/tests/no_such_directory_xyz', listing, iostat)
+test_passed(10) = test_passed(10) .and. iostat /= 0_I4P .and. len(listing) == 0
+
+write(output_unit, '(A,10L2)') 'foresight_sys checks:', test_passed
 write(output_unit, '(A,L1)') 'Are all tests passed? ', all(test_passed)
 if (.not. all(test_passed)) then
    write(error_unit, '(A,F0.3,A)') 'measured sleep: ', elapsed_ms, ' ms'

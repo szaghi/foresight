@@ -4,7 +4,7 @@
 # that are not in the repository.
 #
 # Usage: mesh_figures.sh "FORESIGHT" DATA [NAME...]
-#   FORESIGHT  the command that runs it (`bin/foresight` of fobis build --mode foresight-gnu-hdf5, or a container's)
+#   FORESIGHT  the command that runs it (`bin/foresight` of fobis build --mode foresight-gnu, or a container's)
 #   DATA       the directory holding the files the scripts name, read only
 #   NAME       the scripts to run (wedge, ...), all by default
 set -euo pipefail

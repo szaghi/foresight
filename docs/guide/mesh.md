@@ -149,9 +149,10 @@ fields there are. A field whose name is not one in an expression, `rho-u`, can b
 
 ## Files of MOTIOn
 
-[MOTIOn](https://github.com/szaghi/MOTIOn) writes the output of MPI solvers in HDF5, one file per rank and an XDMF file
-beside them: `wedge-000006553-proc000000.h5`, `...-proc000001.h5`, ..., `wedge-000006553.xdmf`. A foresight
-[built with HDF5](install#with-hdf5) reads them:
+[MOTIOn](https://github.com/szaghi/MOTIOn) writes the output of MPI solvers in HDF5, either in **XH5F v1** (carrying
+self-describing metadata in `/xh5f`, one file per rank or a single shared file) or legacy **XH5F v0** (flat root
+datasets with an XDMF file beside them: `wedge-000006553-proc000000.h5`, ..., `wedge-000006553.xdmf`). foresight reads
+both formats natively in pure Fortran via [HDFor](install#with-hdf5) (no C `libhdf5` or `libz`):
 
 ```fortran
 use foresight, only : mesh_object, xh5f_object, I4P
@@ -163,12 +164,16 @@ call checkpoint%load(mesh, [mesh%field_index('r')], wanted, iostat, iomsg)   ! w
 ```
 
 - Any rank's file names the checkpoint: the files of the other ranks are found by their names. All of them must be there:
-  a missing one, by the XDMF file's list or by a gap in the numbers, is an error, never a hole in the picture.
-- `open` reads the blocks; the values are read by `load`, of the fields and the blocks asked for only.
-- **The files do not say how many ghost layers they hold**, nor which axes the run does not vary along. Both are yours
-  to give, and a missing one is an error. A wrong number of layers is refused when it shows: too few make the blocks
-  overlap, too many leave no two of them touching. With a single block nothing can show it.
-- The time is read from the XDMF file, NaN if there is none; the iteration from the HDF5 files.
+  a missing one, by `/xh5f/ranks`, the XDMF file's list, or a gap in the numbers, is an error, never a hole in the
+  picture.
+- `open` reads the blocks in a single pass per rank file; `load` reads the 3D fields directly into each block's array,
+  for the requested fields and blocks only.
+- **XH5F v1 files (`/xh5f/version` == 1)** supply `ghosts`, `null_axis`, `time`, `iteration`, `level`, field `units`,
+  run `constants`, and dataset aliases automatically (`ghosts` and `null_axis` may be omitted in `open` when present in
+  the header).
+- **XH5F v0 files** do not store ghost layers or null axes: both are yours to give, and a missing one is an error. A
+  wrong number of layers is refused when it shows: too few make the blocks overlap, too many leave no two of them
+  touching. The time is read from the XDMF file (NaN if absent) and the iteration from the HDF5 files.
 - One value per cell: a vector saved as one dataset of four dimensions is refused.
 
 ## How it is checked

@@ -21,7 +21,7 @@ After installing, [check the install](#check-the-install) and [use the library](
 | **Operating system** | Linux, or another POSIX system | Tested in CI on Linux. foresight calls three POSIX functions through `bind(C)`, `rename`, `nanosleep`, `popen`, and C's `fopen`, `fclose`, `remove`. macOS is POSIX but not tested in CI. |
 | **Windows** | through [WSL 2](https://learn.microsoft.com/windows/wsl/) | WSL runs Linux, and foresight with it. Native Windows (MSVC or MinGW toolchains) is not supported: `nanosleep` and `popen` are not standard there. A page or PDF written in WSL opens in any Windows browser or viewer. With `_WIN32` defined (MinGW, as [FIGURE](https://github.com/szaghi/figure) builds foresight on Windows), saving over an existing file uses `MoveFileExA`, since the C runtime's `rename` refuses to replace a file there. |
 | **Build system** | one of [FoBiS](https://github.com/szaghi/FoBiS) 3.8+ or [fpm](https://fpm.fortran-lang.org) 0.13+ | The one-line installer installs FoBiS itself when it is missing (in a private environment, with Python 3.11+). No CMake or make build is shipped. |
-| **Dependencies** | none to install | PENF, BeFoR64, FACE, StringiFor, BARUCH and VTKFortran are fetched by FoBiS or fpm, and bundled in the release tarball. |
+| **Dependencies** | none to install | PENF, BeFoR64, FACE, StringiFor, BARUCH, HDFor, zip-fortran and VTKFortran are fetched by FoBiS or fpm, and bundled in the release tarball. |
 
 What foresight's outputs need:
 
@@ -91,46 +91,31 @@ gfortran -I foresight/lib/mod my_program.f90 foresight/lib/libforesight.a -o my_
 | `foresight-gnu`, `foresight-intel` | the `foresight` command line tool in `bin/` |
 | `tests-gnu`, `tests-intel`, `tests-nvf` | the test programs in `exe/` |
 | `tests-gnu-debug`, `tests-intel-debug`, `tests-nvf-debug` | the tests with runtime checks and floating point traps |
-| `foresight-gnu-hdf5`, `foresight-static-gnu-hdf5`, `tests-gnu-hdf5` and their `intel` peers, `tests-nvf-hdf5` | the same with HDF5, see below |
 
 ### With HDF5
 
-foresight needs no library. Only the [HDF5 files of a simulation](mesh#files-of-motion) do: without HDF5, opening one is
-an error naming the modes that can. The `*-hdf5` modes link the HDF5 **C** library, through the bindings of
-[VTKFortran](https://github.com/szaghi/VTKFortran): nothing of HDF5's Fortran interface is used, so any HDF5 goes with any
-compiler. On Debian and Ubuntu the serial one is enough:
-
-```bash
-sudo apt install libhdf5-dev
-fobis build --mode foresight-gnu-hdf5
-```
-
-`$HDF5_LIB` and `$HDF5_EXT` in the `fobos` are its directory and the libraries to link: for an HDF5 elsewhere, add a
-`[varset:...]` with yours and select it with `--varset`. A parallel HDF5 needs the MPI libraries too, which the compiler
-wrapper of your MPI gives (foresight makes no MPI call):
-
-```bash
-fobis build --mode foresight-gnu-hdf5 --varset toolchain-image --fc mpifort
-```
-
-A program using the library built so (`foresight-static-gnu-hdf5`) links HDF5 as well: `-L<directory> -lhdf5 -lz`.
+HDF5 support is built into every default FoBiS and fpm mode in pure Fortran through
+[HDFor](https://github.com/szaghi/HDFor) and `zip-fortran`: no C `libhdf5` or `libz` installation is needed, and
+`ldd bin/foresight` has no external HDF5 or zlib dependency. Both MOTIOn's XH5F v0/v1 files and VTKFortran's VTKHDF
+adapters work out of the box with `foresight-gnu`, `foresight-intel`, and `fpm build`.
 
 ### As a FoBiS dependency
 
 Declare foresight and its dependencies at compile time in your project's `fobos` (`fobis fetch` is not transitive):
-PENF (kinds), BeFoR64 (base64 for the HTML pages), BARUCH (Markdown tables) and StringiFor with FACE, which BARUCH
-uses, and VTKFortran (its HDF5 bindings, stubs unless `-DVTKFORTRAN_USE_HDF5` is among your compile flags).
+PENF, BeFoR64, BARUCH (with StringiFor and FACE), HDFor (with `zip-fortran`), and VTKFortran.
 
 ```ini
 [dependencies]
-deps_dir   = src/third_party
-PENF       = https://github.com/szaghi/PENF
-BeFoR64    = https://github.com/szaghi/BeFoR64
-FACE       = https://github.com/szaghi/FACE
-StringiFor = https://github.com/szaghi/StringiFor
-BARUCH     = https://github.com/szaghi/BARUCH :: branch=main
-VTKFortran = https://github.com/szaghi/VTKFortran
-foresight  = https://github.com/szaghi/foresight :: tag=v0.22.0
+deps_dir    = src/third_party
+PENF        = https://github.com/szaghi/PENF
+BeFoR64     = https://github.com/szaghi/BeFoR64
+FACE        = https://github.com/szaghi/FACE
+StringiFor  = https://github.com/szaghi/StringiFor
+BARUCH      = https://github.com/szaghi/BARUCH :: branch=main
+HDFor       = https://github.com/szaghi/HDFor :: branch=main
+zip-fortran = https://github.com/jacobwilliams/zip-fortran :: tag=0.8.1 :: use=sources
+VTKFortran  = https://github.com/szaghi/VTKFortran
+foresight   = https://github.com/szaghi/foresight :: tag=v0.26.0
 ```
 
 ```bash
@@ -154,12 +139,8 @@ fpm install --prefix ~/.local                # bin/foresight, the library and it
 ```
 
 fpm 0.13 or newer is needed: older ones reject the `[features]` table of VTKFortran's manifest. fpm fetches the
-dependencies itself. `fpm test` runs the test programs listed in `fpm.toml`. With HDF5 (see
-[above](#with-hdf5)):
-
-```bash
-fpm build --profile release --flag "-DVTKFORTRAN_USE_HDF5" --link-flag "-L/usr/lib/x86_64-linux-gnu/hdf5/serial -lhdf5 -lz"
-```
+dependencies itself (including pure-Fortran `HDFor`, so HDF5 reading works with no extra link flags). `fpm test` runs
+the test programs listed in `fpm.toml`.
 
 ### As an fpm dependency
 

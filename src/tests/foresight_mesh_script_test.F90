@@ -7,7 +7,6 @@ program foresight_mesh_script_test
 !< root.
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight, only : figure_object, I4P, mesh_object, R8P, script_object, xh5f_object
-use vtk_fortran_hdf5, only : is_hdf5_enabled
 
 implicit none
 character(len=*), parameter   :: FILE = 'src/tests/mesh/two-000000007-proc000001.h5' !< A checkpoint.
@@ -42,14 +41,10 @@ test_passed(8) = refused("mesh ghosts 2 field 'f' line (0,0,0)", 'line needs two
 test_passed(9) = refused("mesh ghosts 2 field 'f' slice z 0.3 contour 0", 'contour takes levels')
 test_passed(10) = refused("mesh ghosts 2 field", 'field needs a value')
 
-if (.not. is_hdf5_enabled) then
-   test_passed(11) = refused("mesh ghosts 2 field 'f' slice z 0.3", 'foresight-gnu-hdf5')
-   write(output_unit, '(A)') 'built without HDF5: the files are not read'
-else
-   ! what the file does not say, the fields it has
-   test_passed(11) = refused("mesh field 'f' slice z 0.3", 'how many ghost layers') .and. &
-                     refused("mesh ghosts 2 field 'w' slice z 0.3", 'its fields are f, h') .and. &
-                     refused("mesh ghosts 2 field 'f'", 'a 3D run needs the axis')
+! what the file does not say, the fields it has
+test_passed(11) = refused("mesh field 'f' slice z 0.3", 'how many ghost layers') .and. &
+                  refused("mesh ghosts 2 field 'w' slice z 0.3", 'its fields are f, h') .and. &
+                  refused("mesh ghosts 2 field 'f'", 'a 3D run needs the axis')
    ! a slice with contours, and the same figure by the library: the same bytes
    call run('plot "'//FILE//'" mesh ghosts 2 field "2*f" slice z 0.3, '// &
             '"" mesh field "2*f" slice z 0.3 contour (-1, 0.5, 3) lc "white" lw 2')
@@ -123,7 +118,6 @@ else
    test_passed(26) = iostat == 0_I4P .and. rows_of(TABLE, 0.1_R8P) == 5_I4P
    ! a plane of too many points
    test_passed(27) = refused("mesh ghosts 2 field 'f' slice z 0.3 points 100000", 'at most 16384')
-endif
 
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'

@@ -13,8 +13,8 @@ module foresight_sys
 !< `MoveFileExA(..., MOVEFILE_REPLACE_EXISTING)`, the C runtime's `rename` failing there when the destination exists.
 !< `sleep_ms` uses `Sleep` on `_WIN32` and `nanosleep` on POSIX (LP64 ABI: `time_t` and `long` both 64 bit on Linux and
 !< macOS x86_64/aarch64). `file_bytes` opens in binary mode (`rb`) and uses 64-bit `_fseeki64`/`_ftelli64` on `_WIN32`.
-use, intrinsic :: iso_c_binding, only : c_associated, c_char, c_int, c_int32_t, c_int64_t, c_intptr_t, c_loc, c_long, &
-                                        c_null_char, c_ptr, c_size_t
+use, intrinsic :: iso_c_binding, only : c_associated, c_char, c_f_pointer, c_int, c_int32_t, c_int64_t, c_intptr_t, c_loc, &
+                                        c_long, c_null_char, c_ptr, c_size_t
 use foresight_buffer, only : byte_buffer
 use penf, only : I4P, I8P
 
@@ -22,6 +22,7 @@ implicit none
 private
 public :: command_output
 public :: file_bytes
+public :: list_directory
 public :: publish_file
 public :: rename_file
 public :: sleep_ms
@@ -73,7 +74,50 @@ interface
    type(c_ptr), intent(in), value :: stream !< Stream.
    integer(c_int64_t)             :: offset !< Position, -1 on error.
    endfunction c_ftell64
+
+   function c_find_first_file(pattern, data) result(handle) bind(C, name='FindFirstFileA')
+   !< Win32 `HANDLE FindFirstFileA(LPCSTR lpFileName, LPWIN32_FIND_DATAA lpFindFileData)`.
+   import :: c_char, c_ptr
+   character(kind=c_char), intent(in)  :: pattern(*) !< Search pattern, null-terminated.
+   character(kind=c_char), intent(out) :: data(*)    !< WIN32_FIND_DATAA buffer (320 bytes).
+   type(c_ptr)                         :: handle     !< Search handle, or INVALID_HANDLE_VALUE.
+   endfunction c_find_first_file
+
+   function c_find_next_file(handle, data) result(ok) bind(C, name='FindNextFileA')
+   !< Win32 `BOOL FindNextFileA(HANDLE hFindFile, LPWIN32_FIND_DATAA lpFindFileData)`.
+   import :: c_char, c_int, c_ptr
+   type(c_ptr),            intent(in), value :: handle  !< Search handle.
+   character(kind=c_char), intent(out)       :: data(*) !< WIN32_FIND_DATAA buffer.
+   integer(c_int)                            :: ok      !< Nonzero while entries remain.
+   endfunction c_find_next_file
+
+   function c_find_close(handle) result(ok) bind(C, name='FindClose')
+   !< Win32 `BOOL FindClose(HANDLE hFindFile)`.
+   import :: c_int, c_ptr
+   type(c_ptr), intent(in), value :: handle !< Search handle.
+   integer(c_int)                 :: ok     !< Nonzero on success.
+   endfunction c_find_close
 #else
+   function c_opendir(name) result(dir) bind(C, name='opendir')
+   !< POSIX `DIR *opendir(const char *name)`.
+   import :: c_char, c_ptr
+   character(kind=c_char), intent(in) :: name(*) !< Directory path, null-terminated.
+   type(c_ptr)                        :: dir     !< Directory stream, null on error.
+   endfunction c_opendir
+
+   function c_readdir(dir) result(ent) bind(C, name='readdir')
+   !< POSIX `struct dirent *readdir(DIR *dirp)`.
+   import :: c_ptr
+   type(c_ptr), intent(in), value :: dir !< Directory stream.
+   type(c_ptr)                    :: ent !< Next entry, null at end or error.
+   endfunction c_readdir
+
+   function c_closedir(dir) result(ierr) bind(C, name='closedir')
+   !< POSIX `int closedir(DIR *dirp)`.
+   import :: c_int, c_ptr
+   type(c_ptr), intent(in), value :: dir  !< Directory stream.
+   integer(c_int)                 :: ierr !< 0 on success.
+   endfunction c_closedir
    function c_nanosleep(req, rem) result(ierr) bind(C, name='nanosleep')
    !< C `int nanosleep(const struct timespec *req, struct timespec *rem)`.
    import :: c_int, timespec
@@ -227,6 +271,97 @@ contains
       status = int(code, I4P)
    endif
    endsubroutine command_output
+
+   subroutine list_directory(path, entries, iostat)
+   !< List the entry names of directory `path` (excluding `.` and `..`) without invoking a shell, returning them in
+   !< `entries` terminated by `achar(0)` each. `iostat` is 0 on success and non-zero if `path` cannot be opened.
+   character(len=*),              intent(in)  :: path    !< Directory path (empty means `.`).
+   character(len=:), allocatable, intent(out) :: entries !< NUL-terminated entry names.
+   integer(I4P),                  intent(out) :: iostat  !< 0 on success, 1 on failure.
+   character(len=:), allocatable              :: folder  !< Cleaned path.
+   type(byte_buffer)                          :: acc     !< Accumulated entry names.
+#ifdef _WIN32
+   integer(I4P), parameter                    :: NAME_START = 45_I4P !< 1-based offset of cFileName in WIN32_FIND_DATAA.
+   integer(I4P), parameter                    :: MAX_NAME = 260_I4P  !< MAX_PATH.
+   character(kind=c_char)                     :: fdata(320)          !< WIN32_FIND_DATAA buffer.
+   type(c_ptr)                                :: handle              !< Search handle.
+   character(len=:), allocatable              :: pattern             !< `<folder>\*`.
+   integer(c_int)                             :: ok                  !< FindNextFileA/FindClose status.
+   integer(I4P)                               :: k, n                !< Counters.
+#else
+#ifdef __APPLE__
+   integer(I4P), parameter                    :: NAME_START = 22_I4P !< 1-based offset of d_name on macOS dirent.
+   integer(I4P), parameter                    :: MAX_NAME = 1024_I4P !< Max entry name length.
+#else
+   integer(I4P), parameter                    :: NAME_START = 20_I4P !< 1-based offset of d_name on Linux LP64 dirent.
+   integer(I4P), parameter                    :: MAX_NAME = 256_I4P  !< Max entry name length.
+#endif
+   type(c_ptr)                                :: dir                 !< Directory stream.
+   type(c_ptr)                                :: ent                 !< Current dirent pointer.
+   character(kind=c_char), pointer            :: raw(:)              !< Raw dirent bytes.
+   integer(c_int)                             :: ierr                !< closedir status.
+   integer(I4P)                               :: k, n                !< Counters.
+#endif
+
+   entries = ''
+   iostat = 1_I4P
+   folder = trim(path)
+   if (len(folder) == 0) folder = '.'
+#ifdef _WIN32
+   if (folder(len(folder):len(folder)) == '/' .or. folder(len(folder):len(folder)) == '\') then
+      pattern = folder//'*'
+   else
+      pattern = folder//'\*'
+   endif
+   handle = c_find_first_file(pattern//c_null_char, fdata)
+   if (.not. c_associated(handle) .or. transfer(handle, 0_c_intptr_t) == -1_c_intptr_t) return
+   iostat = 0_I4P
+   do
+      n = 0_I4P
+      do k = 1_I4P, MAX_NAME
+         if (fdata(NAME_START + k - 1_I4P) == c_null_char) exit
+         n = k
+      enddo
+      if (n > 0_I4P) then
+         block
+            character(len=n) :: name !< Entry name.
+            do k = 1_I4P, n
+               name(k:k) = fdata(NAME_START + k - 1_I4P)
+            enddo
+            if (name /= '.' .and. name /= '..') call acc%put(name//achar(0))
+         endblock
+      endif
+      ok = c_find_next_file(handle, fdata)
+      if (ok == 0_c_int) exit
+   enddo
+   ok = c_find_close(handle)
+#else
+   dir = c_opendir(folder//c_null_char)
+   if (.not. c_associated(dir)) return
+   iostat = 0_I4P
+   do
+      ent = c_readdir(dir)
+      if (.not. c_associated(ent)) exit
+      call c_f_pointer(ent, raw, [NAME_START + MAX_NAME])
+      n = 0_I4P
+      do k = 1_I4P, MAX_NAME
+         if (raw(NAME_START + k - 1_I4P) == c_null_char) exit
+         n = k
+      enddo
+      if (n > 0_I4P) then
+         block
+            character(len=n) :: name !< Entry name.
+            do k = 1_I4P, n
+               name(k:k) = raw(NAME_START + k - 1_I4P)
+            enddo
+            if (name /= '.' .and. name /= '..') call acc%put(name//achar(0))
+         endblock
+      endif
+   enddo
+   ierr = c_closedir(dir)
+#endif
+   entries = acc%to_string()
+   endsubroutine list_directory
 
    subroutine publish_file(unit, tmp, file, iostat, iomsg, bytes)
    !< Close `unit`, connected to `tmp`, and rename `tmp` over `file`; if the writes failed (`iostat` not 0 on entry) or

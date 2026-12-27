@@ -20,10 +20,10 @@
                                                 is the command that runs it, built with HDF5
 
 CHECKPOINT is a rank's file of MOTIOn's XH5F format; GHOSTS the ghost layers it holds. DUMP is written by
-scripts/mesh_dump.F90, built with the objects of a tests-*-hdf5 mode:
+scripts/mesh_dump.F90, built with the objects of any default tests-* mode (pure-Fortran HDFor, no -lhdf5):
 
-  fobis build --mode tests-gnu-hdf5 && gfortran -I exe/mod scripts/mesh_dump.F90 $(ls exe/obj/*.o | grep -v _test.o) \\
-      -L <hdf5 lib> -lhdf5 -lz -o mesh_dump
+  fobis build --mode tests-gnu && gfortran -I exe/mod scripts/mesh_dump.F90 $(ls exe/obj/*.o | grep -v _test.o) \\
+      -o mesh_dump
 
 Needs numpy and h5py.
 """

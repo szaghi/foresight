@@ -4,17 +4,18 @@ program foresight_mesh_test
 !<
 !< The mesh of the tests: the box [0, 1] x [0, 1] x [0, 1] as 2 x 2 x 2 blocks of 4 x 4 x 4 cells, the one at the origin
 !< refined into 8 (15 blocks, two levels), 2 ghost layers on every side. The same mesh is in the files of
-!< src/tests/mesh (make_fixtures.py), written by h5py as MOTIOn does, on two ranks: they are read when foresight is built
-!< with HDF5, refused with the reason otherwise. Run from the repository root.
+!< src/tests/mesh (make_fixtures.py), written by h5py as MOTIOn does, on two ranks, read via pure-Fortran HDFor.
+!< Additional checks write and read XH5F v1 checkpoints (multi-rank with empty rank, aliases, constants, units, levels,
+!< auto ghosts/null_axis, and single shared file rank=-1) and verify native `find_step`. Run from the repository root.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
 use, intrinsic :: iso_fortran_env, only : output_unit
-use foresight_mesh, only : mesh_object
+use foresight_mesh, only : BLOCK_UNIFORM, mesh_object
 use foresight_expression, only : symbols_object
 use foresight_mesh_fields, only : field_expression, line_field, slice_field
 use foresight_mesh_slice, only : mesh_line, mesh_plane
-use foresight_mesh_xh5f, only : rank_file, xh5f_object
+use foresight_mesh_xh5f, only : find_step, rank_file, STEP_LAST, xh5f_object
+use hdfor, only : hdf5_error, hdf5_file
 use penf, only : I4P, I8P, R8P
-use vtk_fortran_hdf5, only : is_hdf5_enabled
 
 implicit none
 integer(I4P), parameter       :: NG = 2_I4P     !< Ghost layers.
@@ -34,9 +35,11 @@ integer(I4P)                  :: layers(2, 3)   !< Their ghost layers.
 integer(I4P)                  :: window(2, 3)   !< Cells computed.
 type(mesh_object)             :: mesh           !< Mesh.
 type(mesh_object)             :: bad            !< A mesh with a fault.
-integer(I4P)                  :: iostat         !< Status.
-character(len=:), allocatable :: iomsg          !< Message.
-logical                       :: test_passed(48) !< Per-check outcome.
+integer(I4P)                  :: iostat          !< Status.
+character(len=:), allocatable :: iomsg           !< Message.
+logical                       :: test_passed(51) !< Per-check outcome.
+character(len=:), allocatable :: found_file      !< Checkpoint found by find_step.
+integer(I8P)                  :: found_step      !< Iteration found by find_step.
 real(R8P)                     :: q(8, 8, 8)     !< A field.
 real(R8P)                     :: lo(3), hi(3)   !< Corners.
 integer(I4P)                  :: g(2, 3)        !< Ghosts.
@@ -123,78 +126,73 @@ call bad%set_block(3_I4P, 'c', [4.0_R8P, 0.0_R8P, 0.0_R8P], [1.0_R8P, 1.0_R8P, 1
                    iostat=iostat, iomsg=iomsg)
 test_passed(16) = test_passed(16) .and. iostat /= 0_I4P .and. index(iomsg, 'no block 3 in a mesh of 2') > 0
 
-! MOTIOn's files: the same mesh on two ranks
+! MOTIOn's files: the same mesh on two ranks (always enabled via pure-Fortran HDFor)
 g = NG
-test_passed(17:24) = .true. ! without HDF5 the checks 19 to 24, 46 and 47 do not run
-test_passed(46:47) = .true.
+test_passed(17:24) = .false.
+test_passed(46:51) = .false.
 test_passed(17) = rank_file('a/b-000000007-proc000000.h5', 12_I4P) == 'a/b-000000007-proc000012.h5' .and. &
                   rank_file('a/b.h5', 1_I4P) == ''
 call files%open(FIXTURE, read_mesh, g, iostat=iostat, iomsg=iomsg)
-if (.not. is_hdf5_enabled) then
-   test_passed(18) = iostat /= 0_I4P .and. index(iomsg, 'foresight-gnu-hdf5') > 0
-   write(output_unit, '(A)') 'built without HDF5: the files are not read'
-else
-   test_passed(18) = iostat == 0_I4P .and. size(files%files) == 2
-   if (iostat /= 0_I4P) then
-      write(output_unit, '(A)') iomsg
-      error stop 'foresight_mesh_test: the fixture cannot be read'
-   endif
-   test_passed(19) = same_mesh(read_mesh, mesh) .and. read_mesh%iteration == 7_I8P .and. same(read_mesh%time, 0.125_R8P)
-   ! only what is asked for is loaded
-   allocate(wanted(size(read_mesh%blocks)))
-   wanted = .false.
-   wanted(3) = .true.
-   i = read_mesh%field_index('f')
-   j = read_mesh%field_index('h')
-   call files%load(read_mesh, [i], wanted, iostat, iomsg)
-   test_passed(20) = iostat == 0_I4P .and. allocated(read_mesh%blocks(3)%fields(i)%v) .and. &
-                     .not. allocated(read_mesh%blocks(3)%fields(j)%v) .and. .not. allocated(read_mesh%blocks(4)%fields(i)%v)
-   wanted = .true.
-   call files%load(read_mesh, [1_I4P, 2_I4P], wanted, iostat, iomsg)
-   test_passed(21) = iostat == 0_I4P .and. fixture_values(read_mesh)
-   ! what the file does not say, missing or wrong
-   call files%open(FIXTURE, bad, iostat=iostat, iomsg=iomsg)
-   test_passed(22) = iostat /= 0_I4P .and. index(iomsg, 'how many ghost layers') > 0
-   g = 1_I4P
-   call files%open(FIXTURE, bad, g, iostat=iostat, iomsg=iomsg)
-   test_passed(22) = test_passed(22) .and. iostat /= 0_I4P .and. index(iomsg, 'overlap') > 0
-   g = 3_I4P
-   call files%open(FIXTURE, bad, g, iostat=iostat, iomsg=iomsg)
-   test_passed(22) = test_passed(22) .and. iostat /= 0_I4P .and. index(iomsg, 'no two blocks touch') > 0
-   g = 4_I4P
-   call files%open(FIXTURE, bad, g, iostat=iostat, iomsg=iomsg)
-   test_passed(22) = test_passed(22) .and. iostat /= 0_I4P .and. index(iomsg, 'no interior') > 0
-   ! a 2D run on rectilinear blocks: its null axis must be given
-   g = 1_I4P
-   call files%open('src/tests/mesh/plane.h5', bad, g, iostat=iostat, iomsg=iomsg)
-   test_passed(23) = iostat /= 0_I4P .and. index(iomsg, 'one cell along z') > 0
-   call files%open('src/tests/mesh/plane.h5', bad, g, [.false., .false., .true.], iostat, iomsg)
-   test_passed(23) = test_passed(23) .and. iostat == 0_I4P .and. size(bad%blocks) == 1 .and. &
-                     all(bad%blocks(1)%cells == [3_I4P, 2_I4P, 1_I4P]) .and. same(bad%blocks(1)%hi(1), 6.0_R8P) .and. &
-                     bad%field_index('rho-u') == 1_I4P .and. ieee_is_nan(bad%time)
-   ! not a checkpoint
-   call files%open('src/tests/mesh/make_fixtures.py', bad, g, iostat=iostat, iomsg=iomsg)
-   test_passed(24) = iostat /= 0_I4P .and. index(iomsg, 'not an HDF5 file') > 0
-   call files%open('src/tests/mesh/none.h5', bad, g, iostat=iostat, iomsg=iomsg)
-   test_passed(24) = test_passed(24) .and. iostat /= 0_I4P .and. index(iomsg, 'no such file') > 0
-   ! a rank's file missing is an error, never a mesh with a hole: ranks 0 and 2 without 1, whichever is given
-   g = NG
-   call copy_file(FIXTURE, 'foresight_mesh_hole-000000007-proc000000.h5')
-   call copy_file(FIXTURE, 'foresight_mesh_hole-000000007-proc000002.h5')
-   call files%open('foresight_mesh_hole-000000007-proc000000.h5', bad, g, iostat=iostat, iomsg=iomsg)
-   test_passed(46) = iostat /= 0_I4P .and. index(iomsg, 'proc000001.h5: no such file: the checkpoint is incomplete') > 0
-   call files%open('foresight_mesh_hole-000000007-proc000002.h5', bad, g, iostat=iostat, iomsg=iomsg)
-   test_passed(46) = test_passed(46) .and. iostat /= 0_I4P .and. index(iomsg, 'incomplete') > 0
-   ! the last rank missing: only the XDMF file tells
-   call delete('foresight_mesh_hole-000000007-proc000002.h5')
-   call files%open('foresight_mesh_hole-000000007-proc000000.h5', bad, g, iostat=iostat, iomsg=iomsg)
-   test_passed(47) = iostat == 0_I4P
-   call copy_file('src/tests/mesh/two-000000007.xdmf', 'foresight_mesh_hole-000000007.xdmf')
-   call files%open('foresight_mesh_hole-000000007-proc000000.h5', bad, g, iostat=iostat, iomsg=iomsg)
-   test_passed(47) = test_passed(47) .and. iostat /= 0_I4P .and. index(iomsg, 'incomplete') > 0
-   call delete('foresight_mesh_hole-000000007-proc000000.h5')
-   call delete('foresight_mesh_hole-000000007.xdmf')
+test_passed(18) = iostat == 0_I4P .and. size(files%files) == 2
+if (iostat /= 0_I4P) then
+   write(output_unit, '(A)') iomsg
+   error stop 'foresight_mesh_test: the fixture cannot be read'
 endif
+test_passed(19) = same_mesh(read_mesh, mesh) .and. read_mesh%iteration == 7_I8P .and. same(read_mesh%time, 0.125_R8P)
+! only what is asked for is loaded
+allocate(wanted(size(read_mesh%blocks)))
+wanted = .false.
+wanted(3) = .true.
+i = read_mesh%field_index('f')
+j = read_mesh%field_index('h')
+call files%load(read_mesh, [i], wanted, iostat, iomsg)
+test_passed(20) = iostat == 0_I4P .and. allocated(read_mesh%blocks(3)%fields(i)%v) .and. &
+                  .not. allocated(read_mesh%blocks(3)%fields(j)%v) .and. .not. allocated(read_mesh%blocks(4)%fields(i)%v)
+wanted = .true.
+call files%load(read_mesh, [1_I4P, 2_I4P], wanted, iostat, iomsg)
+test_passed(21) = iostat == 0_I4P .and. fixture_values(read_mesh)
+! what the file does not say, missing or wrong
+call files%open(FIXTURE, bad, iostat=iostat, iomsg=iomsg)
+test_passed(22) = iostat /= 0_I4P .and. index(iomsg, 'how many ghost layers') > 0
+g = 1_I4P
+call files%open(FIXTURE, bad, g, iostat=iostat, iomsg=iomsg)
+test_passed(22) = test_passed(22) .and. iostat /= 0_I4P .and. index(iomsg, 'overlap') > 0
+g = 3_I4P
+call files%open(FIXTURE, bad, g, iostat=iostat, iomsg=iomsg)
+test_passed(22) = test_passed(22) .and. iostat /= 0_I4P .and. index(iomsg, 'no two blocks touch') > 0
+g = 4_I4P
+call files%open(FIXTURE, bad, g, iostat=iostat, iomsg=iomsg)
+test_passed(22) = test_passed(22) .and. iostat /= 0_I4P .and. index(iomsg, 'no interior') > 0
+! a 2D run on rectilinear blocks: its null axis must be given
+g = 1_I4P
+call files%open('src/tests/mesh/plane.h5', bad, g, iostat=iostat, iomsg=iomsg)
+test_passed(23) = iostat /= 0_I4P .and. index(iomsg, 'one cell along z') > 0
+call files%open('src/tests/mesh/plane.h5', bad, g, [.false., .false., .true.], iostat, iomsg)
+test_passed(23) = test_passed(23) .and. iostat == 0_I4P .and. size(bad%blocks) == 1 .and. &
+                  all(bad%blocks(1)%cells == [3_I4P, 2_I4P, 1_I4P]) .and. same(bad%blocks(1)%hi(1), 6.0_R8P) .and. &
+                  bad%field_index('rho-u') == 1_I4P .and. ieee_is_nan(bad%time)
+! not a checkpoint
+call files%open('src/tests/mesh/make_fixtures.py', bad, g, iostat=iostat, iomsg=iomsg)
+test_passed(24) = iostat /= 0_I4P .and. index(iomsg, 'not an HDF5 file') > 0
+call files%open('src/tests/mesh/none.h5', bad, g, iostat=iostat, iomsg=iomsg)
+test_passed(24) = test_passed(24) .and. iostat /= 0_I4P .and. index(iomsg, 'no such file') > 0
+! a rank's file missing is an error, never a mesh with a hole: ranks 0 and 2 without 1, whichever is given
+g = NG
+call copy_file(FIXTURE, 'foresight_mesh_hole-000000007-proc000000.h5')
+call copy_file(FIXTURE, 'foresight_mesh_hole-000000007-proc000002.h5')
+call files%open('foresight_mesh_hole-000000007-proc000000.h5', bad, g, iostat=iostat, iomsg=iomsg)
+test_passed(46) = iostat /= 0_I4P .and. index(iomsg, 'proc000001.h5: no such file: the checkpoint is incomplete') > 0
+call files%open('foresight_mesh_hole-000000007-proc000002.h5', bad, g, iostat=iostat, iomsg=iomsg)
+test_passed(46) = test_passed(46) .and. iostat /= 0_I4P .and. index(iomsg, 'incomplete') > 0
+! the last rank missing: only the XDMF file tells
+call delete('foresight_mesh_hole-000000007-proc000002.h5')
+call files%open('foresight_mesh_hole-000000007-proc000000.h5', bad, g, iostat=iostat, iomsg=iomsg)
+test_passed(47) = iostat == 0_I4P
+call copy_file('src/tests/mesh/two-000000007.xdmf', 'foresight_mesh_hole-000000007.xdmf')
+call files%open('foresight_mesh_hole-000000007-proc000000.h5', bad, g, iostat=iostat, iomsg=iomsg)
+test_passed(47) = test_passed(47) .and. iostat /= 0_I4P .and. index(iomsg, 'incomplete') > 0
+call delete('foresight_mesh_hole-000000007-proc000000.h5')
+call delete('foresight_mesh_hole-000000007.xdmf')
 
 ! slices: a linear field exact on every point, across the levels and on the faces between the blocks
 worst = 0.0_R8P
@@ -379,6 +377,17 @@ call slice_field(bad, '2*h', plane, iostat=iostat, iomsg=iomsg)
 if (test_passed(48)) test_passed(48) = iostat == 0_I4P .and. all(same(plane%values, 10.0_R8P))
 call line_field(bad, 'h', line, [0.5_R8P, 0.5_R8P, 0.0_R8P], [7.5_R8P, 7.5_R8P, 0.0_R8P], iostat=iostat, iomsg=iomsg)
 if (test_passed(48)) test_passed(48) = iostat == 0_I4P .and. all(abs(line%values - 5.0_R8P) <= 1.0e-14_R8P)
+
+! XH5F v1 multi-rank (with an empty rank, auto ghosts/null_axis, constants, level, units, field alias)
+test_passed(49) = check_xh5f_v1_multirank()
+! XH5F v1 single shared file (rank == -1)
+test_passed(50) = check_xh5f_v1_shared()
+! find_step: finds fixture natively (without ls -1) and fails cleanly on missing directory
+call find_step('src/tests/mesh/two', STEP_LAST, found_file, found_step, iostat, iomsg)
+test_passed(51) = iostat == 0_I4P .and. found_step == 7_I8P .and. &
+                  trim(found_file) == 'src/tests/mesh/two-000000007-proc000000.h5'
+call find_step('src/tests/mesh/does_not_exist_dir/run', STEP_LAST, found_file, found_step, iostat, iomsg)
+test_passed(51) = test_passed(51) .and. iostat /= 0_I4P .and. index(iomsg, 'cannot open directory') > 0
 
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'
@@ -708,4 +717,184 @@ contains
       enddo
    enddo
    endfunction fixture_values
+
+   function check_xh5f_v1_multirank() result(yes)
+   !< Write a 3-rank XH5F v1 checkpoint (rank 0: 1 block with alias, rank 1: empty, rank 2: 1 block),
+   !< open without giving ghosts or null_axis, and verify metadata, constants, levels, units, and values.
+   logical                       :: yes
+   type(hdf5_file)               :: h5
+   type(hdf5_error)              :: err
+   type(xh5f_object)             :: ckpt
+   type(mesh_object)             :: m
+   real(R8P)                     :: a(6, 6, 3)
+   integer(I4P)                  :: ios
+   character(len=:), allocatable :: msg
+   logical                       :: want(2)
+   integer(I4P)                  :: fidx, ic, jc, kc
+
+   yes = .false.
+   block
+      character(len=*), parameter :: P0 = 'foresight_v1-000000012-proc000000.h5'
+      character(len=*), parameter :: P1 = 'foresight_v1-000000012-proc000001.h5'
+      character(len=*), parameter :: P2 = 'foresight_v1-000000012-proc000002.h5'
+      integer(I4P) :: g_arr(2, 3, 1)
+      real(R8P)    :: o_arr(3, 1), d_arr(3, 1)
+      integer(I8P) :: c_arr(3, 1)
+
+      g_arr = 1_I4P
+      c_arr(:, 1) = [6_I8P, 6_I8P, 3_I8P]
+      d_arr(:, 1) = [0.25_R8P, 0.25_R8P, 1.0_R8P]
+
+      ! Rank 0: block b0 on [0, 1] x [0, 1] with field rho stored under alias dataset 'alt_rho'
+      call h5%create(P0, err)
+      if (err%failed()) return
+      call h5%write('/xh5f/version', 1_I4P, err)
+      call h5%write('/xh5f/time', 2.5_R8P, err)
+      call h5%write('/xh5f/time_iteration', 12_I8P, err)
+      call h5%write('/xh5f/rank', 0_I4P, err)
+      call h5%write('/xh5f/ranks', 3_I4P, err)
+      call h5%write('/xh5f/null_axes', [0_I4P, 0_I4P, 1_I4P], err)
+      call h5%write('/xh5f/constants/name', [character(len=8) :: 'gamma', 'R'], err)
+      call h5%write('/xh5f/constants/value', [1.4_R8P, 287.0_R8P], err)
+      call h5%write('/xh5f/fields/name', [character(len=8) :: 'rho'], err)
+      call h5%write('/xh5f/fields/center', [character(len=8) :: 'Cell'], err)
+      call h5%write('/xh5f/fields/components', [1_I4P], err)
+      call h5%write('/xh5f/fields/unit', [character(len=8) :: 'kg/m3'], err)
+      call h5%write('/xh5f/fields/alias/block', [character(len=8) :: 'b0'], err)
+      call h5%write('/xh5f/fields/alias/field', [character(len=8) :: 'rho'], err)
+      call h5%write('/xh5f/fields/alias/dataset', [character(len=12) :: 'alt_rho'], err)
+      o_arr(:, 1) = [-0.25_R8P, -0.25_R8P, -1.0_R8P]
+      call h5%write('/xh5f/blocks/name', [character(len=8) :: 'b0'], err)
+      call h5%write('/xh5f/blocks/kind', [BLOCK_UNIFORM], err)
+      call h5%write('/xh5f/blocks/level', [2_I4P], err)
+      call h5%write('/xh5f/blocks/cells', c_arr, err)
+      call h5%write('/xh5f/blocks/ghosts', g_arr, err)
+      call h5%write('/xh5f/blocks/origin', o_arr, err)
+      call h5%write('/xh5f/blocks/spacing', d_arr, err)
+      do kc = 1_I4P, 3_I4P
+         do jc = 1_I4P, 6_I4P
+            do ic = 1_I4P, 6_I4P
+               a(ic, jc, kc) = real(ic + 10_I4P * jc + 100_I4P * kc, R8P)
+            enddo
+         enddo
+      enddo
+      call h5%write('/alt_rho', a, err)
+      call h5%close(err)
+      if (err%failed()) return
+
+      ! Rank 1: empty (no blocks on this rank)
+      call h5%create(P1, err)
+      if (err%failed()) return
+      call h5%write('/xh5f/version', 1_I4P, err)
+      call h5%write('/xh5f/time', 2.5_R8P, err)
+      call h5%write('/xh5f/time_iteration', 12_I8P, err)
+      call h5%write('/xh5f/rank', 1_I4P, err)
+      call h5%write('/xh5f/ranks', 3_I4P, err)
+      call h5%write('/xh5f/null_axes', [0_I4P, 0_I4P, 1_I4P], err)
+      call h5%close(err)
+      if (err%failed()) return
+
+      ! Rank 2: block b1 on [1, 2] x [0, 1]
+      call h5%create(P2, err)
+      if (err%failed()) return
+      call h5%write('/xh5f/version', 1_I4P, err)
+      call h5%write('/xh5f/time', 2.5_R8P, err)
+      call h5%write('/xh5f/time_iteration', 12_I8P, err)
+      call h5%write('/xh5f/rank', 2_I4P, err)
+      call h5%write('/xh5f/ranks', 3_I4P, err)
+      call h5%write('/xh5f/null_axes', [0_I4P, 0_I4P, 1_I4P], err)
+      o_arr(:, 1) = [0.75_R8P, -0.25_R8P, -1.0_R8P]
+      call h5%write('/xh5f/blocks/name', [character(len=8) :: 'b1'], err)
+      call h5%write('/xh5f/blocks/kind', [BLOCK_UNIFORM], err)
+      call h5%write('/xh5f/blocks/level', [3_I4P], err)
+      call h5%write('/xh5f/blocks/cells', c_arr, err)
+      call h5%write('/xh5f/blocks/ghosts', g_arr, err)
+      call h5%write('/xh5f/blocks/origin', o_arr, err)
+      call h5%write('/xh5f/blocks/spacing', d_arr, err)
+      call h5%write('/b1-rho', 2.0_R8P * a, err)
+      call h5%close(err)
+      if (err%failed()) return
+
+      ! Open without ghosts or null_axis: XH5F v1 header supplies everything
+      call ckpt%open(P0, m, iostat=ios, iomsg=msg)
+      if (ios == 0_I4P) then
+         want = .true.
+         fidx = m%field_index('rho')
+         call ckpt%load(m, [fidx], want, ios, msg)
+      endif
+      if (ios == 0_I4P) then
+         yes = size(ckpt%files) == 3 .and. size(m%blocks) == 2 .and. m%iteration == 12_I8P .and. &
+               same(m%time, 2.5_R8P) .and. all(m%null_axis .eqv. [.false., .false., .true.]) .and. &
+               m%blocks(1)%level == 2_I4P .and. m%blocks(2)%level == 3_I4P .and. &
+               trim(m%field_units(1)) == 'kg/m3' .and. size(m%constant_names) == 2 .and. &
+               same(m%constant_values(1), 1.4_R8P) .and. all(same(m%blocks(1)%fields(1)%v, a)) .and. &
+               all(same(m%blocks(2)%fields(1)%v, 2.0_R8P * a))
+      else
+         write(output_unit, '(A)') 'check_xh5f_v1_multirank: '//msg
+      endif
+      call delete(P0)
+      call delete(P1)
+      call delete(P2)
+   endblock
+   endfunction check_xh5f_v1_multirank
+
+   function check_xh5f_v1_shared() result(yes)
+   !< Write a single shared XH5F v1 file (rank == -1) with 2 blocks and verify automatic open & load.
+   logical                       :: yes
+   type(hdf5_file)               :: h5
+   type(hdf5_error)              :: err
+   type(xh5f_object)             :: ckpt
+   type(mesh_object)             :: m
+   real(R8P)                     :: a(4, 4, 4)
+   integer(I4P)                  :: ios
+   character(len=:), allocatable :: msg
+   logical                       :: want(2)
+   integer(I4P)                  :: g_arr(2, 3, 2)
+   real(R8P)                     :: o_arr(3, 2), d_arr(3, 2)
+   integer(I8P)                  :: c_arr(3, 2)
+   character(len=*), parameter   :: PS = 'foresight_v1_shared.h5'
+
+   yes = .false.
+   g_arr = 0_I4P
+   c_arr = 4_I8P
+   d_arr = 0.25_R8P
+   o_arr(:, 1) = [0.0_R8P, 0.0_R8P, 0.0_R8P]
+   o_arr(:, 2) = [1.0_R8P, 0.0_R8P, 0.0_R8P]
+   a = 3.25_R8P
+
+   call h5%create(PS, err)
+   if (err%failed()) return
+   call h5%write('/xh5f/version', 1_I4P, err)
+   call h5%write('/xh5f/time', 1.0_R8P, err)
+   call h5%write('/xh5f/time_iteration', 5_I8P, err)
+   call h5%write('/xh5f/rank', -1_I4P, err)
+   call h5%write('/xh5f/ranks', 4_I4P, err)
+   call h5%write('/xh5f/null_axes', [0_I4P, 0_I4P, 0_I4P], err)
+   call h5%write('/xh5f/fields/name', [character(len=4) :: 'p'], err)
+   call h5%write('/xh5f/blocks/name', [character(len=4) :: 's0', 's1'], err)
+   call h5%write('/xh5f/blocks/kind', [BLOCK_UNIFORM, BLOCK_UNIFORM], err)
+   call h5%write('/xh5f/blocks/level', [0_I4P, 0_I4P], err)
+   call h5%write('/xh5f/blocks/cells', c_arr, err)
+   call h5%write('/xh5f/blocks/ghosts', g_arr, err)
+   call h5%write('/xh5f/blocks/origin', o_arr, err)
+   call h5%write('/xh5f/blocks/spacing', d_arr, err)
+   call h5%write('/s0-p', a, err)
+   call h5%write('/s1-p', 2.0_R8P * a, err)
+   call h5%close(err)
+   if (err%failed()) return
+
+   call ckpt%open(PS, m, iostat=ios, iomsg=msg)
+   if (ios == 0_I4P) then
+      want = .true.
+      call ckpt%load(m, [1_I4P], want, ios, msg)
+   endif
+   if (ios == 0_I4P) then
+      yes = size(ckpt%files) == 1 .and. size(m%blocks) == 2 .and. m%iteration == 5_I8P .and. &
+            same(m%time, 1.0_R8P) .and. all(same(m%blocks(1)%fields(1)%v, a)) .and. &
+            all(same(m%blocks(2)%fields(1)%v, 2.0_R8P * a))
+   else
+      write(output_unit, '(A)') 'check_xh5f_v1_shared: '//msg
+   endif
+   call delete(PS)
+   endfunction check_xh5f_v1_shared
 endprogram foresight_mesh_test
