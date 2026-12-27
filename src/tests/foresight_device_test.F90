@@ -2,8 +2,9 @@
 module foresight_device_test_svg
 !< foresight_device_test_svg, the SVG device of foresight_device_test, each primitive counted: a device of a program's,
 !< as a caller of `figure_object%draw` writes one.
-use foresight, only : axes_view, I4P, R8P
+use foresight_backend, only : axes_view
 use foresight_backend_svg, only : backend_svg
+use penf, only : I4P, R8P
 
 implicit none
 private
@@ -330,7 +331,8 @@ endmodule foresight_device_test_svg
 
 module foresight_device_test_min
 !< Minimal concrete `backend_object` subclass implementing ONLY the 10 deferred core primitives.
-use foresight, only : backend_object, I4P, R8P
+use foresight_backend, only : backend_object
+use penf, only : I4P, R8P
 
 implicit none
 private
@@ -465,7 +467,12 @@ program foresight_device_test
 !< made by the test, which runs itself there and then removes it; the logs the gallery's pretend solver writes first
 !< (`docs/examples/src/solver.f90`: `run.dat`, `run.csv`) are written by the test. A script that fails is listed and
 !< counted.
-use foresight, only : figure_object, I4P, R8P, script_object
+! Import specific modules rather than the umbrella `foresight` module: in nvfortran 26.9 (`-O0 -g`),
+! loading the full umbrella `foresight.mod` in a translation unit that also defines modules
+! (`foresight_device_test_svg`, `foresight_device_test_min`) intermittently crashes `fort1` with signal 11.
+use foresight_figure, only : figure_object
+use foresight_script, only : script_object
+use penf, only : I4P, R8P
 use foresight_device_test_min, only : minimal_backend
 use foresight_device_test_svg, only : counting_svg, NPRIMS, PRIMS
 
