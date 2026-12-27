@@ -2432,3 +2432,18 @@ streamlines (`trace_streamlines_even`) over a cylinder wake with strict solid-bo
 <<< @/examples/snippets/cb_streamlines-streamlines.f90{fortran}
 
 <Plot name="cb_streamlines" svg :width="640" :height="380" />
+
+### 3D Q-criterion isosurface with Blinn-Phong and SSAO
+
+Extract a 3D `q_criterion(u, v, w)` isosurface colored by `vorticity(u, v, w)` with `isosurface_object%extract_mesh`
+and render it headlessly on the CPU with `scene3d_object`. See [3D CFD & Rendering](/guide/cfd-3d).
+
+![Headless 3D Taylor-Green Q-criterion isosurface colored by vorticity](/examples/cb_q_isosurface.png)
+
+### 3D RK4 Bishop-frame streamtubes
+
+Integrate 3D streamlines through a swirling vortex core with `trace_streamlines_3d`, sweep smooth parallel-transport
+tubes via `streamlines_to_tubes`, and render headlessly with SSAO and 2×2 SSAA. See
+[3D CFD & Rendering](/guide/cfd-3d).
+
+![Headless 3D helical vortex streamtubes colored by speed](/examples/cb_streamtubes_3d.png)

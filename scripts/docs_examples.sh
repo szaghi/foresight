@@ -141,7 +141,7 @@ for src in "$ex"/anim/*.gp; do
 done
 
 # plots: the washi ones as they are, the night ones with -dark before the extension
-find "$run_dir" -maxdepth 1 \( -name '*.svg' -o -name '*.html' -o -name '*.pdf' -o -name '*.tex' \) -exec cp {} "$public/" \;
+find "$run_dir" -maxdepth 1 \( -name '*.svg' -o -name '*.html' -o -name '*.pdf' -o -name '*.tex' -o -name '*.png' \) -exec cp {} "$public/" \;
 for f in "$dark_dir"/*.svg "$dark_dir"/*.html; do
   [ -e "$f" ] || continue
   b=$(basename "$f"); cp "$f" "$public/${b%.*}-dark.${b##*.}"

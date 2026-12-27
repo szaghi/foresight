@@ -42,4 +42,29 @@ call q_iso%write_vtp('q_criterion.vtp', iostat, iomsg, format='binary')
 - **`detect_bow_band`**: meridian-plane outermost strong shock detection with a 7-column running median along $x$ and cylindrical band mask for camera-azimuth wedge cutaways.
 - **`revolve_slice`**: axisymmetric `(x, r) -> (x, y, z)` revolution with linear radial interpolation for transient 3D shock rendering from meridian slices.
 
+## Headless OpenMP-Tiled 3D Mesh Rasterizer
+
+`scene3d_object` (`foresight_render3d`, re-exported by `foresight`) renders multi-million-triangle CFD scenes (STL bodies, Q-criterion isosurfaces, oblique/ortho slices, 3D streamtubes) headlessly on the CPU to standalone PNG (`sc%save`) or `figure_object` panels (`sc%embed_in_figure`):
+
+- **Perspective & orthographic cameras (`camera3d_object`)** with view-space near-plane clipping.
+- **Deterministic 32×32 screen-space tile binning** in ascending triangle order for **100% bit-identical output across OpenMP thread counts** (1, 8, 16 threads).
+- **Deferred FP32 tile rasterization + studio Blinn-Phong lighting + deterministic SSAO** cavity darkening and optional 2×2 supersampling (`ssaa=.true.`).
+- **Declarative `scene { ... }` DSL** (per decision D4), usable directly from `.gp` scripts via `script_object` or `run_scene_dsl`:
+
+```gnuplot
+scene {
+   size 1280, 720
+   background '#ffffff'
+   ssao on
+   camera pos 12.5,-9.5,7.5 focal 3.14,3.14,3.14 up 0,0,1 fov 32
+   surface 'body.stl' color '#5a5a5a' specular 0.4
+   isosurface mesh 'run.vti' field 'q_criterion(u,v,w)' level 0.22 color_field 'vorticity(u,v,w)' palette 'viridis'
+   output 'q_wake.png'
+}
+```
+
+![Headless 3D Taylor-Green Q-criterion isosurface colored by vorticity](/examples/cb_q_isosurface.png)
+
+![Headless 3D helical vortex streamtubes colored by speed](/examples/cb_streamtubes_3d.png)
+
 See also [Simulation Meshes](/guide/mesh) for `mesh_object` loading and derived field operators (`q_criterion`, `lambda2`, `omega_criterion`, `vorticity`, `helicity`), and [Optical Flow Visualization](/guide/optical) for 2D/3D line-of-sight shadowgraph, schlieren, and interferogram rendering.

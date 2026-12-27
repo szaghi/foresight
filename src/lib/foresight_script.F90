@@ -31,6 +31,7 @@ use foresight_markdown, only : markdown_builder
 use foresight_format, only : c_real, decimal_of, decimal_str, fixed, format_check, format_decimal, gnuplot_real, int_str, &
                              real_from_decimal
 use foresight_readout, only : readout_check
+use foresight_render3d, only : run_scene_dsl
 use foresight_png, only : png_base64
 use foresight_sys, only : command_output, sleep_ms
 use foresight_time, only : strptime, time_format_check
@@ -851,6 +852,9 @@ contains
       else
          self%loop_signal = merge(1_I4P, 2_I4P, command == 'break')
       endif
+      return
+   case ('scene')
+      call run_scene_dsl(statement, iostat, iomsg)
       return
    endselect
    ! gnuplot 6.0's `voxel(x,y,z) = value`, not a function definition

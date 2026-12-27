@@ -1,0 +1,1570 @@
+!< foresight_render3d, headless OpenMP-tiled 3D Z-buffer mesh rasterizer (Blinn-Phong + SSAO + 2x2 SSAA) and scene DSL.
+module foresight_render3d
+!< foresight_render3d, headless OpenMP-tiled 3D Z-buffer mesh rasterizer (Blinn-Phong + SSAO + 2x2 SSAA) and scene DSL.
+!<
+!< Renders multi-million-triangle CFD scenes (STL bodies, Q-criterion isosurfaces, oblique/ortho slices, 3D streamtubes)
+!< headlessly on CPU to standalone PNG (`png_write`) or `figure_object` panels (`embed_in_figure`) with zero OpenGL/EGL:
+!< - Perspective and orthographic cameras (`camera3d_object`) with view-space near-plane clipping.
+!< - Deterministic 32x32 screen-space tile binning in ascending triangle order (100% bit-identical across 1..N threads).
+!< - Deferred tile rasterization in FP32 (`R4P`) with perspective-correct depth, smooth normals, and colormap LUTs.
+!< - Studio Blinn-Phong lighting (key + fill + rim) + deterministic hemisphere Screen-Space Ambient Occlusion (SSAO).
+!< - Optional 2x2 supersampling anti-aliasing (SSAA).
+!< - Exposes linear view-space depth buffer `zbuf` and camera basis for seamless Z-buffer interop with direct volume
+!<   raycasting (`foresight_volume_render`, step 6.4).
+!< - Declarative `scene { ... }` DSL (`run_scene_dsl`, per #16 decision D4) wired into `foresight_script`.
+use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
+use foresight_figure, only : figure_object
+use foresight_format, only : int_str, real_from_decimal
+use foresight_io_vtk, only : is_vtk_file, read_vtk
+use foresight_isosurface, only : isosurface_object
+use foresight_mesh, only : mesh_object
+use foresight_mesh_fields, only : slice_field, slice_oblique_field
+use foresight_mesh_slice, only : mesh_oblique_plane, mesh_plane
+use foresight_mesh_xh5f, only : STEP_LAST, xh5f_object
+use foresight_palette, only : gnuplot_color, palette_object, palette_words
+use foresight_png, only : png_write
+use foresight_surface, only : surface_object
+use foresight_volume, only : oblique_to_mesh, plane_to_mesh
+use penf, only : I4P, R4P, R8P
+#ifdef _OPENMP
+use omp_lib, only : omp_get_max_threads
+#endif
+
+implicit none
+private
+public :: camera3d_object
+public :: material3d_object
+public :: mesh3d_item
+public :: parse_hex_rgb
+public :: run_scene_dsl
+public :: scene3d_object
+
+integer(I4P), parameter :: TILE_SIZE = 32_I4P !< Screen tile size in pixels (L1-cache resident).
+real(R8P),    parameter :: PI_R8     = acos(-1.0_R8P)
+real(R4P),    parameter :: Z_INF     = 1.0e30_R4P !< Empty Z-buffer sentinel.
+
+type :: camera3d_object
+   !< Perspective or orthographic 3D camera.
+   real(R8P) :: position(3)  = [3.0_R8P, -3.0_R8P, 2.0_R8P] !< Eye position in world space.
+   real(R8P) :: focal(3)     = [0.0_R8P,  0.0_R8P, 0.0_R8P] !< Look-at target in world space.
+   real(R8P) :: up(3)        = [0.0_R8P,  0.0_R8P, 1.0_R8P] !< World up hint vector.
+   real(R8P) :: fov_deg      = 30.0_R8P  !< Vertical field of view [deg] (perspective).
+   logical   :: orthographic = .false.   !< Orthographic projection if `.true.`.
+   real(R8P) :: ortho_scale  = 0.0_R8P   !< Vertical half-height in world units (<=0: auto from focal distance & fov).
+   real(R8P) :: near_plane   = 0.0_R8P   !< Near clip distance (>0; <=0: auto `1e-3 * dist`).
+   real(R8P) :: far_plane    = 0.0_R8P   !< Far clip distance (<=0: auto `1e3 * dist`).
+   ! Cached orthonormal camera basis (populated by `compute_basis`)
+   real(R8P) :: right(3)     = [1.0_R8P, 0.0_R8P, 0.0_R8P]
+   real(R8P) :: cam_up(3)    = [0.0_R8P, 0.0_R8P, 1.0_R8P]
+   real(R8P) :: forward(3)   = [0.0_R8P, 1.0_R8P, 0.0_R8P]
+   real(R8P) :: eff_near     = 1.0e-3_R8P
+   real(R8P) :: eff_far      = 1.0e3_R8P
+   real(R8P) :: eff_ortho    = 1.0_R8P
+   contains
+      procedure, pass(self) :: compute_basis !< Build orthonormal `(right, cam_up, forward)` and clip planes.
+endtype camera3d_object
+
+type :: material3d_object
+   !< Blinn-Phong material with optional 256-entry colormap LUT for scalar-colored surfaces.
+   real(R4P) :: color(3)    = [0.72_R4P, 0.72_R4P, 0.74_R4P] !< Base RGB color (`0..1`).
+   real(R4P) :: ambient     = 0.28_R4P !< Ambient reflection coefficient.
+   real(R4P) :: diffuse     = 0.68_R4P !< Diffuse reflection coefficient.
+   real(R4P) :: specular    = 0.25_R4P !< Specular highlight intensity.
+   real(R4P) :: shininess   = 32.0_R4P !< Blinn-Phong specular exponent.
+   logical   :: use_scalar  = .false.  !< Map per-vertex scalar through `lut`.
+   real(R4P) :: clim(2)     = [0.0_R4P, 1.0_R4P] !< Scalar colormap range `[vmin, vmax]`.
+   real(R4P) :: lut(3, 0:255) = 0.7_R4P !< Precomputed 256-color RGB LUT (`0..1`).
+   logical   :: two_sided   = .true.   !< Flip normal toward viewer for open isosurfaces/slices.
+endtype material3d_object
+
+type :: mesh3d_item
+   !< One indexed triangle mesh + material inside a 3D scene.
+   integer(I4P)                  :: n_vertices  = 0_I4P
+   integer(I4P)                  :: n_triangles = 0_I4P
+   real(R4P),        allocatable :: vertices(:,:)  !< World positions `(3, nv)`.
+   real(R4P),        allocatable :: normals(:,:)   !< Unit world normals `(3, nv)`.
+   integer(I4P),     allocatable :: triangles(:,:) !< 1-based vertex indices `(3, nt)`.
+   real(R4P),        allocatable :: scalars(:)     !< Optional per-vertex scalar `(nv)`.
+   type(material3d_object)       :: mat
+endtype mesh3d_item
+
+type :: proj_tris_soa
+   !< Structure-of-Arrays for near-clipped, screen-projected triangles (L1/L2 cache friendly).
+   integer(I4P)              :: n = 0_I4P
+   integer(I4P)              :: cap = 0_I4P
+   real(R4P),    allocatable :: sx0(:), sy0(:), sx1(:), sy1(:), sx2(:), sy2(:)
+   real(R4P),    allocatable :: iz0(:), iz1(:), iz2(:) !< `1 / z_view` (or `z_view` if ortho).
+   real(R4P),    allocatable :: n0x(:), n0y(:), n0z(:), n1x(:), n1y(:), n1z(:), n2x(:), n2y(:), n2z(:)
+   real(R4P),    allocatable :: s0(:), s1(:), s2(:)    !< Per-vertex scalar (if scalar-colored).
+   real(R4P),    allocatable :: inv_area(:)            !< `1 / (2 * signed screen area)`.
+   integer(I4P), allocatable :: tx0(:), tx1(:), ty0(:), ty1(:) !< Overlapping tile range.
+   integer(I4P), allocatable :: mat_id(:)              !< 1-based material index.
+endtype proj_tris_soa
+
+type :: scene3d_object
+   !< Complete headless 3D CFD scene (camera, lights, triangle meshes, SSAO/SSAA settings).
+   integer(I4P)                    :: width  = 1280_I4P !< Output image width [px].
+   integer(I4P)                    :: height = 720_I4P  !< Output image height [px].
+   real(R4P)                       :: background(3) = [1.0_R4P, 1.0_R4P, 1.0_R4P] !< Background RGB (`0..1`).
+   logical                         :: ssao = .true.     !< Enable Screen-Space Ambient Occlusion.
+   real(R4P)                       :: ssao_radius = 0.0_R4P !< SSAO world radius (<=0: auto from scene extent).
+   real(R4P)                       :: ssao_strength = 0.55_R4P !< SSAO darkening weight (`0..1`).
+   logical                         :: ssaa = .false.    !< Enable 2x2 supersampling anti-aliasing.
+   type(camera3d_object)           :: camera
+   integer(I4P)                    :: n_meshes = 0_I4P
+   type(mesh3d_item),  allocatable :: meshes(:)
+   ! Last rendered G-buffer (exposed for volume raycaster Z-buffer interop in step 6.4)
+   real(R4P),          allocatable :: last_zbuf(:,:)    !< Linear view-space depth `(W, H)` (`Z_INF` on bg).
+   real(R4P),          allocatable :: last_rgb(:,:,:)   !< Opaque shaded RGB `(3, W, H)` in `0..1`.
+   contains
+      procedure, pass(self) :: free            !< Release all meshes and cached buffers.
+      procedure, pass(self) :: init            !< Configure canvas size, background, SSAO, SSAA.
+      procedure, pass(self) :: set_camera      !< Set camera position, focal point, up vector, FOV/ortho.
+      procedure, pass(self) :: add_surface     !< Add an opaque STL `surface_object` mesh.
+      procedure, pass(self) :: add_isosurface  !< Add an `isosurface_object` (solid or scalar-colored).
+      procedure, pass(self) :: add_plane       !< Add an axis-aligned `mesh_plane` as a colored 3D sheet.
+      procedure, pass(self) :: add_oblique     !< Add an arbitrary `mesh_oblique_plane` as a colored 3D sheet.
+      procedure, pass(self) :: render_opaque   !< Rasterize opaque meshes into `rgb(3,w,h)` and `zbuf(w,h)`.
+      procedure, pass(self) :: render          !< Render full scene into 8-bit `rgba(4, width, height)`.
+      procedure, pass(self) :: save            !< Render scene and write standalone PNG via `png_write`.
+      procedure, pass(self) :: embed_in_figure !< Render scene and embed into a `figure_object` panel.
+endtype scene3d_object
+
+contains
+   pure subroutine compute_basis(self)
+   !< Compute orthonormal camera basis `(right, cam_up, forward)` and effective clip planes.
+   class(camera3d_object), intent(inout) :: self !< Camera.
+   real(R8P)                             :: d(3), dist, r(3), nrm, fov_rad !< Scratch.
+
+   d = self%focal - self%position
+   dist = sqrt(dot_product(d, d))
+   if (dist <= 1.0e-30_R8P) then
+      self%forward = [0.0_R8P, 1.0_R8P, 0.0_R8P]
+      dist = 1.0_R8P
+   else
+      self%forward = d / dist
+   endif
+
+   r = cross3_r8(self%forward, self%up)
+   nrm = sqrt(dot_product(r, r))
+   if (nrm <= 1.0e-12_R8P) then
+      if (abs(self%forward(3)) < 0.9_R8P) then
+         r = cross3_r8(self%forward, [0.0_R8P, 0.0_R8P, 1.0_R8P])
+      else
+         r = cross3_r8(self%forward, [0.0_R8P, 1.0_R8P, 0.0_R8P])
+      endif
+      nrm = sqrt(dot_product(r, r))
+   endif
+   self%right = r / max(nrm, 1.0e-30_R8P)
+   self%cam_up = cross3_r8(self%right, self%forward)
+   self%cam_up = self%cam_up / max(sqrt(dot_product(self%cam_up, self%cam_up)), 1.0e-30_R8P)
+
+   if (self%near_plane > 0.0_R8P) then
+      self%eff_near = self%near_plane
+   else
+      self%eff_near = max(1.0e-4_R8P, 1.0e-3_R8P * dist)
+   endif
+   if (self%far_plane > self%eff_near) then
+      self%eff_far = self%far_plane
+   else
+      self%eff_far = max(1.0e3_R8P, 1.0e3_R8P * dist)
+   endif
+   fov_rad = min(max(self%fov_deg, 1.0_R8P), 170.0_R8P) * PI_R8 / 180.0_R8P
+   if (self%ortho_scale > 0.0_R8P) then
+      self%eff_ortho = self%ortho_scale
+   else
+      self%eff_ortho = dist * tan(0.5_R8P * fov_rad)
+   endif
+   endsubroutine compute_basis
+
+   pure subroutine free(self)
+   !< Release all scene meshes and cached G-buffers.
+   class(scene3d_object), intent(inout) :: self !< Scene.
+
+   self%n_meshes = 0_I4P
+   if (allocated(self%meshes)) deallocate(self%meshes)
+   if (allocated(self%last_zbuf)) deallocate(self%last_zbuf)
+   if (allocated(self%last_rgb)) deallocate(self%last_rgb)
+   endsubroutine free
+
+   subroutine init(self, width, height, background, ssao, ssao_radius, ssao_strength, ssaa)
+   !< Initialize scene canvas dimensions, background color, SSAO, and 2x2 SSAA options.
+   class(scene3d_object), intent(inout)        :: self          !< Scene.
+   integer(I4P),          intent(in), optional :: width, height !< Output resolution [px] (default `1280x720`).
+   character(len=*),      intent(in), optional :: background    !< Hex/named background color (default `'#ffffff'`).
+   logical,               intent(in), optional :: ssao          !< Enable SSAO (default `.true.`).
+   real(R8P),             intent(in), optional :: ssao_radius   !< World-space SSAO radius (<=0 auto).
+   real(R8P),             intent(in), optional :: ssao_strength !< SSAO strength `0..1` (default `0.55`).
+   logical,               intent(in), optional :: ssaa          !< Enable 2x2 SSAA (default `.false.`).
+
+   call self%free()
+   self%width = 1280_I4P ; if (present(width)) self%width = max(width, 1_I4P)
+   self%height = 720_I4P ; if (present(height)) self%height = max(height, 1_I4P)
+   self%background = [1.0_R4P, 1.0_R4P, 1.0_R4P]
+   if (present(background)) self%background = parse_hex_rgb(background)
+   self%ssao = .true. ; if (present(ssao)) self%ssao = ssao
+   self%ssao_radius = 0.0_R4P ; if (present(ssao_radius)) self%ssao_radius = real(max(ssao_radius, 0.0_R8P), R4P)
+   self%ssao_strength = 0.55_R4P
+   if (present(ssao_strength)) self%ssao_strength = real(min(max(ssao_strength, 0.0_R8P), 1.0_R8P), R4P)
+   self%ssaa = .false. ; if (present(ssaa)) self%ssaa = ssaa
+   endsubroutine init
+
+   pure subroutine set_camera(self, position, focal, up, fov_deg, orthographic, ortho_scale, near_plane, far_plane)
+   !< Configure camera position, focal target, up vector, vertical FOV, and projection mode.
+   class(scene3d_object), intent(inout)        :: self         !< Scene.
+   real(R8P),             intent(in)           :: position(3)  !< Eye position.
+   real(R8P),             intent(in)           :: focal(3)     !< Look-at target.
+   real(R8P),             intent(in), optional :: up(3)        !< Up vector (default `[0, 0, 1]`).
+   real(R8P),             intent(in), optional :: fov_deg      !< Vertical FOV [deg] (default `30.0`).
+   logical,               intent(in), optional :: orthographic !< Orthographic mode (default `.false.`).
+   real(R8P),             intent(in), optional :: ortho_scale  !< Ortho half-height.
+   real(R8P),             intent(in), optional :: near_plane   !< Near clip plane.
+   real(R8P),             intent(in), optional :: far_plane    !< Far clip plane.
+
+   self%camera%position = position
+   self%camera%focal = focal
+   if (present(up)) self%camera%up = up
+   if (present(fov_deg)) self%camera%fov_deg = fov_deg
+   if (present(orthographic)) self%camera%orthographic = orthographic
+   if (present(ortho_scale)) self%camera%ortho_scale = ortho_scale
+   if (present(near_plane)) self%camera%near_plane = near_plane
+   if (present(far_plane)) self%camera%far_plane = far_plane
+   call self%camera%compute_basis()
+   endsubroutine set_camera
+
+   subroutine add_surface(self, surf, color, ambient, diffuse, specular, shininess, two_sided)
+   !< Add an opaque triangulated STL `surface_object` to the scene.
+   class(scene3d_object), intent(inout)        :: self      !< Scene.
+   type(surface_object),  intent(in)           :: surf      !< 3D STL surface.
+   character(len=*),      intent(in), optional :: color     !< Hex/named color (default `'#5a5a5a'`).
+   real(R8P),             intent(in), optional :: ambient, diffuse, specular, shininess !< Blinn-Phong params.
+   logical,               intent(in), optional :: two_sided !< Two-sided lighting (default `.true.`).
+   type(mesh3d_item)                           :: item      !< Scene mesh item.
+   integer(I4P)                                :: nt, t, iv !< Counters.
+
+   nt = surf%n_triangles
+   if (nt < 1_I4P) return
+   item%n_vertices = 3_I4P * nt
+   item%n_triangles = nt
+   allocate(item%vertices(3, 3_I4P * nt), item%normals(3, 3_I4P * nt), item%triangles(3, nt))
+   do t = 1_I4P, nt
+      iv = 3_I4P * (t - 1_I4P)
+      item%vertices(:, iv + 1_I4P) = real(surf%v(:, 1, t), R4P)
+      item%vertices(:, iv + 2_I4P) = real(surf%v(:, 2, t), R4P)
+      item%vertices(:, iv + 3_I4P) = real(surf%v(:, 3, t), R4P)
+      item%normals(:, iv + 1_I4P)  = real(surf%normals(:, t), R4P)
+      item%normals(:, iv + 2_I4P)  = real(surf%normals(:, t), R4P)
+      item%normals(:, iv + 3_I4P)  = real(surf%normals(:, t), R4P)
+      item%triangles(:, t) = [iv + 1_I4P, iv + 2_I4P, iv + 3_I4P]
+   enddo
+   item%mat%color = parse_hex_rgb('#5a5a5a')
+   if (present(color)) item%mat%color = parse_hex_rgb(color)
+   item%mat%use_scalar = .false.
+   if (present(ambient)) item%mat%ambient = real(ambient, R4P)
+   if (present(diffuse)) item%mat%diffuse = real(diffuse, R4P)
+   if (present(specular)) item%mat%specular = real(specular, R4P)
+   if (present(shininess)) item%mat%shininess = real(shininess, R4P)
+   if (present(two_sided)) item%mat%two_sided = two_sided
+   call push_mesh(self, item)
+   endsubroutine add_surface
+
+   subroutine add_isosurface(self, iso, color, palette, clim, ambient, diffuse, specular, shininess, two_sided)
+   !< Add an indexed `isosurface_object` (Q-isosurface, streamtubes, slice sheet) to the scene.
+   class(scene3d_object),   intent(inout)        :: self    !< Scene.
+   type(isosurface_object), intent(in)           :: iso     !< Indexed triangle mesh.
+   character(len=*),        intent(in), optional :: color   !< Solid color (used if no scalars or no palette).
+   character(len=*),        intent(in), optional :: palette !< Named foresight palette for `iso%scalars`.
+   real(R8P),               intent(in), optional :: clim(2) !< Scalar color range `[vmin, vmax]` (auto if omitted).
+   real(R8P),               intent(in), optional :: ambient, diffuse, specular, shininess !< Blinn-Phong params.
+   logical,                 intent(in), optional :: two_sided !< Two-sided lighting (default `.true.`).
+   type(mesh3d_item)                             :: item    !< Scene mesh item.
+   real(R8P)                                     :: lo, hi  !< Auto clim bounds.
+   integer(I4P)                                  :: nv, nt  !< Counts.
+   character(len=:), allocatable                 :: pname   !< Palette name.
+
+   nv = iso%n_vertices ; nt = iso%n_triangles
+   if (nv < 1_I4P .or. nt < 1_I4P) return
+   item%n_vertices = nv
+   item%n_triangles = nt
+   allocate(item%vertices(3, nv), item%normals(3, nv), item%triangles(3, nt))
+   item%vertices = real(iso%vertices(:, 1:nv), R4P)
+   item%normals  = real(iso%normals(:, 1:nv), R4P)
+   item%triangles = iso%triangles(:, 1:nt)
+
+   item%mat%color = parse_hex_rgb('#4c78a8')
+   if (present(color)) item%mat%color = parse_hex_rgb(color)
+   if (present(ambient)) item%mat%ambient = real(ambient, R4P)
+   if (present(diffuse)) item%mat%diffuse = real(diffuse, R4P)
+   if (present(specular)) item%mat%specular = real(specular, R4P)
+   if (present(shininess)) item%mat%shininess = real(shininess, R4P)
+   if (present(two_sided)) item%mat%two_sided = two_sided
+
+   if (allocated(iso%scalars) .and. (present(palette) .or. .not. present(color))) then
+      allocate(item%scalars(nv))
+      item%scalars = real(iso%scalars(1:nv), R4P)
+      item%mat%use_scalar = .true.
+      pname = 'viridis'
+      if (present(palette)) then
+         if (len_trim(palette) > 0) pname = trim(palette)
+      endif
+      call build_palette_lut(pname, item%mat%lut)
+      if (present(clim)) then
+         lo = clim(1) ; hi = clim(2)
+      else
+         lo = minval(iso%scalars(1:nv))
+         hi = maxval(iso%scalars(1:nv))
+      endif
+      if (hi <= lo) hi = lo + 1.0_R8P
+      item%mat%clim = [real(lo, R4P), real(hi, R4P)]
+   else
+      item%mat%use_scalar = .false.
+   endif
+   call push_mesh(self, item)
+   endsubroutine add_isosurface
+
+   subroutine add_plane(self, plane, palette, clim, ambient, diffuse, specular)
+   !< Convert an axis-aligned `mesh_plane` into a 3D sheet and add it to the scene.
+   class(scene3d_object), intent(inout)        :: self    !< Scene.
+   type(mesh_plane),      intent(in)           :: plane   !< Axis-aligned slice.
+   character(len=*),      intent(in), optional :: palette !< Named palette (default `'magma'`).
+   real(R8P),             intent(in), optional :: clim(2) !< Scalar color range.
+   real(R8P),             intent(in), optional :: ambient, diffuse, specular !< Material params.
+   type(isosurface_object)                     :: sheet   !< Triangulated sheet.
+   real(R8P)                                   :: amb, dif, spc
+
+   call plane_to_mesh(plane, sheet)
+   amb = 0.65_R8P ; if (present(ambient)) amb = ambient
+   dif = 0.35_R8P ; if (present(diffuse)) dif = diffuse
+   spc = 0.05_R8P ; if (present(specular)) spc = specular
+   if (present(palette)) then
+      call self%add_isosurface(sheet, palette=palette, clim=clim, ambient=amb, diffuse=dif, specular=spc)
+   else
+      call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc)
+   endif
+   endsubroutine add_plane
+
+   subroutine add_oblique(self, oplane, palette, clim, ambient, diffuse, specular)
+   !< Convert an arbitrary `mesh_oblique_plane` into a 3D sheet and add it to the scene.
+   class(scene3d_object),    intent(inout)        :: self    !< Scene.
+   type(mesh_oblique_plane), intent(in)           :: oplane  !< Oblique slice.
+   character(len=*),         intent(in), optional :: palette !< Named palette (default `'magma'`).
+   real(R8P),                intent(in), optional :: clim(2) !< Scalar color range.
+   real(R8P),                intent(in), optional :: ambient, diffuse, specular !< Material params.
+   type(isosurface_object)                        :: sheet   !< Triangulated sheet.
+   real(R8P)                                      :: amb, dif, spc
+
+   call oblique_to_mesh(oplane, sheet)
+   amb = 0.65_R8P ; if (present(ambient)) amb = ambient
+   dif = 0.35_R8P ; if (present(diffuse)) dif = diffuse
+   spc = 0.05_R8P ; if (present(specular)) spc = specular
+   if (present(palette)) then
+      call self%add_isosurface(sheet, palette=palette, clim=clim, ambient=amb, diffuse=dif, specular=spc)
+   else
+      call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc)
+   endif
+   endsubroutine add_oblique
+
+   subroutine render_opaque(self, w, h, rgb, zbuf)
+   !< Rasterize all opaque triangle meshes at resolution `(w, h)` into `rgb(3, w, h)` (`0..1`) and `zbuf(w, h)`.
+   !<
+   !< Deterministic across OpenMP thread counts: tiles are binned in ascending `(mesh, triangle)` order,
+   !< tile rasterization writes disjoint `(TILE_SIZE x TILE_SIZE)` blocks, and deferred SSAO+Blinn-Phong shading
+   !< writes disjoint scanlines.
+   class(scene3d_object),  intent(inout) :: self      !< Scene.
+   integer(I4P),           intent(in)    :: w, h      !< Render resolution [px].
+   real(R4P), allocatable, intent(out)   :: rgb(:,:,:) !< Shaded RGB `(3, w, h)` in `0..1`.
+   real(R4P), allocatable, intent(out)   :: zbuf(:,:)  !< Linear view-space depth `(w, h)` (`Z_INF` on bg).
+   type(proj_tris_soa)                   :: pt        !< Projected triangles SoA.
+   real(R4P),    allocatable             :: nbuf(:,:,:), abuf(:,:,:) !< View-space normals & albedo G-buffer.
+   integer(I4P), allocatable             :: mbuf(:,:) !< Material index per pixel (0 = bg).
+   integer(I4P), allocatable             :: tile_cnt(:), tile_off(:), tile_cur(:), tile_tris(:) !< Tile bins.
+   integer(I4P)                          :: ntx, nty, ntiles, it, tx, ty, tid, k, n_est !< Tile dims.
+   integer(I4P)                          :: px, py, x0, x1, y0, y1, m, t0, t1, t_idx !< Loop vars.
+   integer(I4P)                          :: bx0, bx1, by0, by1, lx, ly, mid !< Local raster vars.
+   real(R4P)                             :: tz(TILE_SIZE, TILE_SIZE), tn(3, TILE_SIZE, TILE_SIZE)
+   real(R4P)                             :: ta(3, TILE_SIZE, TILE_SIZE)
+   integer(I4P)                          :: tm(TILE_SIZE, TILE_SIZE)
+   real(R4P)                             :: sx0, sy0, sx1, sy1, sx2, sy2, inv_a, px_c, py_c
+   real(R4P)                             :: w0, w1, w2, iz, zv, nxv, nyv, nzv, nrm, sc, fidx
+   real(R4P)                             :: ao_rad, bg(3), fy_p, sc_o, inv_fy
+   real(R4P)                             :: lkey(3), lfill(3), lrim(3), vdir(3), hvec(3), nvec(3)
+   real(R4P)                             :: ndl1, ndl2, ndh, rim, ao, amb, dif, spc, shi, spec_v, r_c, g_c, b_c
+   integer(I4P)                          :: lut_i, i_m, s_k, sx_o, sy_o
+   real(R4P)                             :: z0_s, z_s, dz_s, rad_px, ang_off, rr_s, ox, oy, occ, range_w
+   logical                               :: is_ortho, do_ssao
+   real(R4P), parameter                  :: SSAO_ANG(12) = [ &
+      0.000_R4P, 0.524_R4P, 1.047_R4P, 1.571_R4P, 2.094_R4P, 2.618_R4P, &
+      3.142_R4P, 3.665_R4P, 4.189_R4P, 4.712_R4P, 5.236_R4P, 5.760_R4P]
+   real(R4P), parameter                  :: SSAO_RAD(12) = [ &
+      0.30_R4P, 0.55_R4P, 0.85_R4P, 0.40_R4P, 0.70_R4P, 1.00_R4P, &
+      0.35_R4P, 0.65_R4P, 0.90_R4P, 0.45_R4P, 0.75_R4P, 0.95_R4P]
+
+   call self%camera%compute_basis()
+   allocate(rgb(3, w, h), zbuf(w, h), nbuf(3, w, h), abuf(3, w, h), mbuf(w, h))
+   bg = self%background
+   is_ortho = self%camera%orthographic
+   do_ssao = self%ssao
+   fy_p = real(0.5_R8P * real(h, R8P) / tan(0.5_R8P * min(max(self%camera%fov_deg, 1.0_R8P), 170.0_R8P) * PI_R8 / 180.0_R8P), R4P)
+   sc_o = real(0.5_R8P * real(h, R8P) / max(self%camera%eff_ortho, 1.0e-12_R8P), R4P)
+   inv_fy = 1.0_R4P / max(fy_p, 1.0e-12_R4P)
+
+   !$omp parallel do default(none) shared(w, h, rgb, zbuf, mbuf, bg) private(px, py) schedule(static)
+   do py = 1_I4P, h
+      do px = 1_I4P, w
+         rgb(1, px, py) = bg(1)
+         rgb(2, px, py) = bg(2)
+         rgb(3, px, py) = bg(3)
+         zbuf(px, py) = Z_INF
+         mbuf(px, py) = 0_I4P
+      enddo
+   enddo
+   !$omp end parallel do
+
+   if (self%n_meshes < 1_I4P) return
+
+   ! 1. Project & near-clip all triangles into compact SoA
+   ntx = (w + TILE_SIZE - 1_I4P) / TILE_SIZE
+   nty = (h + TILE_SIZE - 1_I4P) / TILE_SIZE
+   ntiles = ntx * nty
+   n_est = 0_I4P
+   do m = 1_I4P, self%n_meshes
+      n_est = n_est + self%meshes(m)%n_triangles
+   enddo
+   if (n_est < 1_I4P) return
+
+   call project_scene_triangles(self, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad)
+   if (pt%n < 1_I4P) return
+   if (self%ssao_radius > 0.0_R4P) ao_rad = self%ssao_radius
+
+   ! 2. Deterministic tile binning (ascending triangle index order)
+   allocate(tile_cnt(ntiles), tile_off(ntiles + 1_I4P), tile_cur(ntiles))
+   tile_cnt = 0_I4P
+   do it = 1_I4P, pt%n
+      do ty = pt%ty0(it), pt%ty1(it)
+         do tx = pt%tx0(it), pt%tx1(it)
+            tid = (ty - 1_I4P) * ntx + tx
+            tile_cnt(tid) = tile_cnt(tid) + 1_I4P
+         enddo
+      enddo
+   enddo
+   tile_off(1) = 1_I4P
+   do tid = 1_I4P, ntiles
+      tile_off(tid + 1_I4P) = tile_off(tid) + tile_cnt(tid)
+      tile_cur(tid) = tile_off(tid)
+   enddo
+   allocate(tile_tris(max(tile_off(ntiles + 1_I4P) - 1_I4P, 1_I4P)))
+   do it = 1_I4P, pt%n
+      do ty = pt%ty0(it), pt%ty1(it)
+         do tx = pt%tx0(it), pt%tx1(it)
+            tid = (ty - 1_I4P) * ntx + tx
+            tile_tris(tile_cur(tid)) = it
+            tile_cur(tid) = tile_cur(tid) + 1_I4P
+         enddo
+      enddo
+   enddo
+
+   ! 3. OpenMP-parallel tile rasterization into G-buffer (disjoint 32x32 tiles -> zero races, bit-identical)
+   !$omp parallel do default(none) &
+   !$omp shared(ntiles, ntx, w, h, tile_off, tile_tris, pt, self, is_ortho, zbuf, nbuf, abuf, mbuf) &
+   !$omp private(tid, tx, ty, x0, x1, y0, y1, tz, tn, ta, tm, t0, t1, k, t_idx, &
+   !$omp         sx0, sy0, sx1, sy1, sx2, sy2, inv_a, bx0, bx1, by0, by1, px, py, lx, ly, &
+   !$omp         px_c, py_c, w0, w1, w2, iz, zv, nxv, nyv, nzv, nrm, mid, sc, fidx, lut_i) &
+   !$omp schedule(dynamic, 1)
+   do tid = 1_I4P, ntiles
+      t0 = tile_off(tid)
+      t1 = tile_off(tid + 1_I4P) - 1_I4P
+      if (t1 < t0) cycle
+      ty = (tid - 1_I4P) / ntx + 1_I4P
+      tx = tid - (ty - 1_I4P) * ntx
+      x0 = (tx - 1_I4P) * TILE_SIZE + 1_I4P ; x1 = min(tx * TILE_SIZE, w)
+      y0 = (ty - 1_I4P) * TILE_SIZE + 1_I4P ; y1 = min(ty * TILE_SIZE, h)
+
+      do ly = 1_I4P, y1 - y0 + 1_I4P
+         do lx = 1_I4P, x1 - x0 + 1_I4P
+            tz(lx, ly) = Z_INF
+            tm(lx, ly) = 0_I4P
+         enddo
+      enddo
+
+      do k = t0, t1
+         t_idx = tile_tris(k)
+         sx0 = pt%sx0(t_idx) ; sy0 = pt%sy0(t_idx)
+         sx1 = pt%sx1(t_idx) ; sy1 = pt%sy1(t_idx)
+         sx2 = pt%sx2(t_idx) ; sy2 = pt%sy2(t_idx)
+         inv_a = pt%inv_area(t_idx)
+         mid = pt%mat_id(t_idx)
+
+         bx0 = max(x0, int(floor(min(sx0, min(sx1, sx2))), I4P) + 1_I4P)
+         bx1 = min(x1, int(ceiling(max(sx0, max(sx1, sx2))), I4P))
+         by0 = max(y0, int(floor(min(sy0, min(sy1, sy2))), I4P) + 1_I4P)
+         by1 = min(y1, int(ceiling(max(sy0, max(sy1, sy2))), I4P))
+         if (bx1 < bx0 .or. by1 < by0) cycle
+
+         do py = by0, by1
+            ly = py - y0 + 1_I4P
+            py_c = real(py, R4P) - 0.5_R4P
+            do px = bx0, bx1
+               px_c = real(px, R4P) - 0.5_R4P
+               w0 = (sx2 - sx1) * (py_c - sy1) - (sy2 - sy1) * (px_c - sx1)
+               if (w0 < 0.0_R4P) cycle
+               w1 = (sx0 - sx2) * (py_c - sy2) - (sy0 - sy2) * (px_c - sx2)
+               if (w1 < 0.0_R4P) cycle
+               w2 = (sx1 - sx0) * (py_c - sy0) - (sy1 - sy0) * (px_c - sx0)
+               if (w2 < 0.0_R4P) cycle
+
+               w0 = w0 * inv_a ; w1 = w1 * inv_a ; w2 = w2 * inv_a
+               if (is_ortho) then
+                  zv = w0 * pt%iz0(t_idx) + w1 * pt%iz1(t_idx) + w2 * pt%iz2(t_idx)
+               else
+                  iz = w0 * pt%iz0(t_idx) + w1 * pt%iz1(t_idx) + w2 * pt%iz2(t_idx)
+                  if (iz <= 1.0e-20_R4P) cycle
+                  zv = 1.0_R4P / iz
+               endif
+               lx = px - x0 + 1_I4P
+               if (zv >= tz(lx, ly)) cycle
+
+               tz(lx, ly) = zv
+               tm(lx, ly) = mid
+               if (is_ortho) then
+                  nxv = w0 * pt%n0x(t_idx) + w1 * pt%n1x(t_idx) + w2 * pt%n2x(t_idx)
+                  nyv = w0 * pt%n0y(t_idx) + w1 * pt%n1y(t_idx) + w2 * pt%n2y(t_idx)
+                  nzv = w0 * pt%n0z(t_idx) + w1 * pt%n1z(t_idx) + w2 * pt%n2z(t_idx)
+               else
+                  nxv = (w0 * pt%n0x(t_idx) + w1 * pt%n1x(t_idx) + w2 * pt%n2x(t_idx)) * zv
+                  nyv = (w0 * pt%n0y(t_idx) + w1 * pt%n1y(t_idx) + w2 * pt%n2y(t_idx)) * zv
+                  nzv = (w0 * pt%n0z(t_idx) + w1 * pt%n1z(t_idx) + w2 * pt%n2z(t_idx)) * zv
+               endif
+               nrm = sqrt(nxv * nxv + nyv * nyv + nzv * nzv)
+               if (nrm > 1.0e-20_R4P) then
+                  tn(1, lx, ly) = nxv / nrm
+                  tn(2, lx, ly) = nyv / nrm
+                  tn(3, lx, ly) = nzv / nrm
+               else
+                  tn(1, lx, ly) = 0.0_R4P ; tn(2, lx, ly) = 0.0_R4P ; tn(3, lx, ly) = -1.0_R4P
+               endif
+               if (self%meshes(mid)%mat%use_scalar) then
+                  if (is_ortho) then
+                     sc = w0 * pt%s0(t_idx) + w1 * pt%s1(t_idx) + w2 * pt%s2(t_idx)
+                  else
+                     sc = (w0 * pt%s0(t_idx) + w1 * pt%s1(t_idx) + w2 * pt%s2(t_idx)) * zv
+                  endif
+                  fidx = (sc - self%meshes(mid)%mat%clim(1)) / &
+                         max(self%meshes(mid)%mat%clim(2) - self%meshes(mid)%mat%clim(1), 1.0e-20_R4P)
+                  lut_i = min(255_I4P, max(0_I4P, nint(255.0_R4P * min(1.0_R4P, max(0.0_R4P, fidx)), I4P)))
+                  ta(:, lx, ly) = self%meshes(mid)%mat%lut(:, lut_i)
+               else
+                  ta(:, lx, ly) = self%meshes(mid)%mat%color
+               endif
+            enddo
+         enddo
+      enddo
+
+      ! Flush local tile buffers to frame G-buffer
+      do ly = 1_I4P, y1 - y0 + 1_I4P
+         py = y0 + ly - 1_I4P
+         do lx = 1_I4P, x1 - x0 + 1_I4P
+            px = x0 + lx - 1_I4P
+            if (tm(lx, ly) > 0_I4P) then
+               zbuf(px, py) = tz(lx, ly)
+               nbuf(:, px, py) = tn(:, lx, ly)
+               abuf(:, px, py) = ta(:, lx, ly)
+               mbuf(px, py) = tm(lx, ly)
+            endif
+         enddo
+      enddo
+   enddo
+   !$omp end parallel do
+
+   ! 4. Deferred Blinn-Phong studio lighting + deterministic SSAO (parallel over rows, bit-identical)
+   ! View-space lights (camera looks along +z_view, viewer direction V = -ray ~ (0, 0, -1))
+   lkey  = [ 0.42_R4P,  0.55_R4P, -0.72_R4P]
+   lkey  = lkey / sqrt(sum(lkey * lkey))
+   lfill = [-0.65_R4P, -0.25_R4P, -0.72_R4P]
+   lfill = lfill / sqrt(sum(lfill * lfill))
+   lrim  = [ 0.00_R4P,  0.70_R4P,  0.71_R4P]
+   lrim  = lrim / sqrt(sum(lrim * lrim))
+
+   !$omp parallel do default(none) &
+   !$omp shared(w, h, rgb, zbuf, nbuf, abuf, mbuf, self, do_ssao, ao_rad, fy_p, sc_o, inv_fy, is_ortho, lkey, lfill, lrim) &
+   !$omp private(px, py, i_m, z0_s, nvec, vdir, hvec, ndl1, ndl2, ndh, rim, ao, amb, dif, spc, shi, spec_v, &
+   !$omp         rad_px, ang_off, occ, s_k, rr_s, ox, oy, sx_o, sy_o, z_s, dz_s, range_w, r_c, g_c, b_c) &
+   !$omp schedule(dynamic, 8)
+   do py = 1_I4P, h
+      do px = 1_I4P, w
+         i_m = mbuf(px, py)
+         if (i_m == 0_I4P) cycle
+         z0_s = zbuf(px, py)
+         nvec = nbuf(:, px, py)
+         if (is_ortho) then
+            vdir = [0.0_R4P, 0.0_R4P, -1.0_R4P]
+         else
+            vdir = [-(real(px, R4P) - 0.5_R4P - 0.5_R4P * real(w, R4P)) * inv_fy, &
+                     (real(py, R4P) - 0.5_R4P - 0.5_R4P * real(h, R4P)) * inv_fy, -1.0_R4P]
+            vdir = vdir / sqrt(sum(vdir * vdir))
+         endif
+         if (self%meshes(i_m)%mat%two_sided) then
+            if (dot_product(nvec, vdir) < 0.0_R4P) nvec = -nvec
+         endif
+
+         ! Deterministic screen-space ambient occlusion
+         ao = 1.0_R4P
+         if (do_ssao .and. ao_rad > 1.0e-6_R4P) then
+            if (is_ortho) then
+               rad_px = ao_rad * sc_o
+            else
+               rad_px = ao_rad * fy_p / max(z0_s, 1.0e-6_R4P)
+            endif
+            rad_px = min(max(rad_px, 2.0_R4P), 24.0_R4P)
+            ! Deterministic per-pixel rotation angle from integer hash (independent of threads)
+            ang_off = real(mod(iand(px * 73856093_I4P + py * 19349663_I4P, 1023_I4P), 360_I4P), R4P) * 0.017453292_R4P
+            occ = 0.0_R4P
+            do s_k = 1_I4P, 12_I4P
+               rr_s = rad_px * SSAO_RAD(s_k)
+               ox = rr_s * cos(SSAO_ANG(s_k) + ang_off)
+               oy = rr_s * sin(SSAO_ANG(s_k) + ang_off)
+               sx_o = min(max(px + nint(ox, I4P), 1_I4P), w)
+               sy_o = min(max(py + nint(oy, I4P), 1_I4P), h)
+               z_s = zbuf(sx_o, sy_o)
+               if (z_s < Z_INF * 0.5_R4P) then
+                  dz_s = z0_s - z_s
+                  if (dz_s > 0.04_R4P * ao_rad .and. dz_s < 2.0_R4P * ao_rad) then
+                     range_w = 1.0_R4P - dz_s / (2.0_R4P * ao_rad)
+                     occ = occ + range_w
+                  endif
+               endif
+            enddo
+            ao = max(0.20_R4P, 1.0_R4P - self%ssao_strength * (occ / 12.0_R4P))
+         endif
+
+         amb = self%meshes(i_m)%mat%ambient
+         dif = self%meshes(i_m)%mat%diffuse
+         spc = self%meshes(i_m)%mat%specular
+         shi = self%meshes(i_m)%mat%shininess
+
+         ndl1 = max(0.0_R4P, dot_product(nvec, lkey))
+         ndl2 = max(0.0_R4P, dot_product(nvec, lfill))
+         rim  = max(0.0_R4P, dot_product(nvec, lrim))
+         hvec = lkey + vdir
+         hvec = hvec / max(sqrt(sum(hvec * hvec)), 1.0e-20_R4P)
+         ndh = max(0.0_R4P, dot_product(nvec, hvec))
+         spec_v = spc * (ndh**shi) * merge(1.0_R4P, 0.0_R4P, ndl1 > 0.0_R4P)
+
+         r_c = abuf(1, px, py) * (amb * ao + dif * (0.78_R4P * ndl1 + 0.22_R4P * ndl2) * (0.5_R4P + 0.5_R4P * ao) + &
+                                  0.08_R4P * rim) + spec_v
+         g_c = abuf(2, px, py) * (amb * ao + dif * (0.78_R4P * ndl1 + 0.22_R4P * ndl2) * (0.5_R4P + 0.5_R4P * ao) + &
+                                  0.08_R4P * rim) + spec_v
+         b_c = abuf(3, px, py) * (amb * ao + dif * (0.78_R4P * ndl1 + 0.22_R4P * ndl2) * (0.5_R4P + 0.5_R4P * ao) + &
+                                  0.08_R4P * rim) + spec_v
+         rgb(1, px, py) = min(1.0_R4P, max(0.0_R4P, r_c))
+         rgb(2, px, py) = min(1.0_R4P, max(0.0_R4P, g_c))
+         rgb(3, px, py) = min(1.0_R4P, max(0.0_R4P, b_c))
+      enddo
+   enddo
+   !$omp end parallel do
+   endsubroutine render_opaque
+
+   subroutine render(self, rgba, iostat, iomsg)
+   !< Render `self` into 8-bit `rgba(4, width, height)` (with optional 2x2 SSAA).
+   class(scene3d_object),         intent(inout) :: self   !< Scene.
+   integer(I4P), allocatable,     intent(out)   :: rgba(:,:,:) !< Rendered RGBA pixels (`0..255`).
+   integer(I4P),                  intent(out)   :: iostat !< 0 on success.
+   character(len=:), allocatable, intent(out)   :: iomsg  !< Error message.
+   integer(I4P)                                 :: w, h, rw, rh, px, py, qx, qy !< Dims & indices.
+   real(R4P), allocatable                       :: rgb(:,:,:), zbuf(:,:) !< Frame buffers.
+   real(R4P)                                    :: r_a, g_a, b_a         !< SSAA averages.
+
+   iostat = 0_I4P
+   iomsg = ''
+   w = self%width ; h = self%height
+   if (w < 1_I4P .or. h < 1_I4P) then
+      iostat = 1_I4P ; iomsg = 'scene3d%render: invalid dimensions' ; return
+   endif
+   if (self%ssaa) then
+      rw = 2_I4P * w ; rh = 2_I4P * h
+   else
+      rw = w ; rh = h
+   endif
+
+   call self%render_opaque(rw, rh, rgb, zbuf)
+
+   allocate(rgba(4, w, h))
+   if (self%ssaa) then
+      !$omp parallel do default(none) shared(w, h, rgb, rgba) private(px, py, qx, qy, r_a, g_a, b_a) schedule(static)
+      do py = 1_I4P, h
+         qy = 2_I4P * py - 1_I4P
+         do px = 1_I4P, w
+            qx = 2_I4P * px - 1_I4P
+            r_a = 0.25_R4P * (rgb(1, qx, qy) + rgb(1, qx + 1_I4P, qy) + rgb(1, qx, qy + 1_I4P) + rgb(1, qx + 1_I4P, qy + 1_I4P))
+            g_a = 0.25_R4P * (rgb(2, qx, qy) + rgb(2, qx + 1_I4P, qy) + rgb(2, qx, qy + 1_I4P) + rgb(2, qx + 1_I4P, qy + 1_I4P))
+            b_a = 0.25_R4P * (rgb(3, qx, qy) + rgb(3, qx + 1_I4P, qy) + rgb(3, qx, qy + 1_I4P) + rgb(3, qx + 1_I4P, qy + 1_I4P))
+            rgba(1, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * r_a, I4P)))
+            rgba(2, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * g_a, I4P)))
+            rgba(3, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * b_a, I4P)))
+            rgba(4, px, py) = 255_I4P
+         enddo
+      enddo
+      !$omp end parallel do
+   else
+      !$omp parallel do default(none) shared(w, h, rgb, rgba) private(px, py) schedule(static)
+      do py = 1_I4P, h
+         do px = 1_I4P, w
+            rgba(1, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * rgb(1, px, py), I4P)))
+            rgba(2, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * rgb(2, px, py), I4P)))
+            rgba(3, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * rgb(3, px, py), I4P)))
+            rgba(4, px, py) = 255_I4P
+         enddo
+      enddo
+      !$omp end parallel do
+   endif
+
+   if (allocated(self%last_rgb)) deallocate(self%last_rgb)
+   if (allocated(self%last_zbuf)) deallocate(self%last_zbuf)
+   call move_alloc(rgb, self%last_rgb)
+   call move_alloc(zbuf, self%last_zbuf)
+   endsubroutine render
+
+   subroutine save(self, file, iostat, iomsg, effort)
+   !< Render `self` and write standalone PNG `file` via `png_write`.
+   class(scene3d_object),         intent(inout)        :: self   !< Scene.
+   character(len=*),              intent(in)           :: file   !< Output PNG path.
+   integer(I4P),                  intent(out)          :: iostat !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg  !< Error message.
+   integer(I4P),                  intent(in), optional :: effort !< Deflate effort.
+   integer(I4P), allocatable                           :: rgba(:,:,:) !< Pixels.
+
+   call self%render(rgba, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   call png_write(trim(file), rgba, effort=effort, iostat=iostat, iomsg=iomsg)
+   endsubroutine save
+
+   subroutine embed_in_figure(self, fig, iostat, iomsg)
+   !< Render `self` and embed it into the current panel of `fig` via `fig%rgbimage`.
+   class(scene3d_object),         intent(inout) :: self   !< Scene.
+   type(figure_object),           intent(inout) :: fig    !< Destination figure.
+   integer(I4P),                  intent(out)   :: iostat !< 0 on success.
+   character(len=:), allocatable, intent(out)   :: iomsg  !< Error message.
+   integer(I4P), allocatable                    :: rgba(:,:,:) !< Pixels.
+   real(R8P),    allocatable                    :: r(:,:), g(:,:), b(:,:), x(:), y(:) !< Channels & axes.
+   integer(I4P)                                 :: w, h, px, py !< Counters.
+
+   call self%render(rgba, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   w = self%width ; h = self%height
+   allocate(r(w, h), g(w, h), b(w, h), x(w), y(h))
+   do px = 1_I4P, w
+      x(px) = real(px, R8P) - 0.5_R8P
+   enddo
+   do py = 1_I4P, h
+      y(py) = real(py, R8P) - 0.5_R8P
+      do px = 1_I4P, w
+         ! rgbimage row 1 is y-min (bottom), whereas rgba row 1 is top
+         r(px, py) = real(rgba(1, px, h - py + 1_I4P), R8P)
+         g(px, py) = real(rgba(2, px, h - py + 1_I4P), R8P)
+         b(px, py) = real(rgba(3, px, h - py + 1_I4P), R8P)
+      enddo
+   enddo
+   call fig%rgbimage(r, g, b, x, y)
+   call fig%set_xrange(0.0_R8P, real(w, R8P))
+   call fig%set_yrange(0.0_R8P, real(h, R8P))
+   endsubroutine embed_in_figure
+
+   !--- Projection & Near-Plane Clipping -------------------------------------------------------------------------------
+
+   subroutine project_scene_triangles(scene, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad)
+   !< Transform all scene meshes to view space, clip against near plane, project to screen space, and compute tile bounds.
+   type(scene3d_object), intent(in)  :: scene         !< Scene.
+   integer(I4P),         intent(in)  :: w, h, ntx, nty !< Image & tile dimensions.
+   real(R4P),            intent(in)  :: fy_p, sc_o    !< Perspective focal length & ortho scale.
+   type(proj_tris_soa),  intent(out) :: pt            !< Output projected triangle SoA.
+   real(R4P),            intent(out) :: ao_rad        !< Auto SSAO radius from visible scene extent.
+   real(R4P)                         :: cx, cy, cz, rx, ry, rz, ux, uy, uz, fx, fy, fz, zn, hw, hh
+   real(R4P), allocatable            :: vx(:), vy(:), vz(:), vnx(:), vny(:), vnz(:)
+   real(R4P)                         :: p0(3), p1(3), p2(3), n0(3), n1(3), n2(3), s0, s1, s2
+   real(R4P)                         :: p_in(3, 4), n_in(3, 4), s_in(4), p_out(3, 4), n_out(3, 4), s_out(4)
+   real(R4P)                         :: plo(3), phi(3), diag
+   integer(I4P)                      :: m, nv, nt, iv, t, i1, i2, i3, ntot, nclip, n_out_v, k
+   logical                           :: is_ortho, has_s
+
+   cx = real(scene%camera%position(1), R4P)
+   cy = real(scene%camera%position(2), R4P)
+   cz = real(scene%camera%position(3), R4P)
+   rx = real(scene%camera%right(1), R4P)  ; ry = real(scene%camera%right(2), R4P)  ; rz = real(scene%camera%right(3), R4P)
+   ux = real(scene%camera%cam_up(1), R4P) ; uy = real(scene%camera%cam_up(2), R4P) ; uz = real(scene%camera%cam_up(3), R4P)
+   fx = real(scene%camera%forward(1), R4P); fy = real(scene%camera%forward(2), R4P); fz = real(scene%camera%forward(3), R4P)
+   zn = real(scene%camera%eff_near, R4P)
+   is_ortho = scene%camera%orthographic
+   hw = 0.5_R4P * real(w, R4P)
+   hh = 0.5_R4P * real(h, R4P)
+
+   ntot = 0_I4P
+   do m = 1_I4P, scene%n_meshes
+      ntot = ntot + scene%meshes(m)%n_triangles
+   enddo
+   call alloc_proj_soa(pt, max(ntot + 128_I4P, 256_I4P))
+
+   plo = huge(1.0_R4P) ; phi = -huge(1.0_R4P)
+   do m = 1_I4P, scene%n_meshes
+      nv = scene%meshes(m)%n_vertices
+      nt = scene%meshes(m)%n_triangles
+      if (nv < 1_I4P .or. nt < 1_I4P) cycle
+      has_s = scene%meshes(m)%mat%use_scalar .and. allocated(scene%meshes(m)%scalars)
+      allocate(vx(nv), vy(nv), vz(nv), vnx(nv), vny(nv), vnz(nv))
+
+      !$omp parallel do default(none) shared(nv, scene, m, cx, cy, cz, rx, ry, rz, ux, uy, uz, fx, fy, fz, vx, vy, vz, vnx, vny, vnz) &
+      !$omp private(iv) schedule(static)
+      do iv = 1_I4P, nv
+         vx(iv)  = (scene%meshes(m)%vertices(1, iv) - cx) * rx + &
+                   (scene%meshes(m)%vertices(2, iv) - cy) * ry + &
+                   (scene%meshes(m)%vertices(3, iv) - cz) * rz
+         vy(iv)  = (scene%meshes(m)%vertices(1, iv) - cx) * ux + &
+                   (scene%meshes(m)%vertices(2, iv) - cy) * uy + &
+                   (scene%meshes(m)%vertices(3, iv) - cz) * uz
+         vz(iv)  = (scene%meshes(m)%vertices(1, iv) - cx) * fx + &
+                   (scene%meshes(m)%vertices(2, iv) - cy) * fy + &
+                   (scene%meshes(m)%vertices(3, iv) - cz) * fz
+         vnx(iv) = scene%meshes(m)%normals(1, iv) * rx + &
+                   scene%meshes(m)%normals(2, iv) * ry + &
+                   scene%meshes(m)%normals(3, iv) * rz
+         vny(iv) = scene%meshes(m)%normals(1, iv) * ux + &
+                   scene%meshes(m)%normals(2, iv) * uy + &
+                   scene%meshes(m)%normals(3, iv) * uz
+         vnz(iv) = scene%meshes(m)%normals(1, iv) * fx + &
+                   scene%meshes(m)%normals(2, iv) * fy + &
+                   scene%meshes(m)%normals(3, iv) * fz
+      enddo
+      !$omp end parallel do
+
+      do iv = 1_I4P, nv
+         plo(1) = min(plo(1), vx(iv)) ; phi(1) = max(phi(1), vx(iv))
+         plo(2) = min(plo(2), vy(iv)) ; phi(2) = max(phi(2), vy(iv))
+         plo(3) = min(plo(3), vz(iv)) ; phi(3) = max(phi(3), vz(iv))
+      enddo
+
+      do t = 1_I4P, nt
+         i1 = scene%meshes(m)%triangles(1, t)
+         i2 = scene%meshes(m)%triangles(2, t)
+         i3 = scene%meshes(m)%triangles(3, t)
+         if (vz(i1) < zn .and. vz(i2) < zn .and. vz(i3) < zn) cycle
+         p0 = [vx(i1), vy(i1), vz(i1)] ; p1 = [vx(i2), vy(i2), vz(i2)] ; p2 = [vx(i3), vy(i3), vz(i3)]
+         n0 = [vnx(i1), vny(i1), vnz(i1)] ; n1 = [vnx(i2), vny(i2), vnz(i2)] ; n2 = [vnx(i3), vny(i3), vnz(i3)]
+         if (has_s) then
+            s0 = scene%meshes(m)%scalars(i1) ; s1 = scene%meshes(m)%scalars(i2) ; s2 = scene%meshes(m)%scalars(i3)
+         else
+            s0 = 0.0_R4P ; s1 = 0.0_R4P ; s2 = 0.0_R4P
+         endif
+
+         if (p0(3) >= zn .and. p1(3) >= zn .and. p2(3) >= zn) then
+            call emit_projected_tri(pt, p0, p1, p2, n0, n1, n2, s0, s1, s2, m, w, h, ntx, nty, hw, hh, fy_p, sc_o, is_ortho)
+         else
+            p_in(:, 1) = p0 ; p_in(:, 2) = p1 ; p_in(:, 3) = p2
+            n_in(:, 1) = n0 ; n_in(:, 2) = n1 ; n_in(:, 3) = n2
+            s_in(1) = s0    ; s_in(2) = s1    ; s_in(3) = s2
+            call clip_near_plane(p_in, n_in, s_in, 3_I4P, zn, p_out, n_out, s_out, n_out_v)
+            do k = 1_I4P, n_out_v - 2_I4P
+               call emit_projected_tri(pt, p_out(:, 1), p_out(:, k + 1_I4P), p_out(:, k + 2_I4P), &
+                                       n_out(:, 1), n_out(:, k + 1_I4P), n_out(:, k + 2_I4P), &
+                                       s_out(1), s_out(k + 1_I4P), s_out(k + 2_I4P), &
+                                       m, w, h, ntx, nty, hw, hh, fy_p, sc_o, is_ortho)
+            enddo
+         endif
+      enddo
+      deallocate(vx, vy, vz, vnx, vny, vnz)
+   enddo
+
+   if (phi(1) > plo(1)) then
+      diag = sqrt((phi(1) - plo(1))**2 + (phi(2) - plo(2))**2 + (phi(3) - plo(3))**2)
+      ao_rad = 0.035_R4P * max(diag, 1.0e-4_R4P)
+   else
+      ao_rad = 0.05_R4P
+   endif
+   nclip = pt%n
+   endsubroutine project_scene_triangles
+
+   subroutine emit_projected_tri(pt, p0, p1, p2, n0, n1, n2, s0, s1, s2, mid, w, h, ntx, nty, hw, hh, fy_p, sc_o, is_ortho)
+   !< Project one near-clipped triangle to screen space, orient positively, and append to SoA if on-screen.
+   type(proj_tris_soa), intent(inout) :: pt
+   real(R4P),           intent(in)    :: p0(3), p1(3), p2(3), n0(3), n1(3), n2(3), s0, s1, s2
+   integer(I4P),        intent(in)    :: mid, w, h, ntx, nty
+   real(R4P),           intent(in)    :: hw, hh, fy_p, sc_o
+   logical,             intent(in)    :: is_ortho
+   real(R4P)                          :: iz0, iz1, iz2, sx0, sy0, sx1, sy1, sx2, sy2, area
+   real(R4P)                          :: minx, maxx, miny, maxy, tmp
+   real(R4P)                          :: a0(3), a1(3), a2(3), q0, q1, q2
+   integer(I4P)                       :: idx, tx0, tx1, ty0, ty1
+
+   if (is_ortho) then
+      iz0 = p0(3) ; iz1 = p1(3) ; iz2 = p2(3)
+      sx0 = hw + sc_o * p0(1) ; sy0 = hh - sc_o * p0(2)
+      sx1 = hw + sc_o * p1(1) ; sy1 = hh - sc_o * p1(2)
+      sx2 = hw + sc_o * p2(1) ; sy2 = hh - sc_o * p2(2)
+      a0 = n0 ; a1 = n1 ; a2 = n2
+      q0 = s0 ; q1 = s1 ; q2 = s2
+   else
+      iz0 = 1.0_R4P / p0(3) ; iz1 = 1.0_R4P / p1(3) ; iz2 = 1.0_R4P / p2(3)
+      sx0 = hw + fy_p * p0(1) * iz0 ; sy0 = hh - fy_p * p0(2) * iz0
+      sx1 = hw + fy_p * p1(1) * iz1 ; sy1 = hh - fy_p * p1(2) * iz1
+      sx2 = hw + fy_p * p2(1) * iz2 ; sy2 = hh - fy_p * p2(2) * iz2
+      a0 = n0 * iz0 ; a1 = n1 * iz1 ; a2 = n2 * iz2
+      q0 = s0 * iz0 ; q1 = s1 * iz1 ; q2 = s2 * iz2
+   endif
+
+   minx = min(sx0, min(sx1, sx2)) ; maxx = max(sx0, max(sx1, sx2))
+   miny = min(sy0, min(sy1, sy2)) ; maxy = max(sy0, max(sy1, sy2))
+   if (maxx < 0.0_R4P .or. minx >= real(w, R4P) .or. maxy < 0.0_R4P .or. miny >= real(h, R4P)) return
+
+   area = (sx1 - sx0) * (sy2 - sy0) - (sy1 - sy0) * (sx2 - sx0)
+   if (abs(area) < 1.0e-6_R4P) return
+   if (area < 0.0_R4P) then
+      ! Swap vertices 1 and 2 so signed area is positive
+      tmp = sx1 ; sx1 = sx2 ; sx2 = tmp
+      tmp = sy1 ; sy1 = sy2 ; sy2 = tmp
+      tmp = iz1 ; iz1 = iz2 ; iz2 = tmp
+      tmp = q1  ; q1  = q2  ; q2  = tmp
+      tmp = a1(1) ; a1(1) = a2(1) ; a2(1) = tmp
+      tmp = a1(2) ; a1(2) = a2(2) ; a2(2) = tmp
+      tmp = a1(3) ; a1(3) = a2(3) ; a2(3) = tmp
+      area = -area
+   endif
+
+   tx0 = max(1_I4P, int(floor(minx), I4P) / TILE_SIZE + 1_I4P)
+   tx1 = min(ntx,   int(floor(maxx), I4P) / TILE_SIZE + 1_I4P)
+   ty0 = max(1_I4P, int(floor(miny), I4P) / TILE_SIZE + 1_I4P)
+   ty1 = min(nty,   int(floor(maxy), I4P) / TILE_SIZE + 1_I4P)
+   if (tx1 < tx0 .or. ty1 < ty0) return
+
+   if (pt%n >= pt%cap) call grow_proj_soa(pt)
+   pt%n = pt%n + 1_I4P
+   idx = pt%n
+   pt%sx0(idx) = sx0 ; pt%sy0(idx) = sy0
+   pt%sx1(idx) = sx1 ; pt%sy1(idx) = sy1
+   pt%sx2(idx) = sx2 ; pt%sy2(idx) = sy2
+   pt%iz0(idx) = iz0 ; pt%iz1(idx) = iz1 ; pt%iz2(idx) = iz2
+   pt%n0x(idx) = a0(1) ; pt%n0y(idx) = a0(2) ; pt%n0z(idx) = a0(3)
+   pt%n1x(idx) = a1(1) ; pt%n1y(idx) = a1(2) ; pt%n1z(idx) = a1(3)
+   pt%n2x(idx) = a2(1) ; pt%n2y(idx) = a2(2) ; pt%n2z(idx) = a2(3)
+   pt%s0(idx) = q0 ; pt%s1(idx) = q1 ; pt%s2(idx) = q2
+   pt%inv_area(idx) = 1.0_R4P / area
+   pt%tx0(idx) = tx0 ; pt%tx1(idx) = tx1 ; pt%ty0(idx) = ty0 ; pt%ty1(idx) = ty1
+   pt%mat_id(idx) = mid
+   endsubroutine emit_projected_tri
+
+   pure subroutine clip_near_plane(p_in, n_in, s_in, n_in_v, z_near, p_out, n_out, s_out, n_out_v)
+   !< Sutherland-Hodgman clip of a convex polygon against `z >= z_near`.
+   real(R4P),    intent(in)  :: p_in(3, 4), n_in(3, 4), s_in(4), z_near
+   integer(I4P), intent(in)  :: n_in_v
+   real(R4P),    intent(out) :: p_out(3, 4), n_out(3, 4), s_out(4)
+   integer(I4P), intent(out) :: n_out_v
+   integer(I4P)              :: i, j
+   real(R4P)                 :: da, db, t
+
+   n_out_v = 0_I4P
+   do i = 1_I4P, n_in_v
+      j = mod(i, n_in_v) + 1_I4P
+      da = p_in(3, i) - z_near
+      db = p_in(3, j) - z_near
+      if (da >= 0.0_R4P) then
+         n_out_v = n_out_v + 1_I4P
+         p_out(:, n_out_v) = p_in(:, i)
+         n_out(:, n_out_v) = n_in(:, i)
+         s_out(n_out_v) = s_in(i)
+         if (db < 0.0_R4P) then
+            t = da / (da - db)
+            n_out_v = n_out_v + 1_I4P
+            p_out(:, n_out_v) = p_in(:, i) + t * (p_in(:, j) - p_in(:, i))
+            n_out(:, n_out_v) = n_in(:, i) + t * (n_in(:, j) - n_in(:, i))
+            s_out(n_out_v) = s_in(i) + t * (s_in(j) - s_in(i))
+         endif
+      elseif (db >= 0.0_R4P) then
+         t = da / (da - db)
+         n_out_v = n_out_v + 1_I4P
+         p_out(:, n_out_v) = p_in(:, i) + t * (p_in(:, j) - p_in(:, i))
+         n_out(:, n_out_v) = n_in(:, i) + t * (n_in(:, j) - n_in(:, i))
+         s_out(n_out_v) = s_in(i) + t * (s_in(j) - s_in(i))
+      endif
+   enddo
+   endsubroutine clip_near_plane
+
+   !--- Declarative `scene { ... }` DSL (Decision D4) ------------------------------------------------------------------
+
+   subroutine run_scene_dsl(body, iostat, iomsg)
+   !< Execute a declarative `scene { ... }` block (or its inner body) and save the rendered PNG(s).
+   !<
+   !< Supported directives (one per line or `;`-separated; `#` starts a comment):
+   !< - `size W, H`
+   !< - `background '#ffffff'`
+   !< - `ssao on|off [radius R] [strength S]`
+   !< - `ssaa on|off`
+   !< - `camera pos X,Y,Z focal FX,FY,FZ [up UX,UY,UZ] [fov DEG] [ortho [SCALE]]`
+   !< - `surface 'file.stl' [color '#5a5a5a'] [ambient A] [diffuse D] [specular S] [shininess P]`
+   !< - `vtp 'file.vtp' [palette 'viridis'] [clim LO,HI] [color '#hex'] [specular S]`
+   !< - `isosurface mesh 'file' field 'expr' level L [color_field 'cexpr'] [palette 'viridis'] [clim LO,HI] [color '#hex']`
+   !< - `slice mesh 'file' field 'expr' axis x|y|z pos P [palette 'magma'] [clim LO,HI]`
+   !< - `oblique mesh 'file' field 'expr' origin X,Y,Z normal NX,NY,NZ [palette 'magma'] [clim LO,HI]`
+   !< - `output 'scene.png'`
+   character(len=*),              intent(in)  :: body   !< Full `scene { ... }` or inner statements.
+   integer(I4P),                  intent(out) :: iostat !< 0 on success.
+   character(len=:), allocatable, intent(out) :: iomsg  !< Error message.
+   type(scene3d_object)                       :: sc
+   character(len=:), allocatable              :: inner, line, words(:), kw
+   integer(I4P)                               :: p0, p1, pos, nlen, nw, i, w, h, ax
+   real(R8P)                                  :: cpos(3), cfoc(3), cup(3), fov, oscale, lvl, spos, orig(3), norm(3)
+   real(R8P)                                  :: amb, dif, spc, shi, clim(2), rad, str
+   logical                                    :: ortho, has_clim, has_col, has_pal, has_cfield, rendered
+   character(len=:), allocatable              :: path, fexpr, cexpr, pal, col, out_file
+   type(surface_object)                       :: surf
+   type(isosurface_object)                    :: iso
+   type(mesh_object)                          :: mesh
+   type(mesh_plane)                           :: mpl
+   type(mesh_oblique_plane)                   :: opl
+
+   iostat = 0_I4P
+   iomsg = ''
+   call sc%init()
+   cpos = sc%camera%position ; cfoc = sc%camera%focal ; cup = sc%camera%up
+   fov = sc%camera%fov_deg ; ortho = .false. ; oscale = 0.0_R8P
+   rendered = .false.
+
+   ! Strip optional outer `scene { ... }`
+   p0 = index(body, '{')
+   p1 = index(body, '}', back=.true.)
+   if (p0 > 0_I4P .and. p1 > p0) then
+      inner = body(p0 + 1_I4P:p1 - 1_I4P)
+   else
+      inner = body
+   endif
+
+   nlen = len(inner)
+   pos = 1_I4P
+   do while (pos <= nlen)
+      call next_dsl_line(inner, pos, line)
+      if (len_trim(line) == 0) cycle
+      call split_dsl_words(line, words, nw)
+      if (nw < 1_I4P) cycle
+      kw = lower_str(words(1))
+
+      select case (kw)
+      case ('size')
+         if (nw < 3_I4P) then
+            iostat = 1_I4P ; iomsg = 'scene: size expects W H' ; return
+         endif
+         w = nint(parse_num(words(2), iostat, iomsg), I4P) ; if (iostat /= 0_I4P) return
+         h = nint(parse_num(words(3), iostat, iomsg), I4P) ; if (iostat /= 0_I4P) return
+         sc%width = max(w, 1_I4P) ; sc%height = max(h, 1_I4P)
+
+      case ('background', 'bg')
+         if (nw < 2_I4P) then
+            iostat = 1_I4P ; iomsg = 'scene: background expects a color' ; return
+         endif
+         sc%background = parse_hex_rgb(words(2))
+
+      case ('ssao')
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('on', 'true', '1')  ; sc%ssao = .true.  ; i = i + 1_I4P
+            case ('off', 'false', '0'); sc%ssao = .false. ; i = i + 1_I4P
+            case ('radius')
+               rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               sc%ssao_radius = real(max(rad, 0.0_R8P), R4P) ; i = i + 2_I4P
+            case ('strength')
+               str = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               sc%ssao_strength = real(min(max(str, 0.0_R8P), 1.0_R8P), R4P) ; i = i + 2_I4P
+            case default ; i = i + 1_I4P
+            endselect
+         enddo
+
+      case ('ssaa')
+         if (nw >= 2_I4P) sc%ssaa = (lower_str(words(2)) == 'on' .or. lower_str(words(2)) == 'true')
+
+      case ('camera')
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('pos', 'position')
+               call parse_vec3(words, i + 1_I4P, nw, cpos, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
+            case ('focal', 'target', 'at')
+               call parse_vec3(words, i + 1_I4P, nw, cfoc, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
+            case ('up')
+               call parse_vec3(words, i + 1_I4P, nw, cup, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
+            case ('fov')
+               fov = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 2_I4P
+            case ('ortho', 'orthographic')
+               ortho = .true. ; i = i + 1_I4P
+               if (i <= nw) then
+                  if (is_numeric_word(words(i))) then
+                     oscale = parse_num(words(i), iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 1_I4P
+                  endif
+               endif
+            case default ; i = i + 1_I4P
+            endselect
+         enddo
+         call sc%set_camera(cpos, cfoc, up=cup, fov_deg=fov, orthographic=ortho, ortho_scale=oscale)
+
+      case ('surface', 'stl')
+         if (nw < 2_I4P) then
+            iostat = 1_I4P ; iomsg = 'scene: surface expects STL path' ; return
+         endif
+         path = trim(words(2))
+         col = '#5a5a5a' ; amb = 0.28_R8P ; dif = 0.68_R8P ; spc = 0.35_R8P ; shi = 32.0_R8P
+         i = 3_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('color')     ; col = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('ambient')   ; amb = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('diffuse')   ; dif = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('specular')  ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('shininess') ; shi = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case default ; i = i + 1_I4P
+            endselect
+            if (iostat /= 0_I4P) return
+         enddo
+         call surf%load(path, iostat, iomsg) ; if (iostat /= 0_I4P) return
+         call sc%add_surface(surf, color=col, ambient=amb, diffuse=dif, specular=spc, shininess=shi)
+
+      case ('vtp')
+         if (nw < 2_I4P) then
+            iostat = 1_I4P ; iomsg = 'scene: vtp expects .vtp path' ; return
+         endif
+         path = trim(words(2))
+         has_col = .false. ; has_pal = .false. ; has_clim = .false.
+         col = '#4c78a8' ; pal = 'viridis' ; spc = 0.25_R8P ; clim = [0.0_R8P, 1.0_R8P]
+         i = 3_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('color')    ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
+            case ('palette')  ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
+            case ('specular') ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('clim')
+               clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               has_clim = .true. ; i = i + 3_I4P
+            case default ; i = i + 1_I4P
+            endselect
+            if (iostat /= 0_I4P) return
+         enddo
+         call iso%read_vtp(path, iostat, iomsg) ; if (iostat /= 0_I4P) return
+         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc)
+
+      case ('isosurface', 'iso')
+         path = '' ; fexpr = '' ; cexpr = '' ; lvl = 0.0_R8P
+         has_col = .false. ; has_pal = .false. ; has_clim = .false. ; has_cfield = .false.
+         col = '#4c78a8' ; pal = 'viridis' ; spc = 0.25_R8P ; clim = [0.0_R8P, 1.0_R8P]
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('mesh')        ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('field')       ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('level')       ; lvl = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('color_field') ; cexpr = trim(words(min(i + 1_I4P, nw))) ; has_cfield = .true. ; i = i + 2_I4P
+            case ('palette')     ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
+            case ('color')       ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
+            case ('specular')    ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('clim')
+               clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               has_clim = .true. ; i = i + 3_I4P
+            case default ; i = i + 1_I4P
+            endselect
+            if (iostat /= 0_I4P) return
+         enddo
+         call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+         if (has_cfield) then
+            call iso%extract_mesh(mesh, fexpr, lvl, iostat, iomsg, color_expr=cexpr)
+         else
+            call iso%extract_mesh(mesh, fexpr, lvl, iostat, iomsg)
+         endif
+         if (iostat /= 0_I4P) return
+         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc)
+
+      case ('slice')
+         path = '' ; fexpr = '' ; ax = 3_I4P ; spos = 0.0_R8P ; pal = 'magma' ; has_clim = .false.
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('mesh')    ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('field')   ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('axis')
+               select case (lower_str(words(min(i + 1_I4P, nw))))
+               case ('x', '1') ; ax = 1_I4P
+               case ('y', '2') ; ax = 2_I4P
+               case default    ; ax = 3_I4P
+               endselect
+               i = i + 2_I4P
+            case ('pos', 'at') ; spos = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('palette')   ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('clim')
+               clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               has_clim = .true. ; i = i + 3_I4P
+            case default ; i = i + 1_I4P
+            endselect
+            if (iostat /= 0_I4P) return
+         enddo
+         call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+         call slice_field(mesh, fexpr, mpl, normal=ax, position=spos, iostat=iostat, iomsg=iomsg)
+         if (iostat /= 0_I4P) return
+         if (has_clim) then
+            call sc%add_plane(mpl, palette=pal, clim=clim)
+         else
+            call sc%add_plane(mpl, palette=pal)
+         endif
+
+      case ('oblique')
+         path = '' ; fexpr = '' ; orig = 0.0_R8P ; norm = [0.0_R8P, 0.0_R8P, 1.0_R8P] ; pal = 'magma' ; has_clim = .false.
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('mesh')    ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('field')   ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('origin')
+               call parse_vec3(words, i + 1_I4P, nw, orig, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
+            case ('normal')
+               call parse_vec3(words, i + 1_I4P, nw, norm, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
+            case ('palette') ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('clim')
+               clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               has_clim = .true. ; i = i + 3_I4P
+            case default ; i = i + 1_I4P
+            endselect
+            if (iostat /= 0_I4P) return
+         enddo
+         call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+         call slice_oblique_field(mesh, fexpr, orig, norm, opl, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+         if (has_clim) then
+            call sc%add_oblique(opl, palette=pal, clim=clim)
+         else
+            call sc%add_oblique(opl, palette=pal)
+         endif
+
+      case ('output', 'save')
+         if (nw < 2_I4P) then
+            iostat = 1_I4P ; iomsg = 'scene: output expects a PNG filename' ; return
+         endif
+         out_file = trim(words(2))
+         call sc%save(out_file, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+         rendered = .true.
+
+      case default
+         iostat = 1_I4P ; iomsg = 'scene: unknown directive "'//trim(words(1))//'"' ; return
+      endselect
+   enddo
+   if (.not. rendered) then
+      iostat = 1_I4P ; iomsg = 'scene: missing "output" directive'
+   endif
+   endsubroutine run_scene_dsl
+
+   !--- Internal Helpers -----------------------------------------------------------------------------------------------
+
+   subroutine add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc)
+   type(scene3d_object),    intent(inout) :: sc
+   type(isosurface_object), intent(in)    :: iso
+   logical,                 intent(in)    :: has_col, has_pal, has_clim
+   character(len=*),        intent(in)    :: col, pal
+   real(R8P),               intent(in)    :: clim(2), spc
+
+   if (has_pal .and. has_clim) then
+      call sc%add_isosurface(iso, palette=pal, clim=clim, specular=spc)
+   elseif (has_pal) then
+      call sc%add_isosurface(iso, palette=pal, specular=spc)
+   elseif (has_col) then
+      call sc%add_isosurface(iso, color=col, specular=spc)
+   elseif (has_clim) then
+      call sc%add_isosurface(iso, clim=clim, specular=spc)
+   else
+      call sc%add_isosurface(iso, specular=spc)
+   endif
+   endsubroutine add_iso_opt
+
+   subroutine load_dsl_mesh(path, mesh, iostat, iomsg)
+   character(len=*),              intent(in)  :: path
+   type(mesh_object),             intent(out) :: mesh
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+   type(xh5f_object)                          :: xh
+   integer(I4P), allocatable                  :: fids(:)
+   logical,      allocatable                  :: blks(:)
+   integer(I4P)                               :: k
+
+   if (is_vtk_file(path)) then
+      call read_vtk(path, mesh, iostat, iomsg)
+   else
+      call xh%open(path, mesh, iostat=iostat, iomsg=iomsg)
+      if (iostat == 0_I4P .and. allocated(mesh%field_names) .and. allocated(mesh%blocks)) then
+         allocate(fids(size(mesh%field_names)), blks(size(mesh%blocks)))
+         fids = [(k, k = 1_I4P, size(mesh%field_names, kind=I4P))]
+         blks = .true.
+         call xh%load(mesh, fids, blks, iostat, iomsg)
+      endif
+   endif
+   endsubroutine load_dsl_mesh
+
+   subroutine push_mesh(self, item)
+   type(scene3d_object), intent(inout) :: self
+   type(mesh3d_item),    intent(in)    :: item
+   type(mesh3d_item), allocatable      :: grown(:)
+   integer(I4P)                        :: n
+
+   n = self%n_meshes
+   allocate(grown(n + 1_I4P))
+   if (n > 0_I4P) grown(1:n) = self%meshes(1:n)
+   grown(n + 1_I4P) = item
+   call move_alloc(grown, self%meshes)
+   self%n_meshes = n + 1_I4P
+   endsubroutine push_mesh
+
+   subroutine alloc_proj_soa(pt, cap)
+   type(proj_tris_soa), intent(out) :: pt
+   integer(I4P),        intent(in)  :: cap
+
+   pt%n = 0_I4P ; pt%cap = cap
+   allocate(pt%sx0(cap), pt%sy0(cap), pt%sx1(cap), pt%sy1(cap), pt%sx2(cap), pt%sy2(cap))
+   allocate(pt%iz0(cap), pt%iz1(cap), pt%iz2(cap))
+   allocate(pt%n0x(cap), pt%n0y(cap), pt%n0z(cap), pt%n1x(cap), pt%n1y(cap), pt%n1z(cap), pt%n2x(cap), pt%n2y(cap), pt%n2z(cap))
+   allocate(pt%s0(cap), pt%s1(cap), pt%s2(cap), pt%inv_area(cap))
+   allocate(pt%tx0(cap), pt%tx1(cap), pt%ty0(cap), pt%ty1(cap), pt%mat_id(cap))
+   endsubroutine alloc_proj_soa
+
+   subroutine grow_proj_soa(pt)
+   type(proj_tris_soa), intent(inout) :: pt
+   integer(I4P)                       :: n, ncap
+
+   n = pt%n ; ncap = max(2_I4P * pt%cap, 256_I4P)
+   call grow_r4(pt%sx0, n, ncap) ; call grow_r4(pt%sy0, n, ncap)
+   call grow_r4(pt%sx1, n, ncap) ; call grow_r4(pt%sy1, n, ncap)
+   call grow_r4(pt%sx2, n, ncap) ; call grow_r4(pt%sy2, n, ncap)
+   call grow_r4(pt%iz0, n, ncap) ; call grow_r4(pt%iz1, n, ncap) ; call grow_r4(pt%iz2, n, ncap)
+   call grow_r4(pt%n0x, n, ncap) ; call grow_r4(pt%n0y, n, ncap) ; call grow_r4(pt%n0z, n, ncap)
+   call grow_r4(pt%n1x, n, ncap) ; call grow_r4(pt%n1y, n, ncap) ; call grow_r4(pt%n1z, n, ncap)
+   call grow_r4(pt%n2x, n, ncap) ; call grow_r4(pt%n2y, n, ncap) ; call grow_r4(pt%n2z, n, ncap)
+   call grow_r4(pt%s0,  n, ncap) ; call grow_r4(pt%s1,  n, ncap) ; call grow_r4(pt%s2,  n, ncap)
+   call grow_r4(pt%inv_area, n, ncap)
+   call grow_i4(pt%tx0, n, ncap) ; call grow_i4(pt%tx1, n, ncap)
+   call grow_i4(pt%ty0, n, ncap) ; call grow_i4(pt%ty1, n, ncap)
+   call grow_i4(pt%mat_id, n, ncap)
+   pt%cap = ncap
+   endsubroutine grow_proj_soa
+
+   pure subroutine grow_r4(a, n, ncap)
+   real(R4P), allocatable, intent(inout) :: a(:)
+   integer(I4P),           intent(in)    :: n, ncap
+   real(R4P), allocatable                :: tmp(:)
+
+   allocate(tmp(ncap)) ; if (n > 0_I4P) tmp(1:n) = a(1:n) ; call move_alloc(tmp, a)
+   endsubroutine grow_r4
+
+   pure subroutine grow_i4(a, n, ncap)
+   integer(I4P), allocatable, intent(inout) :: a(:)
+   integer(I4P),              intent(in)    :: n, ncap
+   integer(I4P), allocatable                :: tmp(:)
+
+   allocate(tmp(ncap)) ; if (n > 0_I4P) tmp(1:n) = a(1:n) ; call move_alloc(tmp, a)
+   endsubroutine grow_i4
+
+   subroutine build_palette_lut(name, lut)
+   !< Build a 256-entry RGB (`0..1`) lookup table from any named `foresight` palette.
+   character(len=*), intent(in)  :: name
+   real(R4P),        intent(out) :: lut(3, 0:255)
+   type(palette_object)          :: pal
+   character(len=:), allocatable :: err
+   integer(I4P)                  :: i
+   real(R8P)                     :: c(3)
+
+   call palette_words(trim(name), pal, err)
+   do i = 0_I4P, 255_I4P
+      c = pal%rgb1(real(i, R8P) / 255.0_R8P)
+      lut(:, i) = real(c, R4P)
+   enddo
+   endsubroutine build_palette_lut
+
+   pure function parse_hex_rgb(spec) result(rgb)
+   !< Parse `'#rrggbb'` or any gnuplot named color into `rgb(3)` in `[0, 1]`.
+   character(len=*), intent(in)  :: spec
+   real(R4P)                     :: rgb(3)
+   character(len=:), allocatable :: h
+   integer(I4P)                  :: r, g, b, ios
+   logical                       :: ok
+
+   call gnuplot_color(trim(adjustl(spec)), h, ok)
+   if (ok) then
+      if (h == 'white') then
+         rgb = [1.0_R4P, 1.0_R4P, 1.0_R4P]
+         return
+      elseif (h == 'black') then
+         rgb = [0.0_R4P, 0.0_R4P, 0.0_R4P]
+         return
+      elseif (len(h) >= 7) then
+         if (h(1:1) == '#') then
+            read(h(2:3), '(Z2)', iostat=ios) r
+            if (ios == 0_I4P) read(h(4:5), '(Z2)', iostat=ios) g
+            if (ios == 0_I4P) read(h(6:7), '(Z2)', iostat=ios) b
+            if (ios == 0_I4P) then
+               rgb = [real(r, R4P), real(g, R4P), real(b, R4P)] / 255.0_R4P
+               return
+            endif
+         endif
+      endif
+   endif
+   rgb = [0.6_R4P, 0.6_R4P, 0.6_R4P]
+   endfunction parse_hex_rgb
+
+   pure function cross3_r8(a, b) result(c)
+   real(R8P), intent(in) :: a(3), b(3)
+   real(R8P)             :: c(3)
+   c = [a(2)*b(3) - a(3)*b(2), a(3)*b(1) - a(1)*b(3), a(1)*b(2) - a(2)*b(1)]
+   endfunction cross3_r8
+
+   subroutine next_dsl_line(text, pos, line)
+   character(len=*),              intent(in)    :: text
+   integer(I4P),                  intent(inout) :: pos
+   character(len=:), allocatable, intent(out)   :: line
+   integer(I4P)                                 :: n, start, i
+   character(len=1)                             :: q, ch
+
+   n = len(text) ; start = pos ; q = ' '
+   do i = pos, n
+      ch = text(i:i)
+      if (q /= ' ') then
+         if (ch == q) q = ' '
+      else
+         if (ch == '"' .or. ch == "'") then
+            q = ch
+         elseif (ch == new_line('a') .or. ch == ';') then
+            line = strip_dsl_comment(text(start:i - 1_I4P))
+            pos = i + 1_I4P
+            return
+         endif
+      endif
+   enddo
+   line = strip_dsl_comment(text(start:n))
+   pos = n + 1_I4P
+   endsubroutine next_dsl_line
+
+   pure function strip_dsl_comment(s) result(out_s)
+   character(len=*), intent(in)  :: s
+   character(len=:), allocatable :: out_s
+   integer(I4P)                  :: i, n
+   character(len=1)              :: q, ch
+
+   n = len(s) ; q = ' '
+   do i = 1_I4P, n
+      ch = s(i:i)
+      if (q /= ' ') then
+         if (ch == q) q = ' '
+      else
+         if (ch == '"' .or. ch == "'") then
+            q = ch
+         elseif (ch == '#') then
+            out_s = trim(adjustl(s(1:i - 1_I4P)))
+            return
+         endif
+      endif
+   enddo
+   out_s = trim(adjustl(s))
+   endfunction strip_dsl_comment
+
+   subroutine split_dsl_words(line, words, nw)
+   character(len=*),              intent(in)  :: line
+   character(len=:), allocatable, intent(out) :: words(:)
+   integer(I4P),                  intent(out) :: nw
+   character(len=256)                         :: buf(64)
+   integer(I4P)                               :: i, n, s, e
+   character(len=1)                           :: q, ch
+
+   nw = 0_I4P ; n = len_trim(line) ; i = 1_I4P
+   do while (i <= n .and. nw < 64_I4P)
+      do while (i <= n)
+         ch = line(i:i)
+         if (ch /= ' ' .and. ch /= char(9) .and. ch /= ',') exit
+         i = i + 1_I4P
+      enddo
+      if (i > n) exit
+      ch = line(i:i)
+      if (ch == '"' .or. ch == "'") then
+         q = ch ; i = i + 1_I4P ; s = i
+         do while (i <= n)
+            if (line(i:i) == q) exit
+            i = i + 1_I4P
+         enddo
+         e = i - 1_I4P
+         if (i <= n) i = i + 1_I4P
+      else
+         s = i
+         do while (i <= n)
+            ch = line(i:i)
+            if (ch == ' ' .or. ch == char(9) .or. ch == ',') exit
+            i = i + 1_I4P
+         enddo
+         e = i - 1_I4P
+      endif
+      nw = nw + 1_I4P
+      if (e >= s) then
+         buf(nw) = line(s:min(e, s + 255_I4P))
+      else
+         buf(nw) = ''
+      endif
+   enddo
+   allocate(character(len=256) :: words(max(nw, 1_I4P)))
+   do i = 1_I4P, nw
+      words(i) = buf(i)
+   enddo
+   endsubroutine split_dsl_words
+
+   pure function lower_str(s) result(r)
+   character(len=*), intent(in)  :: s
+   character(len=:), allocatable :: r
+   integer(I4P)                  :: i, n, c
+
+   n = len_trim(s)
+   allocate(character(len=n) :: r)
+   do i = 1_I4P, n
+      c = iachar(s(i:i))
+      if (c >= iachar('A') .and. c <= iachar('Z')) c = c + 32_I4P
+      r(i:i) = achar(c)
+   enddo
+   endfunction lower_str
+
+   pure function is_numeric_word(w) result(yes)
+   character(len=*), intent(in) :: w
+   logical                      :: yes
+   real(R8P)                    :: v
+   integer(I4P)                 :: ios
+
+   yes = .false.
+   if (len_trim(w) == 0) return
+   read(w, *, iostat=ios) v
+   yes = (ios == 0_I4P)
+   endfunction is_numeric_word
+
+   function parse_num(w, iostat, iomsg) result(v)
+   character(len=*),              intent(in)  :: w
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+   real(R8P)                                  :: v
+   integer(I4P)                               :: ios
+
+   iostat = 0_I4P ; iomsg = '' ; v = 0.0_R8P
+   read(w, *, iostat=ios) v
+   if (ios /= 0_I4P) then
+      iostat = 1_I4P ; iomsg = 'scene: expected number, got "'//trim(w)//'"'
+   endif
+   endfunction parse_num
+
+   subroutine parse_vec3(words, i0, nw, vec, iostat, iomsg)
+   character(len=*),              intent(in)  :: words(:)
+   integer(I4P),                  intent(in)  :: i0, nw
+   real(R8P),                     intent(out) :: vec(3)
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+
+   iostat = 0_I4P ; iomsg = '' ; vec = 0.0_R8P
+   if (i0 + 2_I4P > nw) then
+      iostat = 1_I4P ; iomsg = 'scene: expected 3 coordinates' ; return
+   endif
+   vec(1) = parse_num(words(i0), iostat, iomsg) ; if (iostat /= 0_I4P) return
+   vec(2) = parse_num(words(i0 + 1_I4P), iostat, iomsg) ; if (iostat /= 0_I4P) return
+   vec(3) = parse_num(words(i0 + 2_I4P), iostat, iomsg)
+   endsubroutine parse_vec3
+endmodule foresight_render3d
