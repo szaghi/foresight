@@ -246,6 +246,7 @@ contains
    self%term_name = 'html'
    if (len(output) > 4) then
       if (output(len(output) - 3:) == '.svg') self%term_name = 'svg'
+      if (output(len(output) - 3:) == '.png') self%term_name = 'png'
    endif
    call gnuplot_values(self)
    call default_styles(self)

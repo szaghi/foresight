@@ -9,29 +9,27 @@ module foresight_png
 !< the same bytes for the same image on every compiler (golden tests). CRC-32 as the PNG specification; RFC 4648
 !< base64 encoded statelessly without module-level mutable state.
 use foresight_deflate, only : deflate
+use foresight_sys, only : publish_file, temp_file_path
 use penf, only : I1P, I4P, I8P
 
 implicit none
 private
 public :: base64_encode
 public :: png_base64
+public :: png_bytes
 public :: png_read
+public :: png_write
 public :: inflate
 
 contains
-   function png_base64(rgba, effort) result(code)
-   !< Base64 of the PNG of the image `rgba(channel, column, row)`: red, green, blue, alpha (0..255) of each pixel,
-   !< columns left to right, rows top to bottom; compressed at `effort` (foresight_deflate's, fast when absent).
-   integer(I4P), intent(in)           :: rgba(:,:,:) !< Pixels.
+   function png_bytes(rgba, effort) result(png)
+   !< Raw 8-bit RGBA PNG file bytes of `rgba(channel, column, row)` (columns left-to-right, rows top-to-bottom).
+   integer(I4P), intent(in)           :: rgba(:,:,:) !< Pixels (4, w, h).
    integer(I4P), intent(in), optional :: effort      !< Compression effort.
-   character(len=:), allocatable :: code        !< Base64 text.
-   integer(I1P), allocatable     :: png(:)      !< File bytes.
-   integer(I1P), allocatable     :: raw(:)      !< Rows, each led by its filter byte (0).
-   integer(I1P), allocatable     :: zlib(:)     !< zlib stream.
-   integer(I4P)                  :: w           !< Width.
-   integer(I4P)                  :: h           !< Height.
-   integer(I4P)                  :: r           !< Row counter.
-   integer(I4P)                  :: p           !< Byte position.
+   integer(I1P), allocatable          :: png(:)      !< PNG file bytes.
+   integer(I1P), allocatable          :: raw(:)      !< Rows, each led by filter byte 0.
+   integer(I1P), allocatable          :: zlib(:)     !< Compressed zlib stream.
+   integer(I4P)                       :: w, h, r, p  !< Dimensions and cursors.
 
    w = size(rgba, 2, kind=I4P)
    h = size(rgba, 3, kind=I4P)
@@ -45,7 +43,48 @@ contains
    zlib = deflate(raw, effort)
    png = [byte([137, 80, 78, 71, 13, 10, 26, 10]), &
           chunk('IHDR', [be32(w), be32(h), byte([8, 6, 0, 0, 0])]), chunk('IDAT', zlib), chunk('IEND', [integer(I1P) ::])]
-   code = base64_encode(png)
+   endfunction png_bytes
+
+   subroutine png_write(file, rgba, effort, iostat, iomsg)
+   !< Write `rgba(4, w, h)` atomically to PNG `file` (temp file + atomic rename via `publish_file`).
+   character(len=*),              intent(in)           :: file        !< Output PNG file.
+   integer(I4P),                  intent(in)           :: rgba(:,:,:) !< Pixels (4, w, h).
+   integer(I4P),                  intent(in), optional :: effort      !< Compression effort.
+   integer(I4P),                  intent(out)          :: iostat      !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg       !< Error message.
+   integer(I1P), allocatable                           :: bytes(:)    !< Encoded PNG stream.
+   character(len=:), allocatable                       :: tmp         !< Temporary path.
+   character(len=512)                                  :: msg         !< Fortran I/O message.
+   integer(I4P)                                        :: unit, ios   !< File unit & status.
+
+   iostat = 0_I4P
+   iomsg = ''
+   bytes = png_bytes(rgba, effort)
+   tmp = temp_file_path(file)
+   msg = ''
+   open(newunit=unit, file=tmp, access='stream', form='unformatted', action='write', status='replace', &
+        iostat=ios, iomsg=msg)
+   if (ios /= 0_I4P) then
+      iostat = ios
+      iomsg = trim(file)//': '//trim(msg)
+      return
+   endif
+   write(unit, iostat=ios, iomsg=msg) bytes
+   call publish_file(unit, tmp, file, ios, msg, bytes=int(size(bytes), I8P))
+   if (ios /= 0_I4P) then
+      iostat = ios
+      iomsg = trim(msg)
+   endif
+   endsubroutine png_write
+
+   function png_base64(rgba, effort) result(code)
+   !< Base64 of the PNG of the image `rgba(channel, column, row)`: red, green, blue, alpha (0..255) of each pixel,
+   !< columns left to right, rows top to bottom; compressed at `effort` (foresight_deflate's, fast when absent).
+   integer(I4P), intent(in)           :: rgba(:,:,:) !< Pixels.
+   integer(I4P), intent(in), optional :: effort      !< Compression effort.
+   character(len=:), allocatable      :: code        !< Base64 text.
+
+   code = base64_encode(png_bytes(rgba, effort))
    endfunction png_base64
 
    pure function base64_encode(bytes) result(code)

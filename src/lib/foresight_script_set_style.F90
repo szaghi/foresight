@@ -244,7 +244,7 @@ contains
       call self%symbols%set_string('GPVAL_ENCODING', text)
    elseif (keyword(option, 'terminal', 2_I4P)) then
       if (size(tokens) < 2) then
-         call fail('set terminal: svg, html, pdfcairo, cairolatex, dumb or block expected', iostat, iomsg)
+         call fail('set terminal: svg, png, html, pdfcairo, cairolatex, dumb or block expected', iostat, iomsg)
          return
       endif
       text = tokens(2)%text
@@ -262,7 +262,8 @@ contains
       pdf_font_pt = 0.0_R8P
       pdf_family = ''
       select case (text)
-      case ('svg', 'html')
+      case ('svg', 'html', 'png', 'pngcairo')
+         if (text == 'pngcairo') text = 'png'
       case ('cairolatex')
          ! gnuplot 6.0's cairolatex: pdfcairo's drawing (5 x 3 inches, 0.5 pt lines), its texts set by LaTeX, laid out
          ! for 11 pt at fontscale 0.6 (drawn at 4/3: 8.8 pt), black (blacktext), for \input
@@ -285,7 +286,7 @@ contains
       case ('unknown')
          ! gnuplot's terminal that draws nothing: a plot run for its ranges (GPVAL_X_MIN...) alone
       case default
-         call fail('set terminal: unsupported terminal "'//text//'" (supported: svg, html, pdfcairo, pdf, cairolatex, '// &
+         call fail('set terminal: unsupported terminal "'//text//'" (supported: svg, png, html, pdfcairo, pdf, cairolatex, '// &
                    'dumb, block, unknown)', iostat, iomsg)
          return
       endselect
@@ -416,7 +417,7 @@ contains
          elseif (pdf_term .and. is_word(tokens(i)%text, 'compress nocompress')) then
             ! foresight: the PDF's page, tiles and fonts compressed too (its images always are)
             call self%figure%set_compression(streams=tokens(i)%text == 'compress')
-         elseif ((pdf_term .or. text == 'svg' .or. text == 'html') .and. tokens(i)%text == 'deflate') then
+         elseif ((pdf_term .or. text == 'svg' .or. text == 'png' .or. text == 'html') .and. tokens(i)%text == 'deflate') then
             ! foresight: the compression effort, fast (the default) or best
             if (i == size(tokens, kind=I4P)) then
                call fail('set terminal: deflate fast or best expected', iostat, iomsg)

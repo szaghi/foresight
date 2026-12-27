@@ -23,6 +23,7 @@ use foresight_backend_block, only : backend_block, BLOCK_CHARSETS
 use foresight_backend_dumb, only : backend_dumb, TEXT_COLORS
 use foresight_backend_html, only : backend_html
 use foresight_backend_pdf, only : backend_pdf
+use foresight_backend_png, only : backend_png
 use foresight_backend_svg, only : backend_svg
 use foresight_format, only : format_check, real_str
 use foresight_markdown, only : caption_html
@@ -652,11 +653,11 @@ contains
    type(backend_svg)                                    :: svg     !< SVG device.
    type(backend_html)                                   :: html    !< HTML device.
    type(backend_pdf)                                    :: pdf     !< PDF device.
+   type(backend_png)                                    :: png     !< PNG device.
    integer(I4P)                                         :: status  !< Status of the file.
    character(len=1024)                                  :: message !< Its message.
 
-   status = 0_I4P
-   message = ''
+   status = 0_I4P ; message = ''
    call self%ensure_panels
    if (present(info)) info = self%information(file)
    if (file == '-') then
@@ -664,22 +665,17 @@ contains
       call report(self, status, message, iostat, iomsg)
       return
    endif
-   svg%theme = self%theme
-   html%theme = self%theme
-   pdf%theme = self%theme
-   svg%glyphs = self%svg_glyphs
-   pdf%embed = self%pdf_glyphs
-   pdf%line_scale = self%pdf_line_scale
-   pdf%dash_scale = self%pdf_dash_scale
-   pdf%cap = self%pdf_cap
-   pdf%mono = self%pdf_mono
-   pdf%compress = self%pdf_compress
-   pdf%effort = self%deflate_effort
-   svg%effort = self%deflate_effort
-   html%effort = self%deflate_effort
+   svg%theme = self%theme ; html%theme = self%theme ; pdf%theme = self%theme ; png%theme = self%theme
+   svg%glyphs = self%svg_glyphs ; pdf%embed = self%pdf_glyphs
+   pdf%line_scale = self%pdf_line_scale ; pdf%dash_scale = self%pdf_dash_scale
+   pdf%cap = self%pdf_cap ; pdf%mono = self%pdf_mono ; pdf%compress = self%pdf_compress
+   pdf%effort = self%deflate_effort ; svg%effort = self%deflate_effort
+   html%effort = self%deflate_effort ; png%effort = self%deflate_effort
    select case (extension(file))
    case ('svg')
       call self%render(svg, file, status, message)
+   case ('png')
+      call self%render(png, file, status, message)
    case ('pdf')
       call self%render(pdf, file, status, message)
    case ('tex')
@@ -719,7 +715,7 @@ contains
       call text(.false.)
    case default
       status = 1_I4P
-      message = 'unsupported output format of "'//file//'" (supported: .svg, .html, .pdf, .tex, .txt, -)'
+      message = 'unsupported output format of "'//file//'" (supported: .svg, .png, .html, .pdf, .tex, .txt, -)'
    endselect
    call report(self, status, message, iostat, iomsg)
    contains

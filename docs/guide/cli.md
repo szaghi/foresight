@@ -8,12 +8,12 @@ title: Command Line
 usage: foresight [options] [SCRIPT]
        foresight [options] -c SCRIPT [ARG1 ... ARG9]
 
-Render a gnuplot-like SCRIPT to interactive HTML (default SCRIPT.html), SVG, PDF, TeX or text.
+Render a gnuplot-like SCRIPT to interactive HTML (default SCRIPT.html), SVG, PNG, PDF, TeX or text.
 
 options:
   -c, --call SCRIPT ARGS  run SCRIPT with ARGS as ARG1 ... ARG9 (ARGC their number), as gnuplot -c
   -e, --execute COMMANDS  run COMMANDS before SCRIPT (repeatable)
-  -o, --output FILE       default output file (.html, .svg, .pdf, .tex, .txt or -)
+  -o, --output FILE       default output file (.html, .svg, .png, .pdf, .tex, .txt or -)
   -t, --theme NAME        default output theme: classic vfd lcd washi night paper
   -w, --watch [SECONDS]   re-run when SCRIPT or its data files change (default 1 s)
       --max-cycles N      stop watching after N polls
@@ -24,7 +24,7 @@ options:
 ## Output file
 
 Plots go to `SCRIPT.html` (the script name without directory and extension), or `foresight.html` when only `-e`
-commands are given. `-o` changes that default: any output `save` takes (`.svg`, `.html` or `.htm`, `.pdf`, `.tex`,
+commands are given. `-o` changes that default: any output `save` takes (`.svg`, `.png`, `.html` or `.htm`, `.pdf`, `.tex`,
 `.txt`, `-` the standard output); inside the script, `set output` wins, and `set terminal` changes the extension of the default output
 only (`set terminal dumb` or `block` sends it to the standard output). See [Output Formats](output-formats). After a
 run that plotted, `foresight: FILE` on the standard output names the file written (not for the standard output, nor

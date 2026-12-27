@@ -908,9 +908,9 @@ contains
    endif
    if (self%output /= '-') then
       select case (extension(self%output))
-      case ('svg', 'html', 'htm', 'pdf', 'tex', 'txt')
+      case ('svg', 'png', 'html', 'htm', 'pdf', 'tex', 'txt')
       case default
-         call fail('unsupported output "'//self%output//'" (supported: .svg, .html, .pdf, .tex, .txt, -)', iostat, iomsg)
+         call fail('unsupported output "'//self%output//'" (supported: .svg, .png, .html, .pdf, .tex, .txt, -)', iostat, iomsg)
          return
       endselect
    endif

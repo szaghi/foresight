@@ -10,12 +10,13 @@ The format follows the output name, in the library (`fig%save(file)`) and in scr
 |---|---|
 | `*.html`, `*.htm` | interactive page: SVG plus the embedded [viewer](viewer) |
 | `*.svg` | static SVG |
+| `*.png` | standalone pure-Fortran raster PNG (anti-aliased lines, polygons, images, compiled-in fonts & TeX math) |
 | `*.pdf` | PDF, one page |
 | `*.tex` | a LaTeX picture whose texts LaTeX sets, and its graphics as PDF (gnuplot's cairolatex) |
 | `*.txt` | text, the gnuplot `dumb` or `block` terminal |
 | `-` | text on the standard output |
 
-In scripts, `set terminal svg|html|dumb|block` changes the format of the default output (the one derived from the
+In scripts, `set terminal svg|png|html|dumb|block` changes the format of the default output (the one derived from the
 script name) but never an output set explicitly with `set output`.
 
 ## Fonts
@@ -64,6 +65,21 @@ metrics) fills the room exactly.
   glyphs instead, as the PDF: each glyph used defined once (`<path id="fs-g1-36">`, in font units), each character a
   `<use>` of it; the texts stay in the page, transparent, for selection, search and screen readers. The drawing is then
   the same on every machine. HTML pages keep their texts by name: the viewer redraws them.
+
+## PNG
+
+`set terminal png` (or `pngcairo`, library: `fig%save('NAME.png')`) renders the figure directly into an in-memory 8-bit
+RGBA framebuffer and writes a standalone PNG via foresight's pure-Fortran encoder (`foresight_png` + `foresight_deflate`),
+with zero external graphics libraries (`libcairo`, `libpng`, `libz`, or browsers).
+
+- Lines, dashes, dots, markers, error bars, and arrowheads are anti-aliased using sub-pixel signed-distance coverage;
+  filled polygons and compiled-in glyph / TeX-math outlines (`Liberation Sans`, `Latin Modern Roman`, `Latin Modern Math`)
+  are rasterized with 4x4 supersampled non-zero-winding scanlines; `with image` plots blit 8-bit RGBA fields with sharp
+  pixel boundaries.
+- Coordinates are quantized to 1/16 px before rasterization so `gfortran`, `nvfortran`, and `ifx` emit byte-identical
+  PNG files for the same figure.
+
+![Standalone PNG schlieren plate](/examples/cb_png_plate.png)
 
 ## PDF
 
