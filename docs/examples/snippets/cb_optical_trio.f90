@@ -57,6 +57,5 @@ call fig%next_panel()
 call fig%set_title('Interferogram (drho = 0.08)')
 call fig%set_palette('gray') ; call fig%set_cbrange(0.0_R8P, 1.0_R8P) ; call fig%set_size(ratio=-1.0_R8P)
 call fig%image(inf, x, y)
-call fig%unset_multiplot()
 call fig%save('cb_optical_trio.svg')
 endprogram cb_optical_trio
