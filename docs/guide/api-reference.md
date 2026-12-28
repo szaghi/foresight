@@ -36,6 +36,7 @@ npm run docs:api      # formal generate --mirror-sources --diagrams --project fo
 | Entity | Module | Purpose |
 |---|---|---|
 | `mesh_object`, `mesh_block`, `mesh_field` | `foresight_mesh` | block-structured AMR, rectilinear, and curvilinear CFD meshes — see [CFD Fields](mesh) |
+| `unstructured_mesh_object`, `unst_field`, `unst_bvh_node`, `VTK_TRIANGLE`, `VTK_QUAD`, `VTK_TETRA`, `VTK_HEXAHEDRON`, `VTK_WEDGE`, `VTK_PYRAMID` | `foresight_unstructured` | unstructured 2D/3D CFD/FEM mesh container, linear VTK cell types, flat AABB BVH point location, and watertight tetrahedral decomposition |
 | `mesh_plane`, `mesh_oblique_plane`, `mesh_line`, `slice_field`, `slice_oblique_field`, `ortho_slices`, `line_field`, `los_field` | `foresight_mesh_slice`, `foresight_mesh_fields` | axis-aligned, oblique, and orthogonal slices, line probes, derived expressions, velocity-gradient operators, and 3D-to-2D line-of-sight integration |
 | `xh5f_object`, `find_step`, `STEP_LAST`, `xh5f_swmr_watcher`, `xh5f_swmr_probe` | `foresight_mesh_xh5f` | pure-Fortran [HDFor](https://github.com/szaghi/HDFor) reader for MOTIOn XH5F v0/v1 checkpoints and SWMR live watching — see [Files of MOTIOn](mesh#files-of-motion) and [SWMR](monitoring#hdfor-swmr-live-watching) |
 | `is_vtk_file`, `read_vtk`, `write_vtk`, `write_pvd` | `foresight_io_vtk` | pure-Fortran [VTKFortran](https://github.com/szaghi/VTKFortran) XML (`.vti`/`.vtr`/`.vts`/`.vtm`/`.pvd`) and VTKHDF (`.vtkhdf`) reader/writer — see [VTK XML and VTKHDF](mesh#vtk-xml-and-vtkhdf-files) |

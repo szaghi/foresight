@@ -29,6 +29,9 @@ use foresight_streamlines, only : mesh_streamlines, mesh_streamlines_3d, seed_in
                                   streamline3d_set, streamlines_to_tubes, trace_streamlines, trace_streamlines_3d, &
                                   trace_streamlines_even
 use foresight_surface, only : surface_object
+use foresight_unstructured, only : VTK_HEXAHEDRON, VTK_PYRAMID, VTK_QUAD, VTK_TETRA, VTK_TRIANGLE, VTK_WEDGE, &
+                                   cell_type_is_2d, cell_type_nverts, unst_bvh_node, unst_field, &
+                                   unstructured_mesh_object
 use foresight_volume, only : oblique_to_mesh, plane_to_mesh, volume_object
 use foresight_sys, only : rename_file, sleep_ms
 use foresight_theme, only : THEMES
@@ -84,6 +87,18 @@ public :: write_vtk
 public :: isosurface_object
 ! expose STL and 2D .loop surface geometry with BVH distance and body masks
 public :: surface_object
+! expose unstructured CFD/FEM mesh container, VTK cell types, and flat AABB BVH
+public :: VTK_HEXAHEDRON
+public :: VTK_PYRAMID
+public :: VTK_QUAD
+public :: VTK_TETRA
+public :: VTK_TRIANGLE
+public :: VTK_WEDGE
+public :: cell_type_is_2d
+public :: cell_type_nverts
+public :: unst_bvh_node
+public :: unst_field
+public :: unstructured_mesh_object
 ! expose 2D/3D RK4 streamline integration and Bishop-frame streamtubes
 public :: mesh_streamlines
 public :: mesh_streamlines_3d

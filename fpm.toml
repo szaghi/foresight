@@ -242,3 +242,8 @@ main = "foresight_smooth_band_test.F90"
 name = "foresight_batch_test"
 source-dir = "src/tests"
 main = "foresight_batch_test.F90"
+
+[[test]]
+name = "foresight_unstructured_test"
+source-dir = "src/tests"
+main = "foresight_unstructured_test.F90"

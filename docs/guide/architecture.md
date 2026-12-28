@@ -70,15 +70,17 @@ flowchart TD
   tick placement and labels, number formatting, the seven-segment cells a readout format makes and the segments a value
   lights, the palettes from a value to a color (gnuplot's formulae, gradients and cubehelix; the tables of the named
   palettes, generated); gnuplot's enhanced text and the font metrics of its layout.
-- **CFD fields & I/O** (`foresight_mesh`, `foresight_mesh_xh5f`, `foresight_io_vtk`, `foresight_surface`,
-  `foresight_mesh_fields`, `foresight_mesh_slice`, `foresight_mesh_source`): block-structured AMR, rectilinear, and
-  curvilinear grids in memory or read purely in Fortran via [HDFor](https://github.com/szaghi/HDFor) (MOTIOn XH5F v0/v1
-  and SWMR live watching, zero C `libhdf5`) and [VTKFortran](https://github.com/szaghi/VTKFortran) (XML `.vti`/`.vtr`/
-  `.vts`/`.vtp`/`.vtm`/`.pvd` via FoXy and `.vtkhdf` via HDFor). `foresight_surface` loads ASCII/binary `.stl` and 2D
-  `.loop` bodies with a flat AABB BVH for exact signed distance, meridian cuts, and skin masks. `foresight_mesh_fields`
-  evaluates arbitrary expressions and single-pass velocity-gradient operators (`q_criterion`, `lambda2`, `omega_criterion`,
-  `curl_*`, `vorticity`, `helicity`, `div`, `strain_rate`) block by block with OpenMP parallelism; `foresight_mesh_slice`
-  composes axis-aligned slices, oblique planes, lines, and 3D-to-2D line-of-sight integrals with deterministic ordering.
+- **CFD fields & I/O** (`foresight_mesh`, `foresight_unstructured`, `foresight_mesh_xh5f`, `foresight_io_vtk`,
+  `foresight_surface`, `foresight_mesh_fields`, `foresight_mesh_slice`, `foresight_mesh_source`): block-structured AMR,
+  rectilinear, curvilinear, and unstructured 2D/3D (`VTK_TRIANGLE`, `VTK_QUAD`, `VTK_TETRA`, `VTK_HEXAHEDRON`,
+  `VTK_WEDGE`, `VTK_PYRAMID` with flat AABB BVH) grids in memory or read purely in Fortran via
+  [HDFor](https://github.com/szaghi/HDFor) (MOTIOn XH5F v0/v1 and SWMR live watching, zero C `libhdf5`) and
+  [VTKFortran](https://github.com/szaghi/VTKFortran) (XML `.vti`/`.vtr`/`.vts`/`.vtp`/`.vtm`/`.pvd` via FoXy and
+  `.vtkhdf` via HDFor). `foresight_surface` loads ASCII/binary `.stl` and 2D `.loop` bodies with a flat AABB BVH for
+  exact signed distance, meridian cuts, and skin masks. `foresight_mesh_fields` evaluates arbitrary expressions and
+  single-pass velocity-gradient operators (`q_criterion`, `lambda2`, `omega_criterion`, `curl_*`, `vorticity`,
+  `helicity`, `div`, `strain_rate`) block by block with OpenMP parallelism; `foresight_mesh_slice` composes
+  axis-aligned slices, oblique planes, lines, and 3D-to-2D line-of-sight integrals with deterministic ordering.
 - **2D optical flow, streamlines & plates** (`foresight_optical`, `foresight_streamlines`, `foresight_plates`):
   customizable shadowgraph, schlieren, infinite-fringe interferogram, Gaussian blur, percentile clipping, tone mapping,
   film grain, and vignette filters; 2D/3D normalized arc-length RK4 streamlines (power-clustered inflow rakes,
