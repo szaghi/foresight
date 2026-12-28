@@ -161,17 +161,26 @@ def main() -> None:
                     dead += 1
             for name, attrs in PLOT.findall(text):
                 checked += 1
-                if re.search(r"\bpng\b", attrs):
+                is_png = bool(re.search(r"\bpng\b", attrs))
+                is_gif = bool(re.search(r"\bgif\b", attrs))
+                is_svg = bool(re.search(r"\bsvg\b", attrs))
+                has_dark = bool(re.search(r"\bdark\b", attrs))
+                if is_png:
                     ext = ".png"
-                elif re.search(r"\bgif\b", attrs):
+                elif is_gif:
                     ext = ".gif"
-                elif re.search(r"\bsvg\b", attrs):
+                elif is_svg:
                     ext = ".svg"
                 else:
                     ext = ".html"
                 if not os.path.isfile(os.path.join(docs, "public", "examples", name + ext)):
                     print(f"{rel}:{n}: no plot {name}{ext}")
                     dead += 1
+                if (not is_png and not is_gif) or has_dark:
+                    checked += 1
+                    if not os.path.isfile(os.path.join(docs, "public", "examples", name + "-dark" + ext)):
+                        print(f"{rel}:{n}: no dark plot {name}-dark{ext}")
+                        dead += 1
             m = INCLUDE.match(line.strip())
             if m:
                 checked += 1

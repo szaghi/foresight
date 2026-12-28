@@ -2589,7 +2589,7 @@ Toepler dark-field, and Howes rainbow color schlieren on the same supersonic bow
 
 <<< @/examples/snippets/cb_optical_schlieren_knives-knives.f90{fortran}
 
-<Plot name="cb_optical_schlieren_knives" png :width="1140" :height="620" caption="2x3 schlieren comparison: vertical (0°), horizontal (90°), oblique (45°), inverted magnitude, dark-field, and rainbow HSV" />
+<Plot name="cb_optical_schlieren_knives" png dark :width="1140" :height="620" caption="2x3 schlieren comparison: vertical (0°), horizontal (90°), oblique (45°), inverted magnitude, dark-field, and rainbow HSV" />
 
 ### Shadowgraph tone curves and finite-fringe interferograms
 
@@ -2599,4 +2599,4 @@ supersonic bow shock. See [Optical Flow Visualization](/guide/optical).
 
 <<< @/examples/snippets/cb_optical_shadow_interf-shadow_interf.f90{fortran}
 
-<Plot name="cb_optical_shadow_interf" png :width="1020" :height="680" caption="2x2 optical comparison: tanh and log1p shadowgraphs, infinite-fringe and finite-fringe interferograms" />
+<Plot name="cb_optical_shadow_interf" png dark :width="1020" :height="680" caption="2x2 optical comparison: tanh and log1p shadowgraphs, infinite-fringe and finite-fringe interferograms" />

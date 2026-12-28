@@ -32,7 +32,7 @@ In 2D simulations the integral reduces to the slice value; in 3D simulations use
 
 ## Schlieren Modes & Knife-Edge Settings
 
-<Plot name="cb_optical_schlieren_knives" png :width="1140" :height="620" />
+<Plot name="cb_optical_schlieren_knives" png dark :width="1140" :height="620" />
 
 ### Directional Knife-Edge, Magnitude, and Toepler Dark-Field (`schlieren_directional`)
 
@@ -92,7 +92,7 @@ gradient magnitude $m/P_{\text{clip\_hi}}$ via $S = (1 - \exp(-\mathrm{gain}\,m_
 
 ## Shadowgraph Modes & Tone Curves (`shadowgraph_filter`)
 
-<Plot name="cb_optical_shadow_interf" png :width="1020" :height="680" />
+<Plot name="cb_optical_shadow_interf" png dark :width="1020" :height="680" />
 
 ```fortran
 call shadowgraph_filter(lap, out, &

@@ -44,7 +44,7 @@ mkdir -p "$root/build"
   cat "$root/build/docs-examples.log"; echo "docs_examples: library build failed" >&2; exit 1; }
 rm -rf -- "$build"
 mkdir -p "$build/bin" "$run_dir" "$dark_dir" "$ex/snippets" "$ex/output" "$public"
-rm -f -- "$ex"/snippets/* "$ex"/output/*.txt "$public"/*.svg "$public"/*.html "$public"/*.txt "$public"/*.pdf "$public"/*.tex
+rm -f -- "$ex"/snippets/* "$ex"/output/*.txt "$public"/*.svg "$public"/*.html "$public"/*.txt "$public"/*.pdf "$public"/*.tex "$public"/*-dark.png
 report=$root/docs/tutorial/03-papers-and-reports/report
 rm -rf -- "$report"
 
@@ -149,6 +149,14 @@ done
 for f in "$dark_dir"/*.svg "$dark_dir"/*.html; do
   [ -e "$f" ] || continue
   b=$(basename "$f"); cp "$f" "$public/${b%.*}-dark.${b##*.}"
+done
+for f in "$dark_dir"/*.png; do
+  [ -e "$f" ] || continue
+  b=$(basename "$f")
+  [ -e "$ex/files/$b" ] && continue
+  if [ ! -e "$run_dir/$b" ] || ! cmp -s "$run_dir/$b" "$f"; then
+    cp "$f" "$public/${b%.*}-dark.png"
+  fi
 done
 # the report of path F, a page of the site
 if [ -d "$run_dir/report" ]; then mkdir -p "$report" && cp -R "$run_dir/report/." "$report/"; fi

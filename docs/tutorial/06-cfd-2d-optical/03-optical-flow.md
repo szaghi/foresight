@@ -16,7 +16,7 @@ filter) in the focal plane. `schlieren_directional` and `schlieren_rainbow` mode
 
 <<< @/examples/snippets/cb_optical_schlieren_knives-knives.f90{fortran}
 
-<Plot name="cb_optical_schlieren_knives" png :width="1140" :height="620" />
+<Plot name="cb_optical_schlieren_knives" png dark :width="1140" :height="620" />
 
 - **`knife_angle = 0`** (vertical knife): senses $\partial\rho/\partial x$ (bow shock bright symmetrically).
 - **`knife_angle = 90`** (horizontal knife): senses $\partial\rho/\partial y$ (upper and lower bow shock opposite polarity).
@@ -32,7 +32,7 @@ optical path difference directly to bright/dark fringes (`interferogram_filter` 
 
 <<< @/examples/snippets/cb_optical_shadow_interf-shadow_interf.f90{fortran}
 
-<Plot name="cb_optical_shadow_interf" png :width="1020" :height="680" />
+<Plot name="cb_optical_shadow_interf" png dark :width="1020" :height="680" />
 
 ## Archival Photographic Plates (Grain, Vignette, and Body Masking)
 

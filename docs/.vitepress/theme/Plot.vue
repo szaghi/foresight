@@ -3,6 +3,7 @@
   <Plot name="ch1" />              the interactive HTML page, live in the docs: wheel zoom, drag, hotkeys
   <Plot name="cb_logscale" svg />  the static SVG image (light/dark variants)
   <Plot name="cb_cfd_split" png /> standalone pure-Fortran PNG image
+  <Plot name="cb_optical_schlieren_knives" png dark /> themed PNG image (light/dark variants)
   <Plot name="cb_orbit" gif />     animated GIF
   width/height are the plot page size [px] (set terminal ... size W,H), 640x380 by default. A page wider than the
   column is scaled down as a whole (CSS transform): the viewer maps the mouse through it, zoom and pan keep working.
@@ -18,17 +19,18 @@ const props = withDefaults(defineProps<{
   svg?: boolean
   png?: boolean
   gif?: boolean
+  dark?: boolean
   width?: number
   height?: number
   caption?: string
-}>(), { svg: false, png: false, gif: false, width: 640, height: 380, caption: '' })
+}>(), { svg: false, png: false, gif: false, dark: false, width: 640, height: 380, caption: '' })
 
 const { isDark } = useData()
 const isStaticImg = computed(() => props.svg || props.png || props.gif)
 const ext = computed(() => (props.png ? 'png' : props.gif ? 'gif' : props.svg ? 'svg' : 'html'))
 const linkLabel = computed(() => (props.png ? 'PNG' : props.gif ? 'GIF' : props.svg ? 'SVG' : 'page'))
 const src = computed(() => {
-  const themed = !props.png && !props.gif && isDark.value ? '-dark' : ''
+  const themed = ((!props.png && !props.gif) || props.dark) && isDark.value ? '-dark' : ''
   return withBase(`/examples/${props.name}${themed}.${ext.value}`)
 })
 const canvas = ref<HTMLElement | null>(null)
