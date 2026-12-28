@@ -1,0 +1,6 @@
+call schlieren_directional(gx, gy, k0,  knife_angle=0.0_R8P,  mode='knife', cutoff=0.5_R8P, gain=1.8_R8P, mask=mask)
+call schlieren_directional(gx, gy, k90, knife_angle=90.0_R8P, mode='knife', cutoff=0.5_R8P, gain=1.8_R8P, mask=mask)
+call schlieren_directional(gx, gy, k45, knife_angle=45.0_R8P, mode='knife', cutoff=0.5_R8P, gain=1.8_R8P, mask=mask)
+call schlieren_filter(gmag, kmag, exp_map=.true., gain=5.5_R8P, invert=.true., mask=mask)
+call schlieren_directional(gx, gy, kdf, mode='darkfield', cutoff=0.05_R8P, gain=6.0_R8P, mask=mask)
+call schlieren_rainbow(gx, gy, rr, gg, bb, gain=4.5_R8P, mask=mask)

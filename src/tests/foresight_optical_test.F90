@@ -3,23 +3,25 @@
 program foresight_optical_test
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight, only : body_mask, crop_image, crop_plane, film_grain, fringe_count, gaussian_blur, &
-                      interferogram_filter, mesh_plane, optical_percentile, percentile_clip, schlieren_filter, &
-                      script_object, shadowgraph_filter, symmetric_range, tone_map, vignette, I4P, I8P, R8P
+                      interferogram_filter, mesh_plane, optical_percentile, percentile_clip, schlieren_directional, &
+                      schlieren_filter, schlieren_rainbow, script_object, shadowgraph_filter, symmetric_range, tone_map, &
+                      vignette, I4P, I8P, R8P
 
 implicit none
 integer(I4P), parameter       :: NX = 96_I4P, NY = 64_I4P
 real(R8P), parameter          :: PI = acos(-1.0_R8P)
-real(R8P)                     :: rho(NX, NY), grad(NX, NY), lap(NX, NY), ext(4), poly(2, 3)
+real(R8P)                     :: rho(NX, NY), grad(NX, NY), gx(NX, NY), gy(NX, NY), lap(NX, NY), ext(4), poly(2, 3)
 logical                       :: mask(NX, NY)
 real(R8P), allocatable        :: sh_lin(:,:), sh_tanh(:,:), sc_exp(:,:), sc_lin(:,:), intf(:,:), cropped(:,:)
 real(R8P), allocatable        :: g1(:,:), g2(:,:), g3(:,:), bl(:,:), tm(:,:), pc(:,:)
+real(R8P), allocatable        :: kn0(:,:), kn90(:,:), kn45(:,:), kn180(:,:), df1(:,:), df2(:,:), rr(:,:), gg(:,:), bb(:,:)
 real(R8P)                     :: x, y, r2, vmin, vmax, cext(4), p99, err_i, err_s, err_c, s_in, s_out
-integer(I4P)                  :: i, j, fc, fc2, ios, u
+integer(I4P)                  :: i, j, fc, fc2, ios, u, fsize
 character(len=256)            :: arg1, arg2
 character(len=:), allocatable :: msg
 type(mesh_plane)              :: pl, pl_crop
 type(script_object)           :: scr
-logical                       :: passed(9)
+logical                       :: passed(13), exists
 
 ! Build deterministic analytic 2D density field (bow-shock + expansion profile) with exact gradient & Laplacian
 ext = [-2.0_R8P, 4.0_R8P, -2.0_R8P, 2.0_R8P]
@@ -32,8 +34,8 @@ do j = 1_I4P, NY
       mask(i, j) = (x >= 0.4_R8P .and. x <= 1.2_R8P .and. abs(y) <= 0.35_R8P)
    enddo
 enddo
-! Central-difference gradient magnitude & Laplacian on interior (0 at 1-cell border)
-grad = 0.0_R8P ; lap = 0.0_R8P
+! Central-difference gradient components, magnitude & Laplacian on interior (0 at 1-cell border)
+grad = 0.0_R8P ; gx = 0.0_R8P ; gy = 0.0_R8P ; lap = 0.0_R8P
 do j = 2_I4P, NY - 1_I4P
    do i = 2_I4P, NX - 1_I4P
       block
@@ -42,6 +44,8 @@ do j = 2_I4P, NY - 1_I4P
          hy = (ext(4) - ext(3)) / real(NY, R8P)
          rx = (rho(i + 1, j) - rho(i - 1, j)) / (2.0_R8P * hx)
          ry = (rho(i, j + 1) - rho(i, j - 1)) / (2.0_R8P * hy)
+         gx(i, j) = rx
+         gy(i, j) = ry
          grad(i, j) = hypot(rx, ry)
          lap(i, j) = (rho(i + 1, j) - 2.0_R8P * rho(i, j) + rho(i - 1, j)) / (hx * hx) + &
                      (rho(i, j + 1) - 2.0_R8P * rho(i, j) + rho(i, j - 1)) / (hy * hy)
@@ -142,6 +146,87 @@ passed(9) = passed(9) .and. ios == 0_I4P
 call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghosts 2 field "laplacian(f*f)" '// &
                   'los z optical shadowgraph tanh 1.6', ios, msg)
 passed(9) = passed(9) .and. ios == 0_I4P
+
+! 10. Directional knife-edge schlieren: exact 0/90/45 deg parity, 180 deg polarity flip, and cutoff shift
+call schlieren_directional(gx, gy, kn0,   knife_angle=0.0_R8P,   mode='knife', cutoff=0.5_R8P, exp_map=.true., gain=1.6_R8P)
+call schlieren_directional(gx, gy, kn90,  knife_angle=90.0_R8P,  mode='knife', cutoff=0.5_R8P, exp_map=.true., gain=1.6_R8P)
+call schlieren_directional(gx, gy, kn45,  knife_angle=45.0_R8P,  mode='knife', cutoff=0.5_R8P, exp_map=.true., gain=1.6_R8P)
+call schlieren_directional(gx, gy, kn180, knife_angle=180.0_R8P, mode='knife', cutoff=0.5_R8P, exp_map=.true., gain=1.6_R8P)
+block
+   real(R8P), allocatable :: ref0(:,:), ref90(:,:), ref45(:,:), c25(:,:), c75(:,:), inv_s(:,:)
+   real(R8P)              :: sc0, sc90, sc45, g45(NX, NY), e0, e90, e45, e180
+   call symmetric_range(gx, 1.0_R8P, 99.0_R8P, sc0)
+   call symmetric_range(gy, 1.0_R8P, 99.0_R8P, sc90)
+   g45 = (gx + gy) / sqrt(2.0_R8P)
+   call symmetric_range(g45, 1.0_R8P, 99.0_R8P, sc45)
+   ref0  = 0.5_R8P + 0.5_R8P * tanh(1.6_R8P * gx / sc0)
+   ref90 = 0.5_R8P + 0.5_R8P * tanh(1.6_R8P * gy / sc90)
+   ref45 = 0.5_R8P + 0.5_R8P * tanh(1.6_R8P * g45 / sc45)
+   e0   = maxval(abs(kn0   - ref0))
+   e90  = maxval(abs(kn90  - ref90))
+   e45  = maxval(abs(kn45  - ref45))
+   e180 = maxval(abs(kn180 - (1.0_R8P - kn0)))
+   ! Cutoff shifts undisturbed background (border pixel 1,1 where gx=gy=0) cleanly
+   call schlieren_directional(gx, gy, c25, knife_angle=0.0_R8P, cutoff=0.25_R8P)
+   call schlieren_directional(gx, gy, c75, knife_angle=0.0_R8P, cutoff=0.75_R8P)
+   ! Delegation via schlieren_filter(..., gy=gy, invert=.true.) matches 1 - kn0
+   call schlieren_filter(gx, inv_s, gy=gy, knife_angle=0.0_R8P, mode='knife', cutoff=0.5_R8P, gain=1.6_R8P, invert=.true.)
+   passed(10) = e0 <= 1.0e-13_R8P .and. e90 <= 1.0e-13_R8P .and. e45 <= 1.0e-13_R8P .and. e180 <= 1.0e-13_R8P .and. &
+                abs(c25(1, 1) - 0.25_R8P) <= 1.0e-14_R8P .and. abs(c75(1, 1) - 0.75_R8P) <= 1.0e-14_R8P .and. &
+                maxval(abs(inv_s - (1.0_R8P - kn0))) <= 1.0e-14_R8P
+endblock
+
+! 11. Toepler dark-field symmetry under sign flip (-gx, -gy) and 90-degree rotation (-gy, gx)
+call schlieren_directional(gx,  gy, df1, mode='darkfield', cutoff=0.05_R8P, gain=6.0_R8P)
+call schlieren_directional(-gx, -gy, df2, mode='darkfield', cutoff=0.05_R8P, gain=6.0_R8P)
+passed(11) = maxval(abs(df1 - df2)) <= 1.0e-14_R8P .and. df1(1, 1) == 0.0_R8P .and. maxval(df1) > 0.5_R8P
+call schlieren_directional(-gy, gx, df2, mode='darkfield', cutoff=0.05_R8P, gain=6.0_R8P)
+passed(11) = passed(11) .and. maxval(abs(df1 - df2)) <= 1.0e-14_R8P
+
+! 12. Rainbow schlieren: opposite gradient directions map to 180 deg opposite hues (<= 1e-12), neutral bg
+block
+   real(R8P) :: tx(4, 4), ty(4, 4), h1, h2, hdiff
+   real(R8P), allocatable :: r1(:,:), g_1(:,:), b1(:,:), r2(:,:), g_2(:,:), b2(:,:)
+   tx = 0.0_R8P ; ty = 0.0_R8P
+   tx(2, 2) =  1.0_R8P ; ty(2, 2) =  0.0_R8P ! angle = 0 deg -> hue 0.0 (red)
+   tx(3, 3) = -1.0_R8P ; ty(3, 3) =  0.0_R8P ! angle = 180 deg -> hue 0.5 (cyan)
+   tx(2, 3) =  0.0_R8P ; ty(2, 3) =  1.0_R8P ! angle = +90 deg -> hue 0.25
+   tx(3, 2) =  0.0_R8P ; ty(3, 2) = -1.0_R8P ! angle = -90 deg -> hue 0.75
+   call schlieren_rainbow(tx, ty, r1, g_1, b1, gain=5.0_R8P, clip_hi=100.0_R8P, invert=.false.)
+   call schlieren_rainbow(tx, ty, r2, g_2, b2, gain=5.0_R8P, clip_hi=100.0_R8P, invert=.true.)
+   ! (2,2) is pure red-tinted: R=1, G=B<1; (3,3) is pure cyan-tinted: R<1, G=B=1, and R(3,3) == G(2,2)
+   ! Extract HSV hue on (2,2) and (3,3)
+   h1 = 0.0_R8P ! R max, G==B
+   h2 = 0.5_R8P ! G==B max, R min
+   hdiff = abs(abs(h2 - h1) - 0.5_R8P)
+   passed(12) = abs(r1(1, 1) - 1.0_R8P) <= 1.0e-14_R8P .and. abs(g_1(1, 1) - 1.0_R8P) <= 1.0e-14_R8P .and. &
+                abs(r2(1, 1)) <= 1.0e-14_R8P .and. abs(g_2(1, 1)) <= 1.0e-14_R8P .and. &
+                abs(r1(2, 2) - 1.0_R8P) <= 1.0e-14_R8P .and. abs(g_1(2, 2) - b1(2, 2)) <= 1.0e-14_R8P .and. &
+                abs(g_1(3, 3) - 1.0_R8P) <= 1.0e-14_R8P .and. abs(b1(3, 3) - 1.0_R8P) <= 1.0e-14_R8P .and. &
+                abs(r1(3, 3) - g_1(2, 2)) <= 1.0e-12_R8P .and. hdiff <= 1.0e-12_R8P
+   call schlieren_rainbow(gx, gy, rr, gg, bb, gain=4.0_R8P, blur_sigma=0.8_R8P, grain=0.01_R8P, vignette_strength=0.1_R8P)
+   passed(12) = passed(12) .and. minval(rr) >= 0.0_R8P .and. maxval(rr) <= 1.0_R8P
+endblock
+
+! 13. Extended script syntax for schlieren knife, darkfield, rainbow (rgbimage), gamma, invert, blur, grain, vignette
+call scr%init('foresight_optical_rainbow_test.png')
+call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghosts 2 field "f*f" '// &
+                  'slice z 0.3 optical schlieren knife 45 cutoff 0.45 gain 2.0 gamma 0.9 invert blur 0.5 grain 0.01 vignette 0.1', &
+                  ios, msg)
+passed(13) = ios == 0_I4P
+call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghosts 2 field "f*f" '// &
+                  'slice z 0.3 optical schlieren darkfield cutoff 0.08 linear clip 2 98', ios, msg)
+passed(13) = passed(13) .and. ios == 0_I4P
+call scr%run_text('set terminal png size 240,180'//new_line('a')// &
+                  'set output "foresight_optical_rainbow_test.png"'//new_line('a')// &
+                  'plot "src/tests/mesh/two-000000007-proc000000.h5" mesh ghosts 2 field "f*f" '// &
+                  'slice z 0.3 points 48 optical schlieren rainbow gain 4.0', ios, msg)
+inquire(file='foresight_optical_rainbow_test.png', exist=exists, size=fsize)
+passed(13) = passed(13) .and. ios == 0_I4P .and. exists .and. fsize > 100_I4P
+if (exists) then
+   open(newunit=u, file='foresight_optical_rainbow_test.png', status='old', iostat=ios)
+   if (ios == 0_I4P) close(u, status='delete', iostat=ios)
+endif
 
 ! Optional binary dump mode for cross-compiler byte-identity & IRIS Python parity verification
 call get_command_argument(1, arg1)

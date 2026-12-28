@@ -15,8 +15,9 @@ use foresight_mesh_fields, only : line_field, los_field, ortho_slices, slice_fie
 use foresight_mesh_slice, only : mesh_line, mesh_oblique_plane, mesh_plane
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object, xh5f_swmr_probe, xh5f_swmr_watcher
 use foresight_optical, only : body_mask, crop_image, crop_plane, film_grain, fringe_count, gaussian_blur, &
-                              interferogram_filter, optical_percentile, percentile_clip, schlieren_filter, &
-                              shadowgraph_filter, symmetric_range, tone_map, vignette
+                              interferogram_filter, optical_percentile, percentile_clip, schlieren_directional, &
+                              schlieren_filter, schlieren_rainbow, shadowgraph_filter, symmetric_range, tone_map, &
+                              vignette
 use foresight_plates, only : mesh_block_outlines, plate_amr_levels, plate_begin, plate_body_overlay, &
                              plate_colorbar_pill, plate_inset, plate_scalar_rgb, plate_split
 use foresight_batch, only : batch_frame_entry, batch_manifest_object, discover_checkpoints, encode_animation, &
@@ -140,7 +141,9 @@ public :: gaussian_blur
 public :: interferogram_filter
 public :: optical_percentile
 public :: percentile_clip
+public :: schlieren_directional
 public :: schlieren_filter
+public :: schlieren_rainbow
 public :: shadowgraph_filter
 public :: symmetric_range
 public :: tone_map

@@ -26,7 +26,9 @@ public :: gaussian_blur
 public :: interferogram_filter
 public :: optical_percentile
 public :: percentile_clip
+public :: schlieren_directional
 public :: schlieren_filter
+public :: schlieren_rainbow
 public :: shadowgraph_filter
 public :: symmetric_range
 public :: tone_map
@@ -460,23 +462,47 @@ contains
    endif
    endsubroutine shadowgraph_filter
 
-   pure subroutine schlieren_filter(grad_img, out, exp_map, gain, clip_lo, clip_hi, mask, vmin, vmax)
+   pure subroutine schlieren_filter(grad_img, out, exp_map, gain, clip_lo, clip_hi, mask, vmin, vmax, &
+                                    cutoff, gamma, invert, blur_sigma, grain, grain_seed, vignette_strength, &
+                                    knife_angle, mode, gy)
    !< Numerical schlieren optical filter on density gradient magnitude or directional component:
-   !< - Default (`exp_map=.true.`, `fig256_render.py`/`album3d_render.py` parity): mask body to 0,
-   !<   `scale = percentile(grad, clip_hi)` (default 99.7), `out = 1 - exp(-gain * max(grad, 0) / scale)` (`gain=6.0`).
+   !< - Default (`exp_map=.true.`, `fig256_render.py`/`album3d_render.py` parity): mask body to 0, optional
+   !<   `blur_sigma`, `scale = percentile(grad, clip_hi)` (default 99.7), optional deadband `cutoff` (`0..1`),
+   !<   `out = (1 - exp(-gain * g_eff)) ** gamma` (`gain=6.0`, `gamma=1.0`).
    !< - Linear (`exp_map=.false.`, `shadowgraph.py` knife-edge parity): clip to `[clip_lo, clip_hi]` (defaults `1, 99`).
-   real(R8P),              intent(in)            :: grad_img(:,:) !< `|grad(rho)|` or directional `d(rho)/dx_i`.
-   real(R8P), allocatable, intent(out)           :: out(:,:)      !< Filtered schlieren image.
-   logical,                intent(in),  optional :: exp_map       !< Exponential mapping (default .true.).
-   real(R8P),              intent(in),  optional :: gain          !< Exponential gain (default 6.0).
-   real(R8P),              intent(in),  optional :: clip_lo       !< Low percentile for linear mode (default 1.0).
-   real(R8P),              intent(in),  optional :: clip_hi       !< High percentile (default 99.7 exp, 99.0 linear).
-   logical,                intent(in),  optional :: mask(:,:)     !< Solid/body mask (zeroed before filtering).
-   real(R8P),              intent(out), optional :: vmin          !< Color range low bound.
-   real(R8P),              intent(out), optional :: vmax          !< Color range high bound.
-   real(R8P), allocatable                        :: work(:,:)     !< Masked copy.
-   real(R8P)                                     :: g, plo, phi, sc, lo_v, hi_v !< Parameters.
-   logical                                       :: use_exp       !< Mode flag.
+   !< - Directional delegation: when `gy` is supplied, delegates directly to `schlieren_directional(grad_img, gy, ...)`.
+   !< - Optional post-stages: `invert` (flip bright/dark), deterministic `grain` (`film_grain`), and `vignette_strength`.
+   real(R8P),              intent(in)            :: grad_img(:,:)     !< `|grad(rho)|` or `gx = d(rho)/dx`.
+   real(R8P), allocatable, intent(out)           :: out(:,:)          !< Filtered schlieren image.
+   logical,                intent(in),  optional :: exp_map           !< Exponential mapping (default `.true.`).
+   real(R8P),              intent(in),  optional :: gain              !< Exponential gain (default `6.0`).
+   real(R8P),              intent(in),  optional :: clip_lo           !< Low percentile for linear mode (default `1.0`).
+   real(R8P),              intent(in),  optional :: clip_hi           !< High percentile (default `99.7` exp, `99.0` linear).
+   logical,                intent(in),  optional :: mask(:,:)         !< Solid/body mask (zeroed before filtering).
+   real(R8P),              intent(out), optional :: vmin              !< Color range low bound.
+   real(R8P),              intent(out), optional :: vmax              !< Color range high bound.
+   real(R8P),              intent(in),  optional :: cutoff            !< Low-gradient cutoff fraction `[0, 1)` (default `0.0`).
+   real(R8P),              intent(in),  optional :: gamma             !< Power-law gamma exponent `> 0` (default `1.0`).
+   logical,                intent(in),  optional :: invert            !< Invert bright/dark polarity (default `.false.`).
+   real(R8P),              intent(in),  optional :: blur_sigma        !< Optional pre-tone Gaussian blur sigma (default `0.0`).
+   real(R8P),              intent(in),  optional :: grain             !< Optional film grain amplitude (default `0.0`).
+   integer(I8P),           intent(in),  optional :: grain_seed        !< Optional film grain SplitMix64 seed.
+   real(R8P),              intent(in),  optional :: vignette_strength !< Optional radial vignette strength (default `0.0`).
+   real(R8P),              intent(in),  optional :: knife_angle       !< Knife normal angle [deg] when `gy` is present.
+   character(len=*),       intent(in),  optional :: mode              !< `'magnitude'`, `'knife'`, or `'darkfield'`.
+   real(R8P),              intent(in),  optional :: gy(:,:)           !< Optional y-gradient component for directional mode.
+   real(R8P), allocatable                        :: work(:,:), blurred(:,:) !< Work buffers.
+   real(R8P)                                     :: g, plo, phi, sc, lo_v, hi_v, cut, gam, sig, gr, vig, inv_c !< Params.
+   logical                                       :: use_exp, do_inv   !< Mode flags.
+   integer(I4P)                                  :: i, j, nx, ny      !< Counters.
+
+   if (present(gy)) then
+      call schlieren_directional(grad_img, gy, out, knife_angle=knife_angle, mode=mode, cutoff=cutoff, &
+                                 exp_map=exp_map, gain=gain, gamma=gamma, clip_lo=clip_lo, clip_hi=clip_hi, &
+                                 invert=invert, blur_sigma=blur_sigma, grain=grain, grain_seed=grain_seed, &
+                                 vignette_strength=vignette_strength, mask=mask, vmin=vmin, vmax=vmax)
+      return
+   endif
 
    use_exp = .true.
    if (present(exp_map)) use_exp = exp_map
@@ -484,21 +510,362 @@ contains
    plo = 1.0_R8P ; if (present(clip_lo)) plo = clip_lo
    phi = merge(99.7_R8P, 99.0_R8P, use_exp)
    if (present(clip_hi)) phi = clip_hi
+   cut = 0.0_R8P ; if (present(cutoff)) cut = min(max(cutoff, 0.0_R8P), 0.99_R8P)
+   gam = 1.0_R8P ; if (present(gamma)) gam = max(gamma, 1.0e-3_R8P)
+   do_inv = .false. ; if (present(invert)) do_inv = invert
+   sig = 0.0_R8P ; if (present(blur_sigma)) sig = max(blur_sigma, 0.0_R8P)
+   gr = 0.0_R8P ; if (present(grain)) gr = max(grain, 0.0_R8P)
+   vig = 0.0_R8P ; if (present(vignette_strength)) vig = max(vignette_strength, 0.0_R8P)
 
    work = grad_img
    if (present(mask)) call body_mask(work, mask, 0.0_R8P)
+   if (sig > 0.0_R8P) then
+      call gaussian_blur(work, sig, blurred)
+      call move_alloc(blurred, work)
+      if (present(mask)) call body_mask(work, mask, 0.0_R8P)
+   endif
+
+   nx = size(work, 1, kind=I4P) ; ny = size(work, 2, kind=I4P)
    if (use_exp) then
       sc = optical_percentile(work, phi)
       if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
-      call tone_map(work, 'exp', out, gain=g, scale=sc)
+      if (cut > 0.0_R8P) then
+         inv_c = 1.0_R8P / max(1.0_R8P - cut, 1.0e-12_R8P)
+         do j = 1_I4P, ny
+            do i = 1_I4P, nx
+               if (ieee_is_finite(work(i, j))) work(i, j) = max(work(i, j) / sc - cut, 0.0_R8P) * inv_c
+            enddo
+         enddo
+         call tone_map(work, 'exp', out, gain=g, scale=1.0_R8P)
+      else
+         call tone_map(work, 'exp', out, gain=g, scale=sc)
+      endif
+      call apply_unit_post(out, gam, do_inv, gr, grain_seed, vig)
       if (present(vmin)) vmin = 0.0_R8P
       if (present(vmax)) vmax = 1.0_R8P
    else
       call percentile_clip(work, plo, phi, out, vmin=lo_v, vmax=hi_v, mask=mask)
+      if (do_inv .or. abs(gam - 1.0_R8P) > 1.0e-12_R8P .or. gr > 0.0_R8P .or. vig > 0.0_R8P) then
+         if (hi_v > lo_v) then
+            do j = 1_I4P, ny
+               do i = 1_I4P, nx
+                  if (ieee_is_finite(out(i, j))) out(i, j) = (out(i, j) - lo_v) / (hi_v - lo_v)
+               enddo
+            enddo
+            call apply_unit_post(out, gam, do_inv, gr, grain_seed, vig)
+            lo_v = 0.0_R8P ; hi_v = 1.0_R8P
+         endif
+      endif
       if (present(vmin)) vmin = lo_v
       if (present(vmax)) vmax = hi_v
    endif
    endsubroutine schlieren_filter
+
+   pure subroutine schlieren_directional(gx, gy, out, knife_angle, mode, cutoff, exp_map, gain, gamma, &
+                                         clip_lo, clip_hi, invert, blur_sigma, grain, grain_seed, &
+                                         vignette_strength, mask, vmin, vmax)
+   !< Directional wind-tunnel schlieren filter from 2D density-gradient components `(gx, gy)`:
+   !< - `mode = 'knife'` (default): signed knife-edge response along normal `(cos(theta), sin(theta))` where
+   !<   `theta = knife_angle` [deg] (`0` = vertical knife sensing `gx`, `90` = horizontal knife sensing `gy`).
+   !<   `cutoff` in `[0.05, 0.95]` (default `0.5`) sets the undisturbed background light-source transmission:
+   !<   `out = clamp(cutoff + 0.5 * tanh(gain * g_theta / scale), 0, 1)` (`exp_map=.true.`, default `gain=1.6`)
+   !<   or `clamp(cutoff + 0.5 * g_theta / scale, 0, 1)` (`exp_map=.false.`).
+   !< - `mode = 'magnitude'`: omnidirectional `|grad(rho)| = hypot(gx, gy)` mapped through `schlieren_filter`.
+   !< - `mode = 'darkfield'`: Toepler central-stop dark-field schlieren; undisturbed flow is black (`0`), and
+   !<   deflections above circular stop `cutoff` (default `0.05`) light up symmetrically regardless of sign.
+   real(R8P),              intent(in)            :: gx(:,:), gy(:,:)  !< Density gradient components `(nx, ny)`.
+   real(R8P), allocatable, intent(out)           :: out(:,:)          !< Filtered schlieren plate `[0, 1]`.
+   real(R8P),              intent(in),  optional :: knife_angle       !< Knife normal angle [deg] (default `0.0`).
+   character(len=*),       intent(in),  optional :: mode              !< `'knife'` (default), `'magnitude'`, `'darkfield'`.
+   real(R8P),              intent(in),  optional :: cutoff            !< Knife transmission or stop threshold.
+   logical,                intent(in),  optional :: exp_map           !< Smooth nonlinear mapping (default `.true.`).
+   real(R8P),              intent(in),  optional :: gain              !< Contrast gain (`1.6` knife, `6.0` mag/darkfield).
+   real(R8P),              intent(in),  optional :: gamma             !< Power-law gamma exponent (default `1.0`).
+   real(R8P),              intent(in),  optional :: clip_lo           !< Low percentile (default `1.0`).
+   real(R8P),              intent(in),  optional :: clip_hi           !< High percentile (`99.0` knife, `99.7` mag/darkfield).
+   logical,                intent(in),  optional :: invert            !< Invert bright/dark polarity (default `.false.`).
+   real(R8P),              intent(in),  optional :: blur_sigma        !< Optional pre-tone Gaussian blur sigma (default `0.0`).
+   real(R8P),              intent(in),  optional :: grain             !< Optional film grain amplitude (default `0.0`).
+   integer(I8P),           intent(in),  optional :: grain_seed        !< Optional film grain SplitMix64 seed.
+   real(R8P),              intent(in),  optional :: vignette_strength !< Optional radial vignette strength (default `0.0`).
+   logical,                intent(in),  optional :: mask(:,:)         !< Solid/body mask (zeroed before filtering).
+   real(R8P),              intent(out), optional :: vmin              !< Color range low bound (`0.0`).
+   real(R8P),              intent(out), optional :: vmax              !< Color range high bound (`1.0`).
+   real(R8P), allocatable                        :: wx(:,:), wy(:,:), proj(:,:), bl(:,:) !< Work buffers.
+   character(len=16)                             :: m_str             !< Mode selector.
+   real(R8P)                                     :: ang, ca, sa, cut, g, gam, plo, phi, sig, gr, vig, sc, inv_c, u !< Params.
+   logical                                       :: use_exp, do_inv   !< Flags.
+   integer(I4P)                                  :: i, j, nx, ny      !< Counters.
+
+   nx = min(size(gx, 1, kind=I4P), size(gy, 1, kind=I4P))
+   ny = min(size(gx, 2, kind=I4P), size(gy, 2, kind=I4P))
+   m_str = 'knife'
+   if (present(mode)) then
+      if (len_trim(mode) > 0) m_str = trim(adjustl(mode))
+   endif
+
+   ang = 0.0_R8P ; if (present(knife_angle)) ang = knife_angle
+   use_exp = .true. ; if (present(exp_map)) use_exp = exp_map
+   gam = 1.0_R8P ; if (present(gamma)) gam = max(gamma, 1.0e-3_R8P)
+   do_inv = .false. ; if (present(invert)) do_inv = invert
+   sig = 0.0_R8P ; if (present(blur_sigma)) sig = max(blur_sigma, 0.0_R8P)
+   gr = 0.0_R8P ; if (present(grain)) gr = max(grain, 0.0_R8P)
+   vig = 0.0_R8P ; if (present(vignette_strength)) vig = max(vignette_strength, 0.0_R8P)
+   plo = 1.0_R8P ; if (present(clip_lo)) plo = clip_lo
+
+   allocate(wx(nx, ny), wy(nx, ny))
+   wx = gx(1:nx, 1:ny) ; wy = gy(1:nx, 1:ny)
+   if (present(mask)) then
+      call body_mask(wx, mask, 0.0_R8P)
+      call body_mask(wy, mask, 0.0_R8P)
+   endif
+   if (sig > 0.0_R8P) then
+      call gaussian_blur(wx, sig, bl) ; call move_alloc(bl, wx)
+      call gaussian_blur(wy, sig, bl) ; call move_alloc(bl, wy)
+      if (present(mask)) then
+         call body_mask(wx, mask, 0.0_R8P)
+         call body_mask(wy, mask, 0.0_R8P)
+      endif
+   endif
+
+   select case (trim(m_str))
+   case ('magnitude', 'mag')
+      allocate(proj(nx, ny))
+      do j = 1_I4P, ny
+         do i = 1_I4P, nx
+            if (ieee_is_finite(wx(i, j)) .and. ieee_is_finite(wy(i, j))) then
+               proj(i, j) = hypot(wx(i, j), wy(i, j))
+            else
+               proj(i, j) = wx(i, j)
+            endif
+         enddo
+      enddo
+      call schlieren_filter(proj, out, exp_map=use_exp, gain=gain, clip_lo=clip_lo, clip_hi=clip_hi, mask=mask, &
+                            vmin=vmin, vmax=vmax, cutoff=cutoff, gamma=gam, invert=do_inv, grain=gr, &
+                            grain_seed=grain_seed, vignette_strength=vig)
+      return
+
+   case ('darkfield', 'dark-field', 'dark_field')
+      cut = 0.05_R8P ; if (present(cutoff)) cut = min(max(cutoff, 0.0_R8P), 0.99_R8P)
+      g   = 6.0_R8P  ; if (present(gain))   g   = gain
+      phi = 99.7_R8P ; if (present(clip_hi)) phi = clip_hi
+      allocate(proj(nx, ny), out(nx, ny))
+      do j = 1_I4P, ny
+         do i = 1_I4P, nx
+            if (ieee_is_finite(wx(i, j)) .and. ieee_is_finite(wy(i, j))) then
+               proj(i, j) = hypot(wx(i, j), wy(i, j))
+            else
+               proj(i, j) = wx(i, j)
+            endif
+         enddo
+      enddo
+      sc = optical_percentile(proj, phi, mask)
+      if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
+      inv_c = 1.0_R8P / max(1.0_R8P - cut, 1.0e-12_R8P)
+      do j = 1_I4P, ny
+         do i = 1_I4P, nx
+            if (.not. ieee_is_finite(proj(i, j))) then
+               out(i, j) = proj(i, j)
+            else
+               u = max(proj(i, j) / sc - cut, 0.0_R8P) * inv_c
+               if (use_exp) then
+                  out(i, j) = 1.0_R8P - exp(-g * u)
+               else
+                  out(i, j) = min(u, 1.0_R8P)
+               endif
+            endif
+         enddo
+      enddo
+
+   case default ! 'knife'
+      cut = 0.5_R8P  ; if (present(cutoff))  cut = min(max(cutoff, 0.0_R8P), 1.0_R8P)
+      g   = 1.6_R8P  ; if (present(gain))    g   = gain
+      phi = 99.0_R8P ; if (present(clip_hi)) phi = clip_hi
+      ca  = cos(ang * PI / 180.0_R8P)
+      sa  = sin(ang * PI / 180.0_R8P)
+      allocate(proj(nx, ny), out(nx, ny))
+      do j = 1_I4P, ny
+         do i = 1_I4P, nx
+            if (ieee_is_finite(wx(i, j)) .and. ieee_is_finite(wy(i, j))) then
+               proj(i, j) = ca * wx(i, j) + sa * wy(i, j)
+            else
+               proj(i, j) = wx(i, j)
+            endif
+         enddo
+      enddo
+      call symmetric_range(proj, plo, phi, sc, mask)
+      if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
+      do j = 1_I4P, ny
+         do i = 1_I4P, nx
+            if (.not. ieee_is_finite(proj(i, j))) then
+               out(i, j) = proj(i, j)
+            else
+               u = proj(i, j) / sc
+               if (use_exp) then
+                  out(i, j) = min(max(cut + 0.5_R8P * tanh(g * u), 0.0_R8P), 1.0_R8P)
+               else
+                  out(i, j) = min(max(cut + 0.5_R8P * u, 0.0_R8P), 1.0_R8P)
+               endif
+            endif
+         enddo
+      enddo
+   endselect
+
+   call apply_unit_post(out, gam, do_inv, gr, grain_seed, vig)
+   if (present(vmin)) vmin = 0.0_R8P
+   if (present(vmax)) vmax = 1.0_R8P
+   endsubroutine schlieren_directional
+
+   pure subroutine schlieren_rainbow(gx, gy, r, g, b, gain, cutoff, gamma, clip_hi, blur_sigma, &
+                                     grain, grain_seed, vignette_strength, invert, mask)
+   !< Color rainbow schlieren (Howes 1984 / Settles): maps density-gradient direction `atan2(gy, gx)` onto the
+   !< HSV hue wheel (opposite directions are strictly 180 deg opposite hues) and normalized gradient magnitude onto
+   !< saturation (bright-field white background when `invert=.false.`, dark-field black background when `invert=.true.`).
+   real(R8P),              intent(in)           :: gx(:,:), gy(:,:)  !< Density gradient components `(nx, ny)`.
+   real(R8P), allocatable, intent(out)          :: r(:,:), g(:,:), b(:,:) !< RGB channels in `[0, 1]`.
+   real(R8P),              intent(in), optional :: gain              !< Saturation gain (default `4.0`).
+   real(R8P),              intent(in), optional :: cutoff            !< Deadband fraction `[0, 1)` (default `0.0`).
+   real(R8P),              intent(in), optional :: gamma             !< Saturation gamma exponent (default `1.0`).
+   real(R8P),              intent(in), optional :: clip_hi           !< Magnitude normalization percentile (default `99.5`).
+   real(R8P),              intent(in), optional :: blur_sigma        !< Optional pre-blur sigma (default `0.0`).
+   real(R8P),              intent(in), optional :: grain             !< Optional film grain amplitude (default `0.0`).
+   integer(I8P),           intent(in), optional :: grain_seed        !< Optional film grain SplitMix64 seed.
+   real(R8P),              intent(in), optional :: vignette_strength !< Optional radial vignette strength (default `0.0`).
+   logical,                intent(in), optional :: invert            !< `.false.` = white bg (default), `.true.` = black bg.
+   logical,                intent(in), optional :: mask(:,:)         !< Solid/body mask (neutral background).
+   real(R8P), allocatable                       :: wx(:,:), wy(:,:), mag(:,:), bl(:,:) !< Work buffers.
+   real(R8P)                                    :: kg, cut, gam, phi, sig, gr, vig, sc, inv_c !< Params.
+   real(R8P)                                    :: hue, sat, val, u, rr, gg, bb !< HSV pixel state.
+   logical                                      :: do_inv            !< Dark-field rainbow flag.
+   integer(I4P)                                 :: i, j, nx, ny      !< Counters.
+
+   nx = min(size(gx, 1, kind=I4P), size(gy, 1, kind=I4P))
+   ny = min(size(gx, 2, kind=I4P), size(gy, 2, kind=I4P))
+   kg  = 4.0_R8P  ; if (present(gain))    kg  = gain
+   cut = 0.0_R8P  ; if (present(cutoff))  cut = min(max(cutoff, 0.0_R8P), 0.99_R8P)
+   gam = 1.0_R8P  ; if (present(gamma))   gam = max(gamma, 1.0e-3_R8P)
+   phi = 99.5_R8P ; if (present(clip_hi)) phi = clip_hi
+   sig = 0.0_R8P  ; if (present(blur_sigma)) sig = max(blur_sigma, 0.0_R8P)
+   gr  = 0.0_R8P  ; if (present(grain))   gr  = max(grain, 0.0_R8P)
+   vig = 0.0_R8P  ; if (present(vignette_strength)) vig = max(vignette_strength, 0.0_R8P)
+   do_inv = .false. ; if (present(invert)) do_inv = invert
+
+   allocate(wx(nx, ny), wy(nx, ny), mag(nx, ny), r(nx, ny), g(nx, ny), b(nx, ny))
+   wx = gx(1:nx, 1:ny) ; wy = gy(1:nx, 1:ny)
+   if (present(mask)) then
+      call body_mask(wx, mask, 0.0_R8P)
+      call body_mask(wy, mask, 0.0_R8P)
+   endif
+   if (sig > 0.0_R8P) then
+      call gaussian_blur(wx, sig, bl) ; call move_alloc(bl, wx)
+      call gaussian_blur(wy, sig, bl) ; call move_alloc(bl, wy)
+      if (present(mask)) then
+         call body_mask(wx, mask, 0.0_R8P)
+         call body_mask(wy, mask, 0.0_R8P)
+      endif
+   endif
+
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         if (ieee_is_finite(wx(i, j)) .and. ieee_is_finite(wy(i, j))) then
+            mag(i, j) = hypot(wx(i, j), wy(i, j))
+         else
+            mag(i, j) = 0.0_R8P
+         endif
+      enddo
+   enddo
+   sc = optical_percentile(mag, phi, mask)
+   if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
+   inv_c = 1.0_R8P / max(1.0_R8P - cut, 1.0e-12_R8P)
+
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         if (.not. ieee_is_finite(wx(i, j)) .or. .not. ieee_is_finite(wy(i, j))) then
+            val = merge(0.0_R8P, 1.0_R8P, do_inv)
+            r(i, j) = val ; g(i, j) = val ; b(i, j) = val
+            cycle
+         endif
+         u = max(mag(i, j) / sc - cut, 0.0_R8P) * inv_c
+         sat = (1.0_R8P - exp(-kg * u))**gam
+         if (mag(i, j) > 1.0e-30_R8P) then
+            hue = modulo(atan2(wy(i, j), wx(i, j)) / (2.0_R8P * PI), 1.0_R8P)
+         else
+            hue = 0.0_R8P
+         endif
+         if (do_inv) then
+            call hsv_to_rgb(hue, 1.0_R8P, sat, rr, gg, bb)
+         else
+            call hsv_to_rgb(hue, sat, 1.0_R8P, rr, gg, bb)
+         endif
+         r(i, j) = rr ; g(i, j) = gg ; b(i, j) = bb
+      enddo
+   enddo
+
+   if (gr > 0.0_R8P) then
+      call film_grain(r, gr, seed=grain_seed)
+      call film_grain(g, gr, seed=grain_seed)
+      call film_grain(b, gr, seed=grain_seed)
+   endif
+   if (vig > 0.0_R8P) then
+      call vignette(r, vig)
+      call vignette(g, vig)
+      call vignette(b, vig)
+   endif
+   endsubroutine schlieren_rainbow
+
+   pure subroutine apply_unit_post(img, gam, do_inv, gr, grain_seed, vig)
+   !< Apply optional gamma, inversion, deterministic film grain, and radial vignette on a `[0, 1]` plate.
+   real(R8P),    intent(inout)        :: img(:,:)
+   real(R8P),    intent(in)           :: gam, gr, vig
+   logical,      intent(in)           :: do_inv
+   integer(I8P), intent(in), optional :: grain_seed
+   integer(I4P)                       :: i, j, nx, ny
+
+   nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
+   if (abs(gam - 1.0_R8P) > 1.0e-12_R8P) then
+      do j = 1_I4P, ny
+         do i = 1_I4P, nx
+            if (ieee_is_finite(img(i, j))) img(i, j) = min(max(img(i, j), 0.0_R8P), 1.0_R8P)**gam
+         enddo
+      enddo
+   endif
+   if (do_inv) then
+      do j = 1_I4P, ny
+         do i = 1_I4P, nx
+            if (ieee_is_finite(img(i, j))) img(i, j) = 1.0_R8P - min(max(img(i, j), 0.0_R8P), 1.0_R8P)
+         enddo
+      enddo
+   endif
+   if (gr > 0.0_R8P) call film_grain(img, gr, seed=grain_seed)
+   if (vig > 0.0_R8P) call vignette(img, vig)
+   endsubroutine apply_unit_post
+
+   pure subroutine hsv_to_rgb(h, s, v, r, g, b)
+   !< Convert HSV in `[0, 1]^3` to RGB in `[0, 1]^3`.
+   real(R8P), intent(in)  :: h, s, v
+   real(R8P), intent(out) :: r, g, b
+   real(R8P)              :: hf, f, p, q, t
+   integer(I4P)           :: sector
+
+   if (s <= 0.0_R8P) then
+      r = v ; g = v ; b = v
+      return
+   endif
+   hf = 6.0_R8P * modulo(h, 1.0_R8P)
+   sector = int(floor(hf), I4P)
+   f = hf - real(sector, R8P)
+   p = v * (1.0_R8P - s)
+   q = v * (1.0_R8P - s * f)
+   t = v * (1.0_R8P - s * (1.0_R8P - f))
+   select case (modulo(sector, 6_I4P))
+   case (0_I4P) ; r = v ; g = t ; b = p
+   case (1_I4P) ; r = q ; g = v ; b = p
+   case (2_I4P) ; r = p ; g = v ; b = t
+   case (3_I4P) ; r = p ; g = q ; b = v
+   case (4_I4P) ; r = t ; g = p ; b = v
+   case default ; r = v ; g = p ; b = q
+   endselect
+   endsubroutine hsv_to_rgb
 
    pure subroutine interferogram_filter(rho, fringe, rho_ref, out)
    !< Infinite-fringe interferogram intensity: `cos^2(pi * (rho - rho_ref) / fringe)` (1 on uniform stream, 0 on dark

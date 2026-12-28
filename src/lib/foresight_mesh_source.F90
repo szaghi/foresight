@@ -26,7 +26,8 @@ use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : accumulate_plane_los, field_expression, paint_plane, sample_line
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
-use foresight_optical, only : interferogram_filter, schlieren_filter, shadowgraph_filter
+use foresight_optical, only : interferogram_filter, schlieren_directional, schlieren_filter, schlieren_rainbow, &
+                              shadowgraph_filter
 use foresight_streamlines, only : seed_inflow_rake, streamline_set, trace_streamlines, trace_streamlines_even
 use foresight_tokens, only : token_object, TOKEN_COMMA, TOKEN_STRING
 use foresight_unstructured, only : unstructured_mesh_object
@@ -66,9 +67,20 @@ type :: mesh_item
    integer(I4P)                  :: mirror_axes(2) = 0_I4P !< Axes to mirror across (1..3).
    logical                       :: mirror_odd(2) = .false. !< Odd parity per mirror axis.
    integer(I4P)                  :: optical = OPT_NONE    !< Optional optical filter preset.
+   character(len=16)             :: opt_mode = 'magnitude' !< Optical sub-mode (knife/magnitude/darkfield/rainbow, etc.).
    real(R8P)                     :: opt_p1 = 0.0_R8P      !< Filter param 1 (gain / fringe / clip_lo).
    real(R8P)                     :: opt_p2 = 0.0_R8P      !< Filter param 2 (blur / rho_ref / clip_hi).
+   real(R8P)                     :: opt_angle = 0.0_R8P   !< Knife-edge / carrier angle [deg].
+   real(R8P)                     :: opt_cutoff = -1.0_R8P !< Knife cutoff / darkfield threshold (<0 = mode default).
+   real(R8P)                     :: opt_gamma = 1.0_R8P   !< Power-law gamma exponent.
+   real(R8P)                     :: opt_blur = 0.0_R8P    !< Gaussian pre-blur sigma [px].
+   real(R8P)                     :: opt_grain = 0.0_R8P   !< Film grain amplitude.
+   real(R8P)                     :: opt_vignette = 0.0_R8P !< Radial vignette strength.
+   real(R8P)                     :: opt_clip_lo = 1.0_R8P !< Low percentile clip.
+   real(R8P)                     :: opt_clip_hi = -1.0_R8P !< High percentile clip (<0 = mode default).
    logical                       :: opt_alt = .false.     !< Alternate tone mode (tanh for shadow, linear for schlieren).
+   logical                       :: opt_invert = .false.  !< Invert bright/dark polarity.
+   logical                       :: opt_has_gain = .false. !< Explicit `gain` supplied.
    real(R8P)                     :: ends(3,2) = 0.0_R8P   !< Ends of the line.
    integer(I4P)                  :: points = 0_I4P        !< Points along an axis or the line, 0 if not given.
    type(contour_object)          :: contour               !< Levels.
@@ -119,9 +131,20 @@ contains
    self%mirror_axes = 0_I4P
    self%mirror_odd = .false.
    self%optical = OPT_NONE
+   self%opt_mode = 'magnitude'
    self%opt_p1 = 0.0_R8P
    self%opt_p2 = 0.0_R8P
+   self%opt_angle = 0.0_R8P
+   self%opt_cutoff = -1.0_R8P
+   self%opt_gamma = 1.0_R8P
+   self%opt_blur = 0.0_R8P
+   self%opt_grain = 0.0_R8P
+   self%opt_vignette = 0.0_R8P
+   self%opt_clip_lo = 1.0_R8P
+   self%opt_clip_hi = -1.0_R8P
    self%opt_alt = .false.
+   self%opt_invert = .false.
+   self%opt_has_gain = .false.
    self%points = 0_I4P
    self%has_step = .false.
    self%stream_n = 18_I4P
@@ -323,18 +346,120 @@ contains
             endif
          case ('schlieren')
             self%optical = OPT_SCHLIER
+            self%opt_mode = 'magnitude'
             self%opt_alt = .false. ; self%opt_p1 = 6.0_R8P ; self%opt_p2 = 99.7_R8P
-            if (i < n) then
-               if (tokens(i + 1_I4P)%text == 'gain' .and. i + 2_I4P <= n) then
+            self%opt_has_gain = .false. ; self%opt_clip_lo = 1.0_R8P ; self%opt_clip_hi = -1.0_R8P
+            do while (i < n)
+               if (tokens(i + 1_I4P)%kind == TOKEN_COMMA .or. tokens(i + 1_I4P)%kind == TOKEN_STRING) exit
+               select case (tokens(i + 1_I4P)%text)
+               case ('gain')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical schlieren gain needs one number', iostat, iomsg) ; return
+                  endif
                   i = i + 2_I4P
                   call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
                   if (iostat /= 0_I4P .or. size(v) /= 1) then
-                     call fail('mesh: optical schlieren gain needs one number', iostat, iomsg)
-                     return
+                     call fail('mesh: optical schlieren gain needs one number', iostat, iomsg) ; return
                   endif
-                  self%opt_p1 = v(1)
-               endif
-            endif
+                  self%opt_p1 = v(1) ; self%opt_has_gain = .true.
+               case ('knife')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical schlieren knife needs an angle in degrees', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical schlieren knife needs an angle in degrees', iostat, iomsg) ; return
+                  endif
+                  self%opt_mode = 'knife' ; self%opt_angle = v(1)
+               case ('mode')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical schlieren mode needs knife, magnitude, darkfield or rainbow', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  select case (tokens(i)%text)
+                  case ('knife', 'magnitude', 'darkfield', 'rainbow')
+                     self%opt_mode = tokens(i)%text
+                  case default
+                     call fail('mesh: optical schlieren mode unknown: '//tokens(i)%text, iostat, iomsg) ; return
+                  endselect
+               case ('darkfield')
+                  i = i + 1_I4P ; self%opt_mode = 'darkfield'
+               case ('rainbow')
+                  i = i + 1_I4P ; self%opt_mode = 'rainbow'
+               case ('linear')
+                  i = i + 1_I4P ; self%opt_alt = .true.
+               case ('invert')
+                  i = i + 1_I4P ; self%opt_invert = .true.
+               case ('cutoff')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical schlieren cutoff needs a number in [0, 1]', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical schlieren cutoff needs one number', iostat, iomsg) ; return
+                  endif
+                  self%opt_cutoff = v(1)
+               case ('gamma')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical schlieren gamma needs a positive number', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P) then
+                     call fail('mesh: optical schlieren gamma needs a positive number', iostat, iomsg) ; return
+                  endif
+                  self%opt_gamma = v(1)
+               case ('blur')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical schlieren blur needs a sigma >= 0', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P) then
+                     call fail('mesh: optical schlieren blur needs a sigma >= 0', iostat, iomsg) ; return
+                  endif
+                  self%opt_blur = v(1)
+               case ('grain')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical schlieren grain needs an amplitude >= 0', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P) then
+                     call fail('mesh: optical schlieren grain needs an amplitude >= 0', iostat, iomsg) ; return
+                  endif
+                  self%opt_grain = v(1)
+               case ('vignette')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical schlieren vignette needs a strength in [0, 1]', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P) then
+                     call fail('mesh: optical schlieren vignette needs a strength >= 0', iostat, iomsg) ; return
+                  endif
+                  self%opt_vignette = v(1)
+               case ('clip')
+                  if (i + 3_I4P > n) then
+                     call fail('mesh: optical schlieren clip needs LO HI percentiles', iostat, iomsg) ; return
+                  endif
+                  call numbers(tokens(i + 2_I4P)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical schlieren clip needs LO HI percentiles', iostat, iomsg) ; return
+                  endif
+                  self%opt_clip_lo = v(1)
+                  call numbers(tokens(i + 3_I4P)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical schlieren clip needs LO HI percentiles', iostat, iomsg) ; return
+                  endif
+                  self%opt_clip_hi = v(1)
+                  i = i + 3_I4P
+               case default
+                  exit
+               endselect
+            enddo
          case ('interferogram')
             self%optical = OPT_INTERF
             self%opt_p1 = 0.1_R8P ; self%opt_p2 = 1.4_R8P
@@ -528,33 +653,23 @@ contains
             if (iostat /= 0_I4P) exit
          enddo
       endif
-      if (iostat == 0_I4P .and. self%optical /= OPT_NONE) then
-         block
-            real(R8P), allocatable :: filtered(:,:)
-            select case (self%optical)
-            case (OPT_SHADOW)
-               if (self%opt_alt) then
-                  call shadowgraph_filter(plane%values, filtered, tanh_map=.true., gain=self%opt_p1, blur_sigma=self%opt_p2)
-               else
-                  call shadowgraph_filter(plane%values, filtered, clip_lo=self%opt_p1, clip_hi=self%opt_p2)
-               endif
-            case (OPT_SCHLIER)
-               call schlieren_filter(plane%values, filtered, exp_map=(.not. self%opt_alt), gain=self%opt_p1, &
-                                     clip_hi=self%opt_p2)
-            case (OPT_INTERF)
-               call interferogram_filter(plane%values, self%opt_p1, self%opt_p2, filtered)
-            endselect
-            call move_alloc(filtered, plane%values)
-         endblock
-      endif
       if (iostat == 0_I4P) then
-         if (self%show == SHOW_CONTOUR) then
-            call contour_rows(plane, self%contour, self%rows)
-            self%block = 0_I4P
-         else
-            call plane_rows(plane, self%rows)
-            self%block = plane%n(1)
-         endif
+         block
+            logical                :: has_rgb
+            real(R8P), allocatable :: rr(:,:), gg(:,:), bb(:,:)
+            has_rgb = .false.
+            if (self%optical /= OPT_NONE) call apply_optical_filter(self, plane, has_rgb, rr, gg, bb)
+            if (self%show == SHOW_CONTOUR) then
+               call contour_rows(plane, self%contour, self%rows)
+               self%block = 0_I4P
+            elseif (has_rgb) then
+               call plane_rgb_rows(plane, rr, gg, bb, self%rows)
+               self%block = plane%n(1)
+            else
+               call plane_rows(plane, self%rows)
+               self%block = plane%n(1)
+            endif
+         endblock
       endif
    endif
    if (iostat /= 0_I4P) iomsg = self%file//': '//iomsg
@@ -572,7 +687,11 @@ contains
    case (SHOW_CONTOUR, SHOW_STREAM)
       spec = '1:2'
    case default
-      spec = '1:2:3'
+      if (self%optical == OPT_SCHLIER .and. trim(self%opt_mode) == 'rainbow') then
+         spec = '1:2:3:4:5'
+      else
+         spec = '1:2:3'
+      endif
    endselect
    endfunction default_using
 
@@ -582,7 +701,13 @@ contains
    character(len=:), allocatable :: style !< Style.
 
    style = 'lines'
-   if (self%show == SHOW_SLICE) style = 'image'
+   if (self%show == SHOW_SLICE) then
+      if (self%optical == OPT_SCHLIER .and. trim(self%opt_mode) == 'rainbow') then
+         style = 'rgbimage'
+      else
+         style = 'image'
+      endif
+   endif
    endfunction default_style
 
    pure function has_values(self) result(yes)
@@ -621,6 +746,124 @@ contains
       enddo
    enddo
    endsubroutine plane_rows
+
+   pure subroutine plane_rgb_rows(plane, rr, gg, bb, rows)
+   !< The points of an RGB slice: x, y, r, g, b (0..255).
+   type(mesh_plane),       intent(in)  :: plane                !< Slice geometry.
+   real(R8P),              intent(in)  :: rr(:,:), gg(:,:), bb(:,:) !< RGB channels `[0, 1]`.
+   real(R8P), allocatable, intent(out) :: rows(:,:)            !< Rows `(5, nx*ny)`.
+   real(R8P), allocatable              :: x(:), y(:)           !< Coordinates.
+   integer(I4P)                        :: i, j, r              !< Counters.
+
+   x = plane%x(1_I4P)
+   y = plane%x(2_I4P)
+   allocate(rows(5, size(x) * size(y)))
+   r = 0_I4P
+   do j = 1_I4P, size(y, kind=I4P)
+      do i = 1_I4P, size(x, kind=I4P)
+         r = r + 1_I4P
+         rows(1, r) = x(i)
+         rows(2, r) = y(j)
+         rows(3, r) = 255.0_R8P * min(max(rr(i, j), 0.0_R8P), 1.0_R8P)
+         rows(4, r) = 255.0_R8P * min(max(gg(i, j), 0.0_R8P), 1.0_R8P)
+         rows(5, r) = 255.0_R8P * min(max(bb(i, j), 0.0_R8P), 1.0_R8P)
+      enddo
+   enddo
+   endsubroutine plane_rgb_rows
+
+   pure subroutine plane_gradient_2d(vals, spacing, gx, gy)
+   !< Compute central-difference 2D gradient `(gx, gy)` of `vals(nx, ny)` (one-sided at edges, NaN-safe).
+   real(R8P),              intent(in)  :: vals(:,:)
+   real(R8P),              intent(in)  :: spacing(2)
+   real(R8P), allocatable, intent(out) :: gx(:,:), gy(:,:)
+   integer(I4P)                        :: nx, ny, i, j, im, ip, jm, jp
+   real(R8P)                           :: dx, dy
+
+   nx = size(vals, 1, kind=I4P) ; ny = size(vals, 2, kind=I4P)
+   dx = max(spacing(1), 1.0e-30_R8P) ; dy = max(spacing(2), 1.0e-30_R8P)
+   allocate(gx(nx, ny), gy(nx, ny))
+   gx = 0.0_R8P ; gy = 0.0_R8P
+   do j = 1_I4P, ny
+      jm = max(1_I4P, j - 1_I4P) ; jp = min(ny, j + 1_I4P)
+      do i = 1_I4P, nx
+         if (.not. ieee_is_finite(vals(i, j))) then
+            gx(i, j) = vals(i, j) ; gy(i, j) = vals(i, j)
+            cycle
+         endif
+         im = max(1_I4P, i - 1_I4P) ; ip = min(nx, i + 1_I4P)
+         if (ip > im .and. ieee_is_finite(vals(ip, j)) .and. ieee_is_finite(vals(im, j))) then
+            gx(i, j) = (vals(ip, j) - vals(im, j)) / (real(ip - im, R8P) * dx)
+         endif
+         if (jp > jm .and. ieee_is_finite(vals(i, jp)) .and. ieee_is_finite(vals(i, jm))) then
+            gy(i, j) = (vals(i, jp) - vals(i, jm)) / (real(jp - jm, R8P) * dy)
+         endif
+      enddo
+   enddo
+   endsubroutine plane_gradient_2d
+
+   pure subroutine apply_optical_filter(self, plane, has_rgb, rr, gg, bb)
+   !< Apply the configured optical preset on `plane` (producing grayscale `plane%values` or RGB channels).
+   class(mesh_item),       intent(in)    :: self
+   type(mesh_plane),       intent(inout) :: plane
+   logical,                intent(out)   :: has_rgb
+   real(R8P), allocatable, intent(out)   :: rr(:,:), gg(:,:), bb(:,:)
+   real(R8P), allocatable                :: filtered(:,:), gx(:,:), gy(:,:)
+   real(R8P)                             :: cut_v, gain_v, hi_v
+
+   has_rgb = .false.
+   select case (self%optical)
+   case (OPT_SHADOW)
+      if (self%opt_alt) then
+         call shadowgraph_filter(plane%values, filtered, tanh_map=.true., gain=self%opt_p1, blur_sigma=self%opt_p2)
+      else
+         call shadowgraph_filter(plane%values, filtered, clip_lo=self%opt_p1, clip_hi=self%opt_p2)
+      endif
+      call move_alloc(filtered, plane%values)
+
+   case (OPT_SCHLIER)
+      select case (trim(self%opt_mode))
+      case ('knife', 'darkfield')
+         call plane_gradient_2d(plane%values, plane%spacing, gx, gy)
+         if (trim(self%opt_mode) == 'knife') then
+            cut_v  = merge(self%opt_cutoff, 0.5_R8P, self%opt_cutoff >= 0.0_R8P)
+            gain_v = merge(self%opt_p1, 1.6_R8P, self%opt_has_gain)
+            hi_v   = merge(self%opt_clip_hi, 99.0_R8P, self%opt_clip_hi > 0.0_R8P)
+         else
+            cut_v  = merge(self%opt_cutoff, 0.05_R8P, self%opt_cutoff >= 0.0_R8P)
+            gain_v = merge(self%opt_p1, 6.0_R8P, self%opt_has_gain)
+            hi_v   = merge(self%opt_clip_hi, 99.7_R8P, self%opt_clip_hi > 0.0_R8P)
+         endif
+         call schlieren_directional(gx, gy, filtered, knife_angle=self%opt_angle, mode=trim(self%opt_mode), &
+                                    cutoff=cut_v, exp_map=(.not. self%opt_alt), gain=gain_v, gamma=self%opt_gamma, &
+                                    clip_lo=self%opt_clip_lo, clip_hi=hi_v, invert=self%opt_invert, &
+                                    blur_sigma=self%opt_blur, grain=self%opt_grain, vignette_strength=self%opt_vignette)
+         call move_alloc(filtered, plane%values)
+
+      case ('rainbow')
+         call plane_gradient_2d(plane%values, plane%spacing, gx, gy)
+         cut_v  = merge(self%opt_cutoff, 0.0_R8P, self%opt_cutoff >= 0.0_R8P)
+         gain_v = merge(self%opt_p1, 4.0_R8P, self%opt_has_gain)
+         hi_v   = merge(self%opt_clip_hi, 99.5_R8P, self%opt_clip_hi > 0.0_R8P)
+         call schlieren_rainbow(gx, gy, rr, gg, bb, gain=gain_v, cutoff=cut_v, gamma=self%opt_gamma, clip_hi=hi_v, &
+                                blur_sigma=self%opt_blur, grain=self%opt_grain, vignette_strength=self%opt_vignette, &
+                                invert=self%opt_invert)
+         has_rgb = .true.
+
+      case default ! 'magnitude'
+         cut_v = merge(self%opt_cutoff, 0.0_R8P, self%opt_cutoff >= 0.0_R8P)
+         hi_v  = merge(self%opt_clip_hi, merge(99.0_R8P, 99.7_R8P, self%opt_alt), self%opt_clip_hi > 0.0_R8P)
+         call schlieren_filter(plane%values, filtered, exp_map=(.not. self%opt_alt), gain=self%opt_p1, &
+                               clip_lo=self%opt_clip_lo, clip_hi=hi_v, cutoff=cut_v, gamma=self%opt_gamma, &
+                               invert=self%opt_invert, blur_sigma=self%opt_blur, grain=self%opt_grain, &
+                               vignette_strength=self%opt_vignette)
+         call move_alloc(filtered, plane%values)
+      endselect
+
+   case (OPT_INTERF)
+      call interferogram_filter(plane%values, self%opt_p1, self%opt_p2, filtered)
+      call move_alloc(filtered, plane%values)
+   endselect
+   endsubroutine apply_optical_filter
 
    pure subroutine line_rows(line, rows)
    !< The points of a line: x, y, z, distance, value.
@@ -808,7 +1051,7 @@ contains
    type(mesh_plane)                             :: plane, pu, pv !< Slices.
    type(mesh_line)                              :: line    !< Line probe.
    type(streamline_set)                         :: sl      !< Streamlines.
-   real(R8P), allocatable                       :: rake(:,:), filtered(:,:) !< Work buffers.
+   real(R8P), allocatable                       :: rake(:,:) !< Work buffer.
    real(R8P)                                    :: ext(4)  !< 2D plane extent.
    integer(I4P)                                 :: vtk_step, points, sep, lvl, k, r !< Counters.
    character(len=:), allocatable                :: u_str, v_str !< Streamline velocity expressions.
@@ -913,29 +1156,22 @@ contains
       if (iostat /= 0_I4P) return
    enddo
 
-   if (self%optical /= OPT_NONE) then
-      select case (self%optical)
-      case (OPT_SHADOW)
-         if (self%opt_alt) then
-            call shadowgraph_filter(plane%values, filtered, tanh_map=.true., gain=self%opt_p1, blur_sigma=self%opt_p2)
-         else
-            call shadowgraph_filter(plane%values, filtered, clip_lo=self%opt_p1, clip_hi=self%opt_p2)
-         endif
-      case (OPT_SCHLIER)
-         call schlieren_filter(plane%values, filtered, exp_map=(.not. self%opt_alt), gain=self%opt_p1, clip_hi=self%opt_p2)
-      case (OPT_INTERF)
-         call interferogram_filter(plane%values, self%opt_p1, self%opt_p2, filtered)
-      endselect
-      call move_alloc(filtered, plane%values)
-   endif
-
-   if (self%show == SHOW_CONTOUR) then
-      call contour_rows(plane, self%contour, self%rows)
-      self%block = 0_I4P
-   else
-      call plane_rows(plane, self%rows)
-      self%block = plane%n(1)
-   endif
+   block
+      logical                :: has_rgb
+      real(R8P), allocatable :: rr(:,:), gg(:,:), bb(:,:)
+      has_rgb = .false.
+      if (self%optical /= OPT_NONE) call apply_optical_filter(self, plane, has_rgb, rr, gg, bb)
+      if (self%show == SHOW_CONTOUR) then
+         call contour_rows(plane, self%contour, self%rows)
+         self%block = 0_I4P
+      elseif (has_rgb) then
+         call plane_rgb_rows(plane, rr, gg, bb, self%rows)
+         self%block = plane%n(1)
+      else
+         call plane_rows(plane, self%rows)
+         self%block = plane%n(1)
+      endif
+   endblock
    endsubroutine read_unstructured
 
    pure subroutine fail(message, iostat, iomsg)

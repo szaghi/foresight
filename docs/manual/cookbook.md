@@ -2579,3 +2579,14 @@ streamtubes (`trace_unstructured_streamlines_3d`, `streamlines_to_tubes`), and c
 <<< @/examples/snippets/cb_unstructured_3d-extract.f90{fortran}
 
 <Plot name="cb_unstructured_3d" png :width="1000" :height="680" caption="Headless 3D mixed-cell unstructured Taylor-Green Q-criterion isosurface, streamtubes, and axial slice" />
+
+### Wind-tunnel schlieren knife-edge, dark-field, and rainbow modes
+
+Compare vertical (`0°`), horizontal (`90°`), and oblique (`45°`) knife-edge cuts, omnidirectional inverted magnitude,
+Toepler dark-field, and Howes rainbow color schlieren on the same supersonic bow-shock flow using
+`schlieren_directional`, `schlieren_filter`, and `schlieren_rainbow`. See
+[Optical Flow Visualization](/guide/optical).
+
+<<< @/examples/snippets/cb_optical_schlieren_knives-knives.f90{fortran}
+
+<Plot name="cb_optical_schlieren_knives" png :width="1140" :height="620" caption="2x3 schlieren comparison: vertical (0°), horizontal (90°), oblique (45°), inverted magnitude, dark-field, and rainbow HSV" />
