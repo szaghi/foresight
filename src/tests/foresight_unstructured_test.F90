@@ -2,7 +2,9 @@
 program foresight_unstructured_test
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use foresight, only : I4P, I8P, R8P, VTK_HEXAHEDRON, VTK_PYRAMID, VTK_QUAD, VTK_TETRA, VTK_TRIANGLE, VTK_WEDGE, &
-                      unstructured_mesh_object
+                      is_unstructured_vtk, is_vtk_file, read_vtk_unstructured, unstructured_mesh_object, write_pvd, &
+                      write_pvtu_unstructured, write_vtk_unstructured, write_vtk_unstructured_series
+use vtk_fortran_hdf5, only : is_hdf5_enabled
 
 implicit none
 integer(I4P) :: failed
@@ -13,6 +15,7 @@ call test_3d_all_cell_types(failed)
 call test_bvh_vs_bruteforce_1000(failed)
 call test_tet_decomposition_conformity(failed)
 call test_metadata_and_validation(failed)
+call test_vtk_unstructured_io_roundtrip(failed)
 
 if (failed > 0_I4P) then
    write(error_unit, '(A,I0,A)') 'foresight_unstructured_test: ', failed, ' failure(s)'
@@ -458,4 +461,251 @@ contains
    call um%init_vtk(xyz, conn0, off0, ctypes, iostat=ios, iomsg=msg)
    call assert_true(ios /= 0_I4P, 'unsupported VTK cell type rejected', nfail)
    endsubroutine test_metadata_and_validation
+
+   subroutine delete_if_exists(path)
+   character(len=*), intent(in) :: path
+   integer(I4P)                 :: u, ios
+   logical                      :: ex
+
+   inquire(file=path, exist=ex)
+   if (ex) then
+      open(newunit=u, file=path, status='old', iostat=ios)
+      if (ios == 0_I4P) close(u, status='delete', iostat=ios)
+   endif
+   endsubroutine delete_if_exists
+
+   subroutine check_roundtrip_exact(orig, loaded, label, nfail)
+   type(unstructured_mesh_object), intent(in)    :: orig, loaded
+   character(len=*),               intent(in)    :: label
+   integer(I4P),                   intent(inout) :: nfail
+   integer(I4P)                                  :: f, idx
+   real(R8P)                                     :: err
+
+   call assert_true(loaded%n_points == orig%n_points, label//': n_points exact', nfail)
+   call assert_true(loaded%n_cells  == orig%n_cells,  label//': n_cells exact', nfail)
+   if (loaded%n_points == orig%n_points) then
+      err = maxval(abs(loaded%xyz - orig%xyz))
+      call assert_true(err <= 1.0e-14_R8P, label//': xyz <= 1e-14', nfail)
+   endif
+   if (loaded%n_cells == orig%n_cells) then
+      call assert_true(all(loaded%cell_types == orig%cell_types), label//': cell_types exact', nfail)
+      call assert_true(all(loaded%cell_start == orig%cell_start), label//': cell_start exact', nfail)
+      call assert_true(size(loaded%conn) == size(orig%conn), label//': conn length exact', nfail)
+      if (size(loaded%conn) == size(orig%conn)) then
+         call assert_true(all(loaded%conn == orig%conn), label//': conn exact', nfail)
+      endif
+   endif
+   if (allocated(orig%point_field_names)) then
+      do f = 1_I4P, size(orig%point_field_names, kind=I4P)
+         idx = loaded%point_field_index(orig%point_field_names(f))
+         call assert_true(idx > 0_I4P, label//': point field present', nfail)
+         if (idx > 0_I4P .and. loaded%n_points == orig%n_points) then
+            err = maxval(abs(loaded%point_fields(idx)%v - orig%point_fields(f)%v))
+            call assert_true(err <= 1.0e-14_R8P, label//': point field <= 1e-14', nfail)
+         endif
+      enddo
+   endif
+   if (allocated(orig%cell_field_names)) then
+      do f = 1_I4P, size(orig%cell_field_names, kind=I4P)
+         idx = loaded%cell_field_index(orig%cell_field_names(f))
+         call assert_true(idx > 0_I4P, label//': cell field present', nfail)
+         if (idx > 0_I4P .and. loaded%n_cells == orig%n_cells) then
+            err = maxval(abs(loaded%cell_fields(idx)%v - orig%cell_fields(f)%v))
+            call assert_true(err <= 1.0e-14_R8P, label//': cell field <= 1e-14', nfail)
+         endif
+      enddo
+   endif
+   endsubroutine check_roundtrip_exact
+
+   subroutine build_mixed_3d_fixture(um, tval, scale)
+   type(unstructured_mesh_object), intent(out) :: um
+   real(R8P),                      intent(in)  :: tval, scale
+   real(R8P)                                   :: xyz(3, 21), pf(21), cf(14)
+   integer(I4P)                                :: conn(70), cstart(15), ctypes(14), i, k, ios
+   character(len=:), allocatable               :: msg
+
+   xyz(:,  1) = [0.0_R8P, 0.0_R8P, 0.0_R8P] ; xyz(:,  2) = [0.0_R8P, 1.0_R8P, 0.0_R8P]
+   xyz(:,  3) = [0.0_R8P, 1.0_R8P, 1.0_R8P] ; xyz(:,  4) = [0.0_R8P, 0.0_R8P, 1.0_R8P]
+   xyz(:,  5) = [1.0_R8P, 0.0_R8P, 0.0_R8P] ; xyz(:,  6) = [1.0_R8P, 1.0_R8P, 0.0_R8P]
+   xyz(:,  7) = [1.0_R8P, 1.0_R8P, 1.0_R8P] ; xyz(:,  8) = [1.0_R8P, 0.0_R8P, 1.0_R8P]
+   xyz(:,  9) = [2.0_R8P, 0.0_R8P, 0.0_R8P] ; xyz(:, 10) = [2.0_R8P, 1.0_R8P, 0.0_R8P]
+   xyz(:, 11) = [2.0_R8P, 1.0_R8P, 1.0_R8P] ; xyz(:, 12) = [2.0_R8P, 0.0_R8P, 1.0_R8P]
+   xyz(:, 13) = [3.0_R8P, 0.0_R8P, 0.0_R8P] ; xyz(:, 14) = [3.0_R8P, 1.0_R8P, 0.0_R8P]
+   xyz(:, 15) = [3.0_R8P, 1.0_R8P, 1.0_R8P] ; xyz(:, 16) = [3.0_R8P, 0.0_R8P, 1.0_R8P]
+   xyz(:, 17) = [4.0_R8P, 0.0_R8P, 0.0_R8P] ; xyz(:, 18) = [4.0_R8P, 1.0_R8P, 0.0_R8P]
+   xyz(:, 19) = [4.0_R8P, 1.0_R8P, 1.0_R8P] ; xyz(:, 20) = [4.0_R8P, 0.0_R8P, 1.0_R8P]
+   xyz(:, 21) = [2.5_R8P, 0.5_R8P, 0.5_R8P]
+
+   k = 1_I4P
+   cstart(1) = k ; ctypes(1) = VTK_HEXAHEDRON
+   conn(k:k + 7_I4P) = [1_I4P, 5_I4P, 6_I4P, 2_I4P, 4_I4P, 8_I4P, 7_I4P, 3_I4P] ; k = k + 8_I4P
+   cstart(2) = k ; ctypes(2) = VTK_WEDGE
+   conn(k:k + 5_I4P) = [5_I4P, 9_I4P, 10_I4P, 8_I4P, 12_I4P, 11_I4P] ; k = k + 6_I4P
+   cstart(3) = k ; ctypes(3) = VTK_WEDGE
+   conn(k:k + 5_I4P) = [5_I4P, 10_I4P, 6_I4P, 8_I4P, 11_I4P, 7_I4P] ; k = k + 6_I4P
+   cstart(4) = k ; ctypes(4) = VTK_PYRAMID
+   conn(k:k + 4_I4P) = [9_I4P, 13_I4P, 14_I4P, 10_I4P, 21_I4P] ; k = k + 5_I4P
+   cstart(5) = k ; ctypes(5) = VTK_PYRAMID
+   conn(k:k + 4_I4P) = [12_I4P, 11_I4P, 15_I4P, 16_I4P, 21_I4P] ; k = k + 5_I4P
+   cstart(6) = k ; ctypes(6) = VTK_PYRAMID
+   conn(k:k + 4_I4P) = [9_I4P, 12_I4P, 16_I4P, 13_I4P, 21_I4P] ; k = k + 5_I4P
+   cstart(7) = k ; ctypes(7) = VTK_PYRAMID
+   conn(k:k + 4_I4P) = [10_I4P, 14_I4P, 15_I4P, 11_I4P, 21_I4P] ; k = k + 5_I4P
+   cstart(8) = k ; ctypes(8) = VTK_PYRAMID
+   conn(k:k + 4_I4P) = [9_I4P, 10_I4P, 11_I4P, 12_I4P, 21_I4P] ; k = k + 5_I4P
+   cstart(9) = k ; ctypes(9) = VTK_PYRAMID
+   conn(k:k + 4_I4P) = [13_I4P, 16_I4P, 15_I4P, 14_I4P, 21_I4P] ; k = k + 5_I4P
+   cstart(10) = k ; ctypes(10) = VTK_TETRA
+   conn(k:k + 3_I4P) = [13_I4P, 17_I4P, 18_I4P, 20_I4P] ; k = k + 4_I4P
+   cstart(11) = k ; ctypes(11) = VTK_TETRA
+   conn(k:k + 3_I4P) = [13_I4P, 18_I4P, 14_I4P, 15_I4P] ; k = k + 4_I4P
+   cstart(12) = k ; ctypes(12) = VTK_TETRA
+   conn(k:k + 3_I4P) = [13_I4P, 20_I4P, 15_I4P, 16_I4P] ; k = k + 4_I4P
+   cstart(13) = k ; ctypes(13) = VTK_TETRA
+   conn(k:k + 3_I4P) = [18_I4P, 20_I4P, 15_I4P, 19_I4P] ; k = k + 4_I4P
+   cstart(14) = k ; ctypes(14) = VTK_TETRA
+   conn(k:k + 3_I4P) = [13_I4P, 18_I4P, 20_I4P, 15_I4P] ; k = k + 4_I4P
+   cstart(15) = k
+
+   call um%init(xyz, conn, cstart, ctypes, time=tval, iostat=ios, iomsg=msg)
+   do i = 1_I4P, 21_I4P
+      pf(i) = scale * linear_field(xyz(:, i))
+   enddo
+   do i = 1_I4P, 14_I4P
+      cf(i) = scale * real(i, R8P) * 0.5_R8P
+   enddo
+   call um%set_point_field('p', pf, iostat=ios, iomsg=msg)
+   call um%set_cell_field('cid', cf, iostat=ios, iomsg=msg)
+   endsubroutine build_mixed_3d_fixture
+
+   subroutine test_vtk_unstructured_io_roundtrip(nfail)
+   !< Verify .vtu (binary/ASCII/zlib), .pvtu (2 pieces), .vtkhdf (static + 3-step series), and .pvd round-trips.
+   integer(I4P), intent(inout)    :: nfail
+   type(unstructured_mesh_object) :: um2d, um3d, loaded, pieces(2), series(3)
+   real(R8P)                      :: xyz2(3, 6), pf2(6), cf2(3), times(3), pvd_times(2)
+   integer(I4P)                   :: conn2(10), cs2(4), ct2(3), ios, i, s
+   character(len=:), allocatable  :: msg
+   character(len=64)              :: pvd_files(2)
+
+   ! 2D mixed (tri + quad)
+   xyz2(:, 1) = [0.0_R8P, 0.0_R8P, 0.0_R8P] ; xyz2(:, 2) = [1.1_R8P, 0.0_R8P, 0.0_R8P]
+   xyz2(:, 3) = [0.9_R8P, 1.0_R8P, 0.0_R8P] ; xyz2(:, 4) = [0.0_R8P, 1.0_R8P, 0.0_R8P]
+   xyz2(:, 5) = [2.0_R8P, 0.0_R8P, 0.0_R8P] ; xyz2(:, 6) = [2.0_R8P, 1.0_R8P, 0.0_R8P]
+   conn2 = [1_I4P, 2_I4P, 3_I4P, 4_I4P,  2_I4P, 5_I4P, 6_I4P,  2_I4P, 6_I4P, 3_I4P]
+   cs2   = [1_I4P, 5_I4P, 8_I4P, 11_I4P]
+   ct2   = [VTK_QUAD, VTK_TRIANGLE, VTK_TRIANGLE]
+   call um2d%init(xyz2, conn2, cs2, ct2, time=0.5_R8P, iostat=ios, iomsg=msg)
+   do i = 1_I4P, 6_I4P
+      pf2(i) = linear_field(xyz2(:, i))
+   enddo
+   cf2 = [1.25_R8P, 2.5_R8P, 3.75_R8P]
+   call um2d%set_point_field('rho', pf2, iostat=ios, iomsg=msg)
+   call um2d%set_cell_field('zone', cf2, iostat=ios, iomsg=msg)
+
+   call build_mixed_3d_fixture(um3d, 1.25_R8P, 1.0_R8P)
+
+   ! 1) 2D .vtu binary + ASCII
+   call write_vtk_unstructured('unst_test_2d_bin.vtu', um2d, ios, msg, format='binary')
+   call assert_true(ios == 0_I4P, 'write 2D .vtu binary', nfail)
+   call assert_true(is_vtk_file('unst_test_2d_bin.vtu') .and. is_unstructured_vtk('unst_test_2d_bin.vtu'), &
+                    'is_unstructured_vtk(.vtu)', nfail)
+   call read_vtk_unstructured('unst_test_2d_bin.vtu', loaded, ios, msg)
+   call assert_true(ios == 0_I4P, 'read 2D .vtu binary', nfail)
+   call check_roundtrip_exact(um2d, loaded, '2D .vtu binary', nfail)
+
+   call write_vtk_unstructured('unst_test_2d_asc.vtu', um2d, ios, msg, format='ascii')
+   call assert_true(ios == 0_I4P, 'write 2D .vtu ascii', nfail)
+   call read_vtk_unstructured('unst_test_2d_asc.vtu', loaded, ios, msg)
+   call assert_true(ios == 0_I4P, 'read 2D .vtu ascii', nfail)
+   call check_roundtrip_exact(um2d, loaded, '2D .vtu ascii', nfail)
+
+   ! 2) 3D mixed (hex+wedge+pyramid+tet) .vtu binary + ASCII + appended raw
+   call write_vtk_unstructured('unst_test_3d_bin.vtu', um3d, ios, msg, format='binary')
+   call assert_true(ios == 0_I4P, 'write 3D .vtu binary', nfail)
+   call read_vtk_unstructured('unst_test_3d_bin.vtu', loaded, ios, msg)
+   call assert_true(ios == 0_I4P, 'read 3D .vtu binary', nfail)
+   call check_roundtrip_exact(um3d, loaded, '3D .vtu binary', nfail)
+
+   call write_vtk_unstructured('unst_test_3d_asc.vtu', um3d, ios, msg, format='ascii')
+   call assert_true(ios == 0_I4P, 'write 3D .vtu ascii', nfail)
+   call read_vtk_unstructured('unst_test_3d_asc.vtu', loaded, ios, msg)
+   call assert_true(ios == 0_I4P, 'read 3D .vtu ascii', nfail)
+   call check_roundtrip_exact(um3d, loaded, '3D .vtu ascii', nfail)
+
+   call write_vtk_unstructured('unst_test_3d_raw.vtu', um3d, ios, msg, format='raw')
+   call assert_true(ios == 0_I4P, 'write 3D .vtu raw appended', nfail)
+   call read_vtk_unstructured('unst_test_3d_raw.vtu', loaded, ios, msg)
+   call assert_true(ios == 0_I4P, 'read 3D .vtu raw appended', nfail)
+   call check_roundtrip_exact(um3d, loaded, '3D .vtu raw appended', nfail)
+
+   ! 3) .pvtu (2 pieces)
+   call build_mixed_3d_fixture(pieces(1), 0.1_R8P, 1.0_R8P)
+   call build_mixed_3d_fixture(pieces(2), 0.1_R8P, 2.0_R8P)
+   pieces(2)%xyz(1, :) = pieces(2)%xyz(1, :) + 4.0_R8P
+   call write_pvtu_unstructured('unst_test_2p.pvtu', pieces, ios, msg, format='binary')
+   call assert_true(ios == 0_I4P, 'write 2-piece .pvtu', nfail)
+   call assert_true(is_vtk_file('unst_test_2p.pvtu') .and. is_unstructured_vtk('unst_test_2p.pvtu'), &
+                    'is_unstructured_vtk(.pvtu)', nfail)
+   call read_vtk_unstructured('unst_test_2p.pvtu', loaded, ios, msg)
+   call assert_true(ios == 0_I4P, 'read 2-piece .pvtu', nfail)
+   call assert_true(loaded%n_points == 42_I4P .and. loaded%n_cells == 28_I4P, '2-piece .pvtu exact counts', nfail)
+   call assert_true(maxval(abs(loaded%point_fields(loaded%point_field_index('p'))%v(22:42) - &
+                               pieces(2)%point_fields(1)%v)) <= 1.0e-14_R8P, '2-piece .pvtu piece2 field exact', nfail)
+
+   ! 4) .vtkhdf static UnstructuredGrid (including pure-Fortran HDFor zlib deflate)
+   call write_vtk_unstructured('unst_test_static.vtkhdf', um3d, ios, msg, compressor='zlib')
+   call assert_true(ios == 0_I4P, 'write 3D .vtkhdf static zlib', nfail)
+   if (is_hdf5_enabled) then
+      call assert_true(is_unstructured_vtk('unst_test_static.vtkhdf'), 'is_unstructured_vtk(.vtkhdf)', nfail)
+      call read_vtk_unstructured('unst_test_static.vtkhdf', loaded, ios, msg)
+      call assert_true(ios == 0_I4P, 'read 3D .vtkhdf static zlib', nfail)
+      call check_roundtrip_exact(um3d, loaded, '3D .vtkhdf static zlib', nfail)
+   endif
+
+   ! 5) .vtkhdf 3-step UnstructuredGrid time series
+   times = [0.1_R8P, 0.2_R8P, 0.3_R8P]
+   do s = 1_I4P, 3_I4P
+      call build_mixed_3d_fixture(series(s), times(s), real(s, R8P))
+   enddo
+   call write_vtk_unstructured_series('unst_test_series.vtkhdf', series, times, ios, msg)
+   call assert_true(ios == 0_I4P, 'write 3-step .vtkhdf series', nfail)
+   if (is_hdf5_enabled) then
+      call assert_true(is_unstructured_vtk('unst_test_series.vtkhdf'), 'is_unstructured_vtk(.vtkhdf series)', nfail)
+      do s = 1_I4P, 3_I4P
+         call read_vtk_unstructured('unst_test_series.vtkhdf', loaded, ios, msg, step=s)
+         call assert_true(ios == 0_I4P, 'read 3-step .vtkhdf step', nfail)
+         call assert_true(abs(loaded%time - times(s)) <= 1.0e-14_R8P, '3-step .vtkhdf time exact', nfail)
+         call check_roundtrip_exact(series(s), loaded, '3-step .vtkhdf', nfail)
+      enddo
+   endif
+
+   ! 6) .pvd collection pointing to .vtu steps
+   call write_vtk_unstructured('unst_test_pvd_1.vtu', series(1), ios, msg)
+   call write_vtk_unstructured('unst_test_pvd_2.vtu', series(2), ios, msg)
+   pvd_times = [0.1_R8P, 0.2_R8P]
+   pvd_files(1) = 'unst_test_pvd_1.vtu'
+   pvd_files(2) = 'unst_test_pvd_2.vtu'
+   call write_pvd('unst_test_col.pvd', pvd_times, pvd_files, ios, msg)
+   call assert_true(ios == 0_I4P, 'write unstructured .pvd', nfail)
+   call assert_true(is_unstructured_vtk('unst_test_col.pvd'), 'is_unstructured_vtk(.pvd)', nfail)
+   call read_vtk_unstructured('unst_test_col.pvd', loaded, ios, msg, step=2_I4P)
+   call assert_true(ios == 0_I4P, 'read unstructured .pvd step=2', nfail)
+   call assert_true(abs(loaded%time - 0.2_R8P) <= 1.0e-14_R8P, 'unstructured .pvd time exact', nfail)
+   call check_roundtrip_exact(series(2), loaded, 'unstructured .pvd step=2', nfail)
+
+   ! Cleanup temporary test files
+   call delete_if_exists('unst_test_2d_bin.vtu')
+   call delete_if_exists('unst_test_2d_asc.vtu')
+   call delete_if_exists('unst_test_3d_bin.vtu')
+   call delete_if_exists('unst_test_3d_asc.vtu')
+   call delete_if_exists('unst_test_3d_raw.vtu')
+   call delete_if_exists('unst_test_2p.pvtu')
+   call delete_if_exists('unst_test_2p_p0001.vtu')
+   call delete_if_exists('unst_test_2p_p0002.vtu')
+   call delete_if_exists('unst_test_static.vtkhdf')
+   call delete_if_exists('unst_test_series.vtkhdf')
+   call delete_if_exists('unst_test_pvd_1.vtu')
+   call delete_if_exists('unst_test_pvd_2.vtu')
+   call delete_if_exists('unst_test_col.pvd')
+   endsubroutine test_vtk_unstructured_io_roundtrip
 endprogram foresight_unstructured_test

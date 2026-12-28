@@ -18,16 +18,22 @@ module foresight_io_vtk
 use, intrinsic :: ieee_arithmetic, only : ieee_is_nan, ieee_quiet_nan, ieee_value
 use foresight_format, only : int_str
 use foresight_mesh, only : BLOCK_CURVILINEAR, BLOCK_RECTILINEAR, BLOCK_UNIFORM, MESH_NAME_LEN, mesh_block, mesh_object
+use foresight_unstructured, only : unstructured_mesh_object
 use hdfor, only : hdf5_error, hdf5_file
-use penf, only : I4P, I8P, R8P
+use penf, only : I1P, I4P, I8P, R8P
 use vtk_fortran, only : pvd_file, pvtk_file, vtk_file, vtm_file
 
 implicit none
 private
+public :: is_unstructured_vtk
 public :: is_vtk_file
 public :: read_vtk
+public :: read_vtk_unstructured
 public :: write_pvd
+public :: write_pvtu_unstructured
 public :: write_vtk
+public :: write_vtk_unstructured
+public :: write_vtk_unstructured_series
 
 contains
    pure function is_vtk_file(file) result(yes)
@@ -38,12 +44,90 @@ contains
 
    ext = lower_ext(file)
    select case (ext)
-   case ('.vti', '.vtr', '.vts', '.pvti', '.pvtr', '.pvts', '.vtm', '.vthb', '.pvd', '.series', '.vtkhdf')
+   case ('.vti', '.vtr', '.vts', '.vtu', '.pvti', '.pvtr', '.pvts', '.pvtu', '.vtm', '.vthb', '.pvd', '.series', '.vtkhdf')
       yes = .true.
    case default
       yes = .false.
    endselect
    endfunction is_vtk_file
+
+   recursive function is_unstructured_vtk(file) result(yes)
+   !< Return `.true.` when `file` is a VTK XML `.vtu`/`.pvtu` or a `.vtkhdf`/`.pvd`/`.vtm` whose dataset topology
+   !< is `UnstructuredGrid`.
+   character(len=*), intent(in)  :: file     !< File path.
+   logical                       :: yes      !< True for unstructured VTK datasets.
+   character(len=:), allocatable :: ext, topology, dfiles(:), kinds(:), names(:), efiles(:) !< Metadata.
+   real(R8P),        allocatable :: times(:) !< PVD times.
+   type(vtk_file)                :: vtk      !< Reader.
+   type(pvd_file)                :: pvd      !< PVD reader.
+   type(vtm_file)                :: vtm      !< VTM reader.
+   integer(I4P)                  :: err, k   !< Status, counter.
+   logical                       :: exists   !< File exists.
+
+   yes = .false.
+   ext = lower_ext(file)
+   select case (ext)
+   case ('.vtu', '.pvtu')
+      yes = .true.
+      return
+   case ('.vti', '.vtr', '.vts', '.pvti', '.pvtr', '.pvts', '.vthb')
+      yes = .false.
+      return
+   case ('.pvd', '.series')
+      inquire(file=trim(file), exist=exists)
+      if (.not. exists) return
+      err = pvd%initialize(filename=trim(file), action='read')
+      if (err /= 0_I4P) return
+      err = pvd%get_datasets(timestep=times, file=dfiles)
+      err = pvd%finalize()
+      if (allocated(dfiles)) then
+         if (size(dfiles) > 0) yes = is_unstructured_vtk(resolve_relative(trim(file), trim(dfiles(1))))
+      endif
+   case ('.vtm')
+      inquire(file=trim(file), exist=exists)
+      if (.not. exists) return
+      err = vtm%initialize(filename=trim(file), action='read')
+      if (err /= 0_I4P) return
+      err = vtm%get_entries(kind=kinds, name=names, file=efiles)
+      err = vtm%finalize()
+      if (allocated(kinds) .and. allocated(efiles)) then
+         do k = 1_I4P, size(kinds, kind=I4P)
+            if (trim(kinds(k)) == 'dataset' .and. len_trim(efiles(k)) > 0) then
+               yes = is_unstructured_vtk(resolve_relative(trim(file), trim(efiles(k))))
+               return
+            endif
+         enddo
+      endif
+   case ('.vtkhdf')
+      inquire(file=trim(file), exist=exists)
+      if (.not. exists) return
+      err = vtk%initialize(filename=trim(file), action='read')
+      if (err == 0_I4P) then
+         err = vtk%xml_reader%get_info(mesh_topology=topology)
+         if (err == 0_I4P .and. allocated(topology)) yes = (trim(topology) == 'UnstructuredGrid')
+         err = vtk%finalize()
+         return
+      endif
+      ! Could be a VTKHDF MultiBlockDataSet containing UnstructuredGrid datasets
+      err = vtm%initialize(filename=trim(file), action='read')
+      if (err /= 0_I4P) return
+      err = vtm%get_entries(kind=kinds, name=names, file=efiles)
+      err = vtm%finalize()
+      if (allocated(kinds) .and. allocated(efiles)) then
+         do k = 1_I4P, size(kinds, kind=I4P)
+            if (trim(kinds(k)) == 'dataset' .and. len_trim(efiles(k)) > 0) then
+               err = vtk%initialize(filename=trim(file), action='read', dataset=trim(efiles(k)))
+               if (err == 0_I4P) then
+                  err = vtk%xml_reader%get_info(mesh_topology=topology)
+                  if (err == 0_I4P .and. allocated(topology)) yes = (trim(topology) == 'UnstructuredGrid')
+                  err = vtk%finalize()
+               endif
+               return
+            endif
+         enddo
+      endif
+   endselect
+   endfunction is_unstructured_vtk
 
    recursive subroutine read_vtk(file, mesh, iostat, iomsg, step, ghosts, null_axis, dataset)
    !< Read any supported VTK XML or VTKHDF file into `mesh`.
@@ -1603,4 +1687,882 @@ contains
    iostat = 1_I4P
    iomsg = message
    endsubroutine fail
+
+   !--- UnstructuredGrid VTK XML (.vtu/.pvtu/.vtm/.pvd) & VTKHDF readers and writers ------------------------------------
+
+   recursive subroutine read_vtk_unstructured(file, mesh, iostat, iomsg, step, dataset)
+   !< Read a `.vtu`, `.pvtu`, `.vtkhdf` (`UnstructuredGrid`), `.vtm`, or `.pvd`/`.series` dataset into
+   !< `unstructured_mesh_object` using pure-Fortran VTKFortran (FoXy + HDFor, zero C `libhdf5`/`libz`).
+   character(len=*),              intent(in)           :: file    !< Input file path.
+   type(unstructured_mesh_object), intent(inout)       :: mesh    !< Output unstructured mesh.
+   integer(I4P),                  intent(out)          :: iostat  !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg   !< Error message.
+   integer(I4P),                  intent(in), optional :: step    !< 1-based time step (<=0 or absent: last).
+   character(len=*),              intent(in), optional :: dataset !< Dataset path inside VTKHDF composite.
+   character(len=:), allocatable                       :: ext     !< Lower-case extension.
+   logical                                             :: exists  !< File exists.
+
+   iostat = 0_I4P
+   iomsg = ''
+   inquire(file=trim(file), exist=exists)
+   if (.not. exists) then
+      call fail(trim(file)//': no such file', iostat, iomsg)
+      return
+   endif
+   ext = lower_ext(file)
+   select case (ext)
+   case ('.pvd', '.series')
+      call read_pvd_unstructured(trim(file), mesh, iostat, iomsg, step=step)
+   case ('.vtm')
+      call read_vtm_unstructured(trim(file), mesh, iostat, iomsg, step=step)
+   case ('.pvtu')
+      call read_pvtu_pieces(trim(file), mesh, iostat, iomsg)
+   case ('.vtu', '.vtkhdf')
+      call read_single_unstructured(trim(file), mesh, iostat, iomsg, step=step, dataset=dataset)
+   case default
+      call fail(trim(file)//': unsupported unstructured VTK extension "'//ext//'"', iostat, iomsg)
+   endselect
+   endsubroutine read_vtk_unstructured
+
+   recursive subroutine read_pvd_unstructured(file, mesh, iostat, iomsg, step)
+   !< Read one time step of an unstructured `.pvd` / `.series` collection.
+   character(len=*),               intent(in)           :: file   !< Collection path.
+   type(unstructured_mesh_object), intent(inout)        :: mesh   !< Output mesh.
+   integer(I4P),                   intent(out)          :: iostat !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg  !< Error message.
+   integer(I4P),                   intent(in), optional :: step   !< 1-based time step.
+   type(pvd_file)                                       :: pvd    !< PVD reader.
+   real(R8P),                      allocatable          :: times(:)  !< Timesteps.
+   character(len=:),               allocatable          :: dfiles(:) !< Dataset paths.
+   integer(I4P)                                         :: err, idx, n !< Status, index, count.
+   character(len=:),               allocatable          :: target !< Resolved path.
+
+   iostat = 0_I4P
+   iomsg = ''
+   err = pvd%initialize(filename=file, action='read')
+   if (err /= 0_I4P) then
+      call fail(file//': cannot read VTK collection', iostat, iomsg)
+      return
+   endif
+   err = pvd%get_datasets(timestep=times, file=dfiles)
+   if (err /= 0_I4P .or. .not. allocated(dfiles)) then
+      err = pvd%finalize()
+      call fail(file//': collection has no datasets', iostat, iomsg)
+      return
+   endif
+   n = size(dfiles, kind=I4P)
+   if (n < 1_I4P) then
+      err = pvd%finalize()
+      call fail(file//': collection is empty', iostat, iomsg)
+      return
+   endif
+   idx = n
+   if (present(step)) then
+      if (step > 0_I4P) idx = step
+   endif
+   if (idx < 1_I4P .or. idx > n) then
+      err = pvd%finalize()
+      call fail(file//': step '//int_str(int(idx, I8P))//' out of range 1..'//int_str(int(n, I8P)), iostat, iomsg)
+      return
+   endif
+   target = resolve_relative(file, trim(dfiles(idx)))
+   err = pvd%finalize()
+   call read_vtk_unstructured(target, mesh, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   mesh%time = times(idx)
+   mesh%iteration = int(idx, I8P)
+   endsubroutine read_pvd_unstructured
+
+   recursive subroutine read_vtm_unstructured(file, mesh, iostat, iomsg, step)
+   !< Read a `.vtm` or VTKHDF `MultiBlockDataSet` containing unstructured grids and merge into `mesh`.
+   character(len=*),               intent(in)           :: file   !< Composite path.
+   type(unstructured_mesh_object), intent(inout)        :: mesh   !< Output mesh.
+   integer(I4P),                   intent(out)          :: iostat !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg  !< Error message.
+   integer(I4P),                   intent(in), optional :: step   !< 1-based step.
+   type(vtm_file)                                       :: vtm    !< Composite reader.
+   character(len=:),               allocatable          :: kinds(:), names(:), efiles(:) !< Entries.
+   type(unstructured_mesh_object), allocatable          :: parts(:) !< Sub-meshes.
+   integer(I4P)                                         :: err, ne, np, k !< Counters.
+   logical                                              :: is_hdf !< VTKHDF composite flag.
+
+   iostat = 0_I4P
+   iomsg = ''
+   is_hdf = lower_ext(file) == '.vtkhdf'
+   err = vtm%initialize(filename=file, action='read')
+   if (err /= 0_I4P) then
+      call fail(file//': cannot read VTK composite file', iostat, iomsg)
+      return
+   endif
+   err = vtm%get_entries(kind=kinds, name=names, file=efiles)
+   if (err /= 0_I4P .or. .not. allocated(kinds)) then
+      err = vtm%finalize()
+      call fail(file//': composite has no entries', iostat, iomsg)
+      return
+   endif
+   ne = size(kinds, kind=I4P)
+   np = 0_I4P
+   do k = 1_I4P, ne
+      if (trim(kinds(k)) == 'dataset' .and. len_trim(efiles(k)) > 0) np = np + 1_I4P
+   enddo
+   if (np == 0_I4P) then
+      err = vtm%finalize()
+      call fail(file//': composite has no dataset files', iostat, iomsg)
+      return
+   endif
+   allocate(parts(np))
+   np = 0_I4P
+   do k = 1_I4P, ne
+      if (trim(kinds(k)) /= 'dataset' .or. len_trim(efiles(k)) == 0) cycle
+      np = np + 1_I4P
+      if (is_hdf) then
+         call read_single_unstructured(file, parts(np), iostat, iomsg, step=step, dataset=trim(efiles(k)))
+      else
+         call read_vtk_unstructured(resolve_relative(file, trim(efiles(k))), parts(np), iostat, iomsg, step=step)
+      endif
+      if (iostat /= 0_I4P) then
+         err = vtm%finalize()
+         return
+      endif
+   enddo
+   err = vtm%finalize()
+   call merge_unstructured_meshes(parts, mesh, iostat, iomsg)
+   endsubroutine read_vtm_unstructured
+
+   recursive subroutine read_pvtu_pieces(file, mesh, iostat, iomsg)
+   !< Read a parallel `.pvtu` file by loading each referenced `.vtu` piece and merging into `mesh`.
+   character(len=*),               intent(in)    :: file   !< `.pvtu` path.
+   type(unstructured_mesh_object), intent(inout) :: mesh   !< Output mesh.
+   integer(I4P),                   intent(out)   :: iostat !< 0 on success.
+   character(len=:), allocatable,  intent(out)   :: iomsg  !< Error message.
+   type(pvtk_file)                               :: pvtk   !< Parallel VTK reader.
+   character(len=:),               allocatable   :: sources(:) !< Piece paths.
+   type(unstructured_mesh_object), allocatable   :: parts(:)   !< Piece meshes.
+   integer(I4P)                                  :: err, np, k !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   err = pvtk%initialize(filename=file, action='read')
+   if (err /= 0_I4P) then
+      call fail(file//': cannot read .pvtu file', iostat, iomsg)
+      return
+   endif
+   err = pvtk%xml_reader%get_sources(sources)
+   if (err /= 0_I4P .or. .not. allocated(sources)) then
+      err = pvtk%finalize()
+      call fail(file//': .pvtu lists no piece sources', iostat, iomsg)
+      return
+   endif
+   np = size(sources, kind=I4P)
+   if (np < 1_I4P) then
+      err = pvtk%finalize()
+      call fail(file//': .pvtu has no pieces', iostat, iomsg)
+      return
+   endif
+   allocate(parts(np))
+   do k = 1_I4P, np
+      call read_vtk_unstructured(resolve_relative(file, trim(sources(k))), parts(k), iostat, iomsg)
+      if (iostat /= 0_I4P) then
+         err = pvtk%finalize()
+         return
+      endif
+   enddo
+   err = pvtk%finalize()
+   call merge_unstructured_meshes(parts, mesh, iostat, iomsg)
+   endsubroutine read_pvtu_pieces
+
+   recursive subroutine read_single_unstructured(file, mesh, iostat, iomsg, step, dataset)
+   !< Read a single `.vtu` or `.vtkhdf` (`UnstructuredGrid`, single- or multi-partition, static or time series).
+   character(len=*),               intent(in)           :: file    !< File path.
+   type(unstructured_mesh_object), intent(inout)        :: mesh    !< Output mesh.
+   integer(I4P),                   intent(out)          :: iostat  !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg   !< Error message.
+   integer(I4P),                   intent(in), optional :: step    !< 1-based time step.
+   character(len=*),               intent(in), optional :: dataset !< Dataset inside VTKHDF composite.
+   type(vtk_file)                                       :: vtk     !< Reader.
+   character(len=:),               allocatable          :: topology !< Topology string.
+   real(R8P),                      allocatable          :: times(:), fd_t(:) !< Time arrays.
+   type(unstructured_mesh_object), allocatable          :: parts(:) !< Multi-piece meshes.
+   integer(I4P)                                         :: err, sidx, nsteps, np, p !< Counters.
+   real(R8P)                                            :: mtime   !< Physical time.
+   integer(I8P)                                         :: miter   !< Iteration.
+
+   iostat = 0_I4P
+   iomsg = ''
+   if (present(dataset)) then
+      err = vtk%initialize(filename=file, action='read', dataset=dataset)
+   else
+      err = vtk%initialize(filename=file, action='read')
+   endif
+   if (err /= 0_I4P) then
+      if (lower_ext(file) == '.vtkhdf' .and. .not. present(dataset)) then
+         call read_vtm_unstructured(file, mesh, iostat, iomsg, step=step)
+         return
+      endif
+      call fail(file//': cannot read VTK unstructured file (error '//int_str(int(err, I8P))//')', iostat, iomsg)
+      return
+   endif
+
+   mtime = ieee_value(1.0_R8P, ieee_quiet_nan)
+   miter = -1_I8P
+   err = vtk%xml_reader%get_steps(times=times)
+   if (err == 0_I4P .and. allocated(times)) then
+      nsteps = size(times, kind=I4P)
+      if (nsteps > 0_I4P) then
+         sidx = nsteps
+         if (present(step)) then
+            if (step > 0_I4P) sidx = step
+         endif
+         if (sidx < 1_I4P .or. sidx > nsteps) then
+            err = vtk%finalize()
+            call fail(file//': step '//int_str(int(sidx, I8P))//' out of range 1..'//int_str(int(nsteps, I8P)), &
+                      iostat, iomsg)
+            return
+         endif
+         err = vtk%xml_reader%set_step(step=sidx)
+         if (err /= 0_I4P) then
+            err = vtk%finalize()
+            call fail(file//': cannot select time step '//int_str(int(sidx, I8P)), iostat, iomsg)
+            return
+         endif
+         mtime = times(sidx)
+         miter = int(sidx, I8P)
+      endif
+   endif
+
+   err = vtk%xml_reader%get_info(mesh_topology=topology, npieces=np)
+   if (err /= 0_I4P .or. .not. allocated(topology)) then
+      err = vtk%finalize()
+      call fail(file//': cannot query VTK topology', iostat, iomsg)
+      return
+   endif
+   if (trim(topology) /= 'UnstructuredGrid') then
+      err = vtk%finalize()
+      call fail(file//': expected UnstructuredGrid topology, got "'//trim(topology)//'"', iostat, iomsg)
+      return
+   endif
+
+   if (ieee_is_nan(mtime)) then
+      err = vtk%xml_reader%read_dataarray(location='field', data_name='TimeValue', x=fd_t)
+      if (err == 0_I4P .and. allocated(fd_t)) then
+         if (size(fd_t) >= 1) mtime = fd_t(1)
+      endif
+   endif
+
+   np = max(np, 1_I4P)
+   if (np == 1_I4P) then
+      call read_unstructured_piece(vtk, file, 1_I4P, mtime, miter, mesh, iostat, iomsg)
+   else
+      allocate(parts(np))
+      do p = 1_I4P, np
+         call read_unstructured_piece(vtk, file, p, mtime, miter, parts(p), iostat, iomsg)
+         if (iostat /= 0_I4P) then
+            err = vtk%finalize()
+            return
+         endif
+      enddo
+      call merge_unstructured_meshes(parts, mesh, iostat, iomsg)
+   endif
+   err = vtk%finalize()
+   endsubroutine read_single_unstructured
+
+   subroutine read_unstructured_piece(vtk, file, piece, mtime, miter, mesh, iostat, iomsg)
+   !< Load piece `piece` of an open `UnstructuredGrid` reader into `mesh` (points, connectivity, PointData, CellData).
+   type(vtk_file),                 intent(inout) :: vtk    !< Open reader.
+   character(len=*),               intent(in)    :: file   !< File path for diagnostics.
+   integer(I4P),                   intent(in)    :: piece  !< 1-based piece/partition index.
+   real(R8P),                      intent(in)    :: mtime  !< Time.
+   integer(I8P),                   intent(in)    :: miter  !< Iteration.
+   type(unstructured_mesh_object), intent(inout) :: mesh   !< Output mesh.
+   integer(I4P),                   intent(out)   :: iostat !< 0 on success.
+   character(len=:), allocatable,  intent(out)   :: iomsg  !< Error message.
+   real(R8P),        allocatable                 :: rx(:), ry(:), rz(:), xyz(:,:) !< Coordinates.
+   integer(I4P),     allocatable                 :: conn0(:), off0(:), ctypes(:)  !< Connectivity.
+   integer(I1P),     allocatable                 :: ct1(:)  !< 1-byte VTK cell types.
+   integer(I4P)                                  :: err, npts, i !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   err = vtk%xml_reader%read_geo(x=rx, y=ry, z=rz, piece=piece)
+   if (err /= 0_I4P .or. .not. allocated(rx)) then
+      call fail(file//': cannot read UnstructuredGrid points for piece '//int_str(int(piece, I8P)), iostat, iomsg)
+      return
+   endif
+   npts = size(rx, kind=I4P)
+   allocate(xyz(3, npts))
+   do i = 1_I4P, npts
+      xyz(1, i) = rx(i)
+      xyz(2, i) = ry(i)
+      xyz(3, i) = rz(i)
+   enddo
+   err = vtk%xml_reader%read_connectivity(connectivity=conn0, offset=off0, cell_type=ct1, piece=piece)
+   if (err /= 0_I4P .or. .not. allocated(conn0) .or. .not. allocated(off0) .or. .not. allocated(ct1)) then
+      call fail(file//': cannot read UnstructuredGrid connectivity for piece '//int_str(int(piece, I8P)), iostat, iomsg)
+      return
+   endif
+   allocate(ctypes(size(ct1)))
+   do i = 1_I4P, size(ct1, kind=I4P)
+      ctypes(i) = int(ct1(i), I4P)
+      if (ctypes(i) < 0_I4P) ctypes(i) = ctypes(i) + 256_I4P
+   enddo
+   call mesh%init_vtk(xyz=xyz, conn0=conn0, offsets0=off0, cell_types=ctypes, &
+                      time=mtime, iteration=miter, iostat=iostat, iomsg=iomsg)
+   if (iostat /= 0_I4P) return
+
+   call load_unstructured_arrays(vtk, mesh, piece, 'node', iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   call load_unstructured_arrays(vtk, mesh, piece, 'cell', iostat, iomsg)
+   endsubroutine read_unstructured_piece
+
+   subroutine load_unstructured_arrays(vtk, mesh, piece, loc, iostat, iomsg)
+   !< Load all scalar and multi-component arrays at `loc` ('node' or 'cell') into `mesh`.
+   type(vtk_file),                 intent(inout) :: vtk    !< Open reader.
+   type(unstructured_mesh_object), intent(inout) :: mesh   !< Target mesh.
+   integer(I4P),                   intent(in)    :: piece  !< Piece index.
+   character(len=*),               intent(in)    :: loc    !< 'node' or 'cell'.
+   integer(I4P),                   intent(out)   :: iostat !< 0 on success.
+   character(len=:), allocatable,  intent(out)   :: iomsg  !< Error message.
+   character(len=:), allocatable                 :: raw(:) !< Array names.
+   real(R8P),        allocatable                 :: v1d(:), v2d(:,:) !< Read buffers.
+   integer(I4P)                                  :: err, k, c, nc !< Counters.
+   integer(I8P)                                  :: nt     !< Tuple count.
+   character(len=MESH_NAME_LEN)                  :: fname  !< Scalar name.
+
+   iostat = 0_I4P
+   iomsg = ''
+   err = vtk%xml_reader%get_dataarray_names(location=loc, names=raw, piece=piece)
+   if (err /= 0_I4P .or. .not. allocated(raw)) return
+   do k = 1_I4P, size(raw, kind=I4P)
+      err = vtk%xml_reader%get_dataarray_info(location=loc, data_name=trim(raw(k)), n_components=nc, n_tuples=nt, &
+                                              piece=piece)
+      if (err /= 0_I4P .or. nc < 1_I4P) cycle
+      if (nc == 1_I4P) then
+         err = vtk%xml_reader%read_dataarray(location=loc, data_name=trim(raw(k)), x=v1d, piece=piece)
+         if (err /= 0_I4P .or. .not. allocated(v1d)) then
+            call fail('VTK unstructured: cannot read array "'//trim(raw(k))//'"', iostat, iomsg)
+            return
+         endif
+         if (loc == 'node') then
+            call mesh%set_point_field(trim(raw(k)), v1d, iostat=iostat, iomsg=iomsg)
+         else
+            call mesh%set_cell_field(trim(raw(k)), v1d, iostat=iostat, iomsg=iomsg)
+         endif
+         if (iostat /= 0_I4P) return
+      else
+         err = vtk%xml_reader%read_dataarray(location=loc, data_name=trim(raw(k)), x=v2d, piece=piece)
+         if (err /= 0_I4P .or. .not. allocated(v2d)) then
+            call fail('VTK unstructured: cannot read vector array "'//trim(raw(k))//'"', iostat, iomsg)
+            return
+         endif
+         do c = 1_I4P, nc
+            fname = trim(raw(k))//'_'//int_str(int(c, I8P))
+            if (loc == 'node') then
+               call mesh%set_point_field(trim(fname), v2d(c, :), iostat=iostat, iomsg=iomsg)
+            else
+               call mesh%set_cell_field(trim(fname), v2d(c, :), iostat=iostat, iomsg=iomsg)
+            endif
+            if (iostat /= 0_I4P) return
+         enddo
+      endif
+   enddo
+   endsubroutine load_unstructured_arrays
+
+   subroutine merge_unstructured_meshes(parts, mesh, iostat, iomsg)
+   !< Concatenate multiple `unstructured_mesh_object` pieces into a single mesh preserving exact counts and fields.
+   type(unstructured_mesh_object), intent(in)    :: parts(:) !< Input pieces.
+   type(unstructured_mesh_object), intent(inout) :: mesh     !< Merged mesh.
+   integer(I4P),                   intent(out)   :: iostat   !< 0 on success.
+   character(len=:), allocatable,  intent(out)   :: iomsg    !< Error message.
+   integer(I4P)                                  :: np_pieces, p, tot_pts, tot_cells, tot_conn !< Totals.
+   integer(I4P)                                  :: pt_off, cell_off, conn_off, f, idx, c, k !< Offsets.
+   real(R8P),        allocatable                 :: xyz(:,:), pvals(:), cvals(:) !< Combined arrays.
+   integer(I4P),     allocatable                 :: conn(:), cstart(:), ctypes(:) !< Combined topology.
+
+   iostat = 0_I4P
+   iomsg = ''
+   np_pieces = size(parts, kind=I4P)
+   if (np_pieces < 1_I4P) then
+      call fail('VTK unstructured merge: no pieces provided', iostat, iomsg)
+      return
+   endif
+   if (np_pieces == 1_I4P) then
+      mesh = parts(1)
+      return
+   endif
+
+   tot_pts   = 0_I4P
+   tot_cells = 0_I4P
+   tot_conn  = 0_I4P
+   do p = 1_I4P, np_pieces
+      tot_pts   = tot_pts   + parts(p)%n_points
+      tot_cells = tot_cells + parts(p)%n_cells
+      if (allocated(parts(p)%conn)) tot_conn = tot_conn + size(parts(p)%conn, kind=I4P)
+   enddo
+   if (tot_pts < 3_I4P .or. tot_cells < 1_I4P) then
+      call fail('VTK unstructured merge: empty pieces', iostat, iomsg)
+      return
+   endif
+
+   allocate(xyz(3, tot_pts), conn(tot_conn), cstart(tot_cells + 1_I4P), ctypes(tot_cells))
+   pt_off   = 0_I4P
+   cell_off = 0_I4P
+   conn_off = 0_I4P
+   do p = 1_I4P, np_pieces
+      if (parts(p)%n_points > 0_I4P) then
+         xyz(:, pt_off + 1_I4P:pt_off + parts(p)%n_points) = parts(p)%xyz
+      endif
+      do c = 1_I4P, parts(p)%n_cells
+         ctypes(cell_off + c) = parts(p)%cell_types(c)
+         cstart(cell_off + c) = conn_off + parts(p)%cell_start(c)
+      enddo
+      if (allocated(parts(p)%conn)) then
+         do k = 1_I4P, size(parts(p)%conn, kind=I4P)
+            conn(conn_off + k) = parts(p)%conn(k) + pt_off
+         enddo
+         conn_off = conn_off + size(parts(p)%conn, kind=I4P)
+      endif
+      pt_off   = pt_off   + parts(p)%n_points
+      cell_off = cell_off + parts(p)%n_cells
+   enddo
+   cstart(tot_cells + 1_I4P) = conn_off + 1_I4P
+
+   call mesh%init(xyz=xyz, conn=conn, cell_start=cstart, cell_types=ctypes, &
+                  time=parts(1)%time, iteration=parts(1)%iteration, iostat=iostat, iomsg=iomsg)
+   if (iostat /= 0_I4P) return
+
+   if (allocated(parts(1)%point_field_names)) then
+      allocate(pvals(tot_pts))
+      do f = 1_I4P, size(parts(1)%point_field_names, kind=I4P)
+         pvals = 0.0_R8P
+         pt_off = 0_I4P
+         do p = 1_I4P, np_pieces
+            idx = parts(p)%point_field_index(parts(1)%point_field_names(f))
+            if (idx > 0_I4P) pvals(pt_off + 1_I4P:pt_off + parts(p)%n_points) = parts(p)%point_fields(idx)%v
+            pt_off = pt_off + parts(p)%n_points
+         enddo
+         call mesh%set_point_field(trim(parts(1)%point_field_names(f)), pvals, &
+                                   units=trim(parts(1)%point_field_units(f)), iostat=iostat, iomsg=iomsg)
+         if (iostat /= 0_I4P) return
+      enddo
+   endif
+
+   if (allocated(parts(1)%cell_field_names)) then
+      allocate(cvals(tot_cells))
+      do f = 1_I4P, size(parts(1)%cell_field_names, kind=I4P)
+         cvals = 0.0_R8P
+         cell_off = 0_I4P
+         do p = 1_I4P, np_pieces
+            idx = parts(p)%cell_field_index(parts(1)%cell_field_names(f))
+            if (idx > 0_I4P) cvals(cell_off + 1_I4P:cell_off + parts(p)%n_cells) = parts(p)%cell_fields(idx)%v
+            cell_off = cell_off + parts(p)%n_cells
+         enddo
+         call mesh%set_cell_field(trim(parts(1)%cell_field_names(f)), cvals, &
+                                  units=trim(parts(1)%cell_field_units(f)), iostat=iostat, iomsg=iomsg)
+         if (iostat /= 0_I4P) return
+      enddo
+   endif
+   endsubroutine merge_unstructured_meshes
+
+   subroutine write_vtk_unstructured(file, mesh, iostat, iomsg, format, compressor)
+   !< Write `unstructured_mesh_object` to a `.vtu`, `.pvtu`, or `.vtkhdf` (`UnstructuredGrid`) file.
+   character(len=*),               intent(in)           :: file       !< Output file path.
+   type(unstructured_mesh_object), intent(in)           :: mesh       !< Unstructured mesh.
+   integer(I4P),                   intent(out)          :: iostat     !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg      !< Error message.
+   character(len=*),               intent(in), optional :: format     !< XML format ('binary', 'ascii', 'raw').
+   character(len=*),               intent(in), optional :: compressor !< Optional compressor ('zlib').
+   character(len=:), allocatable                        :: ext, fmt   !< Extension, format.
+   type(unstructured_mesh_object)                       :: single(1)  !< Single-piece wrapper for `.pvtu`.
+
+   iostat = 0_I4P
+   iomsg = ''
+   if (mesh%n_points < 3_I4P .or. mesh%n_cells < 1_I4P) then
+      call fail('write_vtk_unstructured: mesh is empty', iostat, iomsg)
+      return
+   endif
+   fmt = 'binary'
+   if (present(format)) then
+      if (len_trim(format) > 0) fmt = trim(adjustl(format))
+   endif
+   ext = lower_ext(file)
+   select case (ext)
+   case ('.vtu')
+      call write_single_unstructured_file(trim(file), mesh, fmt, iostat, iomsg, compressor=compressor)
+   case ('.vtkhdf')
+      single(1) = mesh
+      call write_vtkhdf_unstructured_hdfor(trim(file), single, [mesh%time], .false., iostat, iomsg, compressor=compressor)
+   case ('.pvtu')
+      single(1) = mesh
+      call write_pvtu_unstructured(trim(file), single, iostat, iomsg, format=fmt, compressor=compressor)
+   case default
+      call fail(trim(file)//': unsupported unstructured VTK output extension "'//ext//'"', iostat, iomsg)
+   endselect
+   endsubroutine write_vtk_unstructured
+
+   subroutine write_pvtu_unstructured(file, pieces, iostat, iomsg, format, compressor)
+   !< Write a parallel `.pvtu` header and one `.vtu` file per piece beside it.
+   character(len=*),               intent(in)           :: file       !< Output `.pvtu` path.
+   type(unstructured_mesh_object), intent(in)           :: pieces(:)  !< Unstructured mesh pieces.
+   integer(I4P),                   intent(out)          :: iostat     !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg      !< Error message.
+   character(len=*),               intent(in), optional :: format     !< Piece XML format ('binary', 'ascii', 'raw').
+   character(len=*),               intent(in), optional :: compressor !< Optional compressor ('zlib').
+   type(pvtk_file)                                      :: pvtk       !< Parallel VTK writer.
+   character(len=:), allocatable                        :: fmt, stem, dir, base, rel_name, full_name !< Paths.
+   character(len=16)                                    :: suffix     !< Piece suffix.
+   integer(I4P)                                         :: np, p, k, err !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   np = size(pieces, kind=I4P)
+   if (np < 1_I4P) then
+      call fail('write_pvtu_unstructured: no pieces to write', iostat, iomsg)
+      return
+   endif
+   fmt = 'binary'
+   if (present(format)) then
+      if (len_trim(format) > 0) fmt = trim(adjustl(format))
+   endif
+   k = index(file, '.', back=.true.)
+   if (k > 1_I4P) then
+      stem = file(1:k - 1)
+   else
+      stem = file
+   endif
+   k = max(index(stem, '/', back=.true.), index(stem, '\', back=.true.))
+   if (k > 0_I4P) then
+      dir  = stem(1:k)
+      base = stem(k + 1:)
+   else
+      dir  = ''
+      base = stem
+   endif
+
+   err = pvtk%initialize(filename=trim(file), mesh_topology='PUnstructuredGrid', mesh_kind='Float64')
+   if (err /= 0_I4P) then
+      call fail(trim(file)//': cannot create .pvtu file', iostat, iomsg)
+      return
+   endif
+   do p = 1_I4P, np
+      write(suffix, '(A,I4.4)') '_p', p
+      rel_name  = base//trim(suffix)//'.vtu'
+      full_name = dir//rel_name
+      call write_single_unstructured_file(full_name, pieces(p), fmt, iostat, iomsg, compressor=compressor)
+      if (iostat /= 0_I4P) then
+         err = pvtk%finalize()
+         return
+      endif
+      err = pvtk%xml_writer%write_parallel_geo(source=rel_name)
+      if (err /= 0_I4P) then
+         err = pvtk%finalize()
+         call fail(trim(file)//': .pvtu write_parallel_geo failed', iostat, iomsg)
+         return
+      endif
+   enddo
+   err = pvtk%finalize()
+   if (err /= 0_I4P) call fail(trim(file)//': .pvtu finalize failed', iostat, iomsg)
+   endsubroutine write_pvtu_unstructured
+
+   subroutine write_vtk_unstructured_series(file, meshes, times, iostat, iomsg, compressor)
+   !< Write a multi-step VTKHDF `UnstructuredGrid` time series (`Steps`) via pure-Fortran `HDFor`.
+   character(len=*),               intent(in)           :: file       !< Output `.vtkhdf` path.
+   type(unstructured_mesh_object), intent(in)           :: meshes(:)  !< Mesh per step.
+   real(R8P),                      intent(in)           :: times(:)   !< Increasing time per step.
+   integer(I4P),                   intent(out)          :: iostat     !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg      !< Error message.
+   character(len=*),               intent(in), optional :: compressor !< Optional compressor ('zlib').
+   integer(I4P)                                         :: nsteps     !< Number of steps.
+
+   iostat = 0_I4P
+   iomsg = ''
+   nsteps = size(meshes, kind=I4P)
+   if (nsteps < 1_I4P .or. size(times, kind=I4P) /= nsteps) then
+      call fail('write_vtk_unstructured_series: meshes and times must have the same positive length', iostat, iomsg)
+      return
+   endif
+   call write_vtkhdf_unstructured_hdfor(trim(file), meshes, times, .true., iostat, iomsg, compressor=compressor)
+   endsubroutine write_vtk_unstructured_series
+
+   subroutine write_vtkhdf_unstructured_hdfor(file, meshes, times, has_steps, iostat, iomsg, compressor)
+   !< Write a static or multi-step VTKHDF 2.0 `UnstructuredGrid` file directly via pure-Fortran `HDFor`
+   !< (avoids Intel ifx 2026.2 optional array-valued function descriptor bug in VTKFortran's `chunk_rows`).
+   character(len=*),               intent(in)           :: file       !< Output `.vtkhdf` path.
+   type(unstructured_mesh_object), intent(in)           :: meshes(:)  !< One mesh (static) or per-step meshes.
+   real(R8P),                      intent(in)           :: times(:)   !< Physical time per step.
+   logical,                        intent(in)           :: has_steps  !< Write `/VTKHDF/Steps` time series.
+   integer(I4P),                   intent(out)          :: iostat     !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg      !< Error message.
+   character(len=*),               intent(in), optional :: compressor !< Optional `'zlib'` compression.
+   type(hdf5_file)                                      :: h5         !< HDFor writer.
+   type(hdf5_error)                                     :: err        !< HDFor error.
+   integer(I4P)                                         :: nsteps, s, f, c, idx, deflate !< Counters & compression.
+   integer(I8P)                                         :: tot_pts, tot_cells, tot_conn, tot_offs !< Total sizes.
+   integer(I8P)                                         :: pt_pos, cell_pos, conn_pos, off_pos !< Cursors.
+   integer(I8P),     allocatable                        :: npts(:), ncells(:), nconns(:) !< Per-step counts.
+   integer(I8P),     allocatable                        :: part_off(:), nparts(:), pt_off(:), cell_off(:), conn_off(:)
+   real(R8P),        allocatable                        :: pts(:,:), vals(:) !< Concatenated points & fields.
+   integer(I8P),     allocatable                        :: conn(:), offs(:) !< Concatenated connectivity & offsets.
+   integer(I1P),     allocatable                        :: ctypes(:)        !< Concatenated VTK cell types.
+
+   iostat = 0_I4P
+   iomsg = ''
+   nsteps = size(meshes, kind=I4P)
+   deflate = 0_I4P
+   if (present(compressor)) then
+      if (trim(adjustl(compressor)) == 'zlib' .or. trim(adjustl(compressor)) == 'ZLIB') deflate = 6_I4P
+   endif
+
+   allocate(npts(nsteps), ncells(nsteps), nconns(nsteps))
+   allocate(part_off(nsteps), nparts(nsteps), pt_off(nsteps), cell_off(nsteps), conn_off(nsteps))
+   tot_pts = 0_I8P ; tot_cells = 0_I8P ; tot_conn = 0_I8P ; tot_offs = 0_I8P
+   do s = 1_I4P, nsteps
+      npts(s)     = int(meshes(s)%n_points, I8P)
+      ncells(s)   = int(meshes(s)%n_cells, I8P)
+      nconns(s)   = int(size(meshes(s)%conn, kind=I4P), I8P)
+      part_off(s) = int(s - 1_I4P, I8P)
+      nparts(s)   = 1_I8P
+      pt_off(s)   = tot_pts
+      cell_off(s) = tot_cells
+      conn_off(s) = tot_conn
+      tot_pts     = tot_pts   + npts(s)
+      tot_cells   = tot_cells + ncells(s)
+      tot_conn    = tot_conn  + nconns(s)
+      tot_offs    = tot_offs  + ncells(s) + 1_I8P
+   enddo
+
+   allocate(pts(3, tot_pts), conn(tot_conn), offs(tot_offs), ctypes(tot_cells))
+   pt_pos = 0_I8P ; cell_pos = 0_I8P ; conn_pos = 0_I8P ; off_pos = 0_I8P
+   do s = 1_I4P, nsteps
+      pts(:, pt_pos + 1_I8P:pt_pos + npts(s)) = meshes(s)%xyz(:, 1:meshes(s)%n_points)
+      conn(conn_pos + 1_I8P:conn_pos + nconns(s)) = int(meshes(s)%conn - 1_I4P, I8P)
+      offs(off_pos + 1_I8P) = 0_I8P
+      do c = 1_I4P, meshes(s)%n_cells
+         offs(off_pos + 1_I8P + int(c, I8P)) = int(meshes(s)%cell_start(c + 1_I4P) - 1_I4P, I8P)
+         ctypes(cell_pos + int(c, I8P)) = int(meshes(s)%cell_types(c), I1P)
+      enddo
+      pt_pos   = pt_pos   + npts(s)
+      cell_pos = cell_pos + ncells(s)
+      conn_pos = conn_pos + nconns(s)
+      off_pos  = off_pos  + ncells(s) + 1_I8P
+   enddo
+
+   call h5%create(file, err)
+   if (err%failed()) then
+      call fail(file//': cannot create VTKHDF UnstructuredGrid file', iostat, iomsg)
+      return
+   endif
+   call h5%create_group('/VTKHDF', err, track_order=.true.)
+   call h5%write('/VTKHDF', 'UnstructuredGrid', err, attribute='Type')
+   call h5%write('/VTKHDF', [2_I8P, 0_I8P], err, attribute='Version')
+   call h5%write('/VTKHDF/NumberOfPoints', npts, err)
+   call h5%write('/VTKHDF/NumberOfCells', ncells, err)
+   call h5%write('/VTKHDF/NumberOfConnectivityIds', nconns, err)
+   if (deflate > 0_I4P) then
+      call h5%write('/VTKHDF/Points', pts, err, compression=deflate)
+      call h5%write('/VTKHDF/Connectivity', conn, err, compression=deflate)
+      call h5%write('/VTKHDF/Offsets', offs, err, compression=deflate)
+      call h5%write('/VTKHDF/Types', ctypes, err, unsigned=.true., compression=deflate)
+   else
+      call h5%write('/VTKHDF/Points', pts, err)
+      call h5%write('/VTKHDF/Connectivity', conn, err)
+      call h5%write('/VTKHDF/Offsets', offs, err)
+      call h5%write('/VTKHDF/Types', ctypes, err, unsigned=.true.)
+   endif
+   if (err%failed()) then
+      call h5%close(err)
+      call fail(file//': VTKHDF UnstructuredGrid geometry write failed', iostat, iomsg)
+      return
+   endif
+
+   if (.not. has_steps .and. .not. ieee_is_nan(times(1))) then
+      call h5%create_group('/VTKHDF/FieldData', err, track_order=.true.)
+      call h5%write('/VTKHDF/FieldData/TimeValue', [times(1)], err)
+   endif
+
+   if (allocated(meshes(1)%point_field_names)) then
+      if (size(meshes(1)%point_field_names) > 0) then
+         call h5%create_group('/VTKHDF/PointData', err, track_order=.true.)
+         allocate(vals(tot_pts))
+         do f = 1_I4P, size(meshes(1)%point_field_names, kind=I4P)
+            vals = 0.0_R8P
+            pt_pos = 0_I8P
+            do s = 1_I4P, nsteps
+               idx = meshes(s)%point_field_index(meshes(1)%point_field_names(f))
+               if (idx > 0_I4P) vals(pt_pos + 1_I8P:pt_pos + npts(s)) = meshes(s)%point_fields(idx)%v
+               pt_pos = pt_pos + npts(s)
+            enddo
+            if (deflate > 0_I4P) then
+               call h5%write('/VTKHDF/PointData/'//trim(meshes(1)%point_field_names(f)), vals, err, compression=deflate)
+            else
+               call h5%write('/VTKHDF/PointData/'//trim(meshes(1)%point_field_names(f)), vals, err)
+            endif
+         enddo
+         deallocate(vals)
+      endif
+   endif
+
+   if (allocated(meshes(1)%cell_field_names)) then
+      if (size(meshes(1)%cell_field_names) > 0) then
+         call h5%create_group('/VTKHDF/CellData', err, track_order=.true.)
+         allocate(vals(tot_cells))
+         do f = 1_I4P, size(meshes(1)%cell_field_names, kind=I4P)
+            vals = 0.0_R8P
+            cell_pos = 0_I8P
+            do s = 1_I4P, nsteps
+               idx = meshes(s)%cell_field_index(meshes(1)%cell_field_names(f))
+               if (idx > 0_I4P) vals(cell_pos + 1_I8P:cell_pos + ncells(s)) = meshes(s)%cell_fields(idx)%v
+               cell_pos = cell_pos + ncells(s)
+            enddo
+            if (deflate > 0_I4P) then
+               call h5%write('/VTKHDF/CellData/'//trim(meshes(1)%cell_field_names(f)), vals, err, compression=deflate)
+            else
+               call h5%write('/VTKHDF/CellData/'//trim(meshes(1)%cell_field_names(f)), vals, err)
+            endif
+         enddo
+         deallocate(vals)
+      endif
+   endif
+
+   if (has_steps) then
+      call h5%create_group('/VTKHDF/Steps', err, track_order=.true.)
+      call h5%write('/VTKHDF/Steps', [int(nsteps, I8P)], err, attribute='NSteps')
+      call h5%write('/VTKHDF/Steps/Values', times, err)
+      call h5%write('/VTKHDF/Steps/PartOffsets', part_off, err)
+      call h5%write('/VTKHDF/Steps/NumberOfParts', nparts, err)
+      call h5%write('/VTKHDF/Steps/PointOffsets', pt_off, err)
+      call h5%write('/VTKHDF/Steps/CellOffsets', cell_off, err)
+      call h5%write('/VTKHDF/Steps/ConnectivityIdOffsets', conn_off, err)
+      if (allocated(meshes(1)%point_field_names)) then
+         if (size(meshes(1)%point_field_names) > 0) then
+            call h5%create_group('/VTKHDF/Steps/PointDataOffsets', err, track_order=.true.)
+            do f = 1_I4P, size(meshes(1)%point_field_names, kind=I4P)
+               call h5%write('/VTKHDF/Steps/PointDataOffsets/'//trim(meshes(1)%point_field_names(f)), pt_off, err)
+            enddo
+         endif
+      endif
+      if (allocated(meshes(1)%cell_field_names)) then
+         if (size(meshes(1)%cell_field_names) > 0) then
+            call h5%create_group('/VTKHDF/Steps/CellDataOffsets', err, track_order=.true.)
+            do f = 1_I4P, size(meshes(1)%cell_field_names, kind=I4P)
+               call h5%write('/VTKHDF/Steps/CellDataOffsets/'//trim(meshes(1)%cell_field_names(f)), cell_off, err)
+            enddo
+         endif
+      endif
+   endif
+
+   if (err%failed()) then
+      call h5%close(err)
+      call fail(file//': VTKHDF UnstructuredGrid data/steps write failed', iostat, iomsg)
+      return
+   endif
+   call h5%close(err)
+   if (err%failed()) call fail(file//': VTKHDF UnstructuredGrid close failed', iostat, iomsg)
+   endsubroutine write_vtkhdf_unstructured_hdfor
+
+   subroutine write_single_unstructured_file(file, mesh, fmt, iostat, iomsg, compressor)
+   !< Write one `.vtu` or `.vtkhdf` UnstructuredGrid file.
+   character(len=*),               intent(in)           :: file       !< Output path.
+   type(unstructured_mesh_object), intent(in)           :: mesh       !< Mesh.
+   character(len=*),               intent(in)           :: fmt        !< Format ('binary', 'ascii', 'raw', 'vtkhdf').
+   integer(I4P),                   intent(out)          :: iostat     !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg      !< Error message.
+   character(len=*),               intent(in), optional :: compressor !< Optional compressor ('zlib').
+   type(vtk_file)                                       :: vtk        !< Writer.
+   integer(I4P)                                         :: err        !< Status.
+
+   iostat = 0_I4P
+   iomsg = ''
+   if (present(compressor)) then
+      err = vtk%initialize(format=fmt, filename=file, mesh_topology='UnstructuredGrid', compressor=compressor)
+   else
+      err = vtk%initialize(format=fmt, filename=file, mesh_topology='UnstructuredGrid')
+   endif
+   if (err /= 0_I4P) then
+      call fail(file//': VTK unstructured writer initialize failed (error '//int_str(int(err, I8P))//')', iostat, iomsg)
+      return
+   endif
+   if (.not. ieee_is_nan(mesh%time)) then
+      err = vtk%xml_writer%write_fielddata(action='open')
+      if (err == 0_I4P) err = vtk%xml_writer%write_fielddata(data_name='TimeValue', x=mesh%time)
+      if (err == 0_I4P) err = vtk%xml_writer%write_fielddata(action='close')
+   endif
+   call write_unstructured_piece(vtk, file, mesh, iostat, iomsg)
+   if (iostat /= 0_I4P) then
+      err = vtk%finalize()
+      return
+   endif
+   err = vtk%finalize()
+   if (err /= 0_I4P) call fail(file//': VTK unstructured finalize failed', iostat, iomsg)
+   endsubroutine write_single_unstructured_file
+
+   subroutine write_unstructured_piece(vtk, file, mesh, iostat, iomsg)
+   !< Write points, connectivity, PointData, and CellData of `mesh` as one piece into an open `vtk_file`.
+   type(vtk_file),                 intent(inout) :: vtk    !< Open writer.
+   character(len=*),               intent(in)    :: file   !< Path for error messages.
+   type(unstructured_mesh_object), intent(in)    :: mesh   !< Mesh.
+   integer(I4P),                   intent(out)   :: iostat !< 0 on success.
+   character(len=:), allocatable,  intent(out)   :: iomsg  !< Error message.
+   integer(I4P), allocatable                     :: conn0(:), off0(:) !< 0-based VTK connectivity & end offsets.
+   integer(I1P), allocatable                     :: ct1(:)            !< 1-byte VTK cell types.
+   integer(I4P)                                  :: err, f, c         !< Counters.
+
+   iostat = 0_I4P
+   iomsg = ''
+   err = vtk%xml_writer%write_piece(np=mesh%n_points, nc=mesh%n_cells)
+   if (err /= 0_I4P) then
+      call fail(file//': VTK unstructured write_piece start failed', iostat, iomsg)
+      return
+   endif
+   err = vtk%xml_writer%write_geo(np=mesh%n_points, nc=mesh%n_cells, xyz=mesh%xyz)
+   if (err /= 0_I4P) then
+      call fail(file//': VTK unstructured write_geo failed', iostat, iomsg)
+      return
+   endif
+   allocate(conn0(size(mesh%conn)), off0(mesh%n_cells), ct1(mesh%n_cells))
+   conn0 = mesh%conn - 1_I4P
+   do c = 1_I4P, mesh%n_cells
+      off0(c) = mesh%cell_start(c + 1_I4P) - 1_I4P
+      ct1(c)  = int(mesh%cell_types(c), I1P)
+   enddo
+   err = vtk%xml_writer%write_connectivity(nc=mesh%n_cells, connectivity=conn0, offset=off0, cell_type=ct1)
+   if (err /= 0_I4P) then
+      call fail(file//': VTK unstructured write_connectivity failed', iostat, iomsg)
+      return
+   endif
+
+   if (allocated(mesh%point_field_names)) then
+      if (size(mesh%point_field_names) > 0) then
+         err = vtk%xml_writer%write_dataarray(location='node', action='open')
+         do f = 1_I4P, size(mesh%point_field_names, kind=I4P)
+            if (.not. allocated(mesh%point_fields(f)%v)) cycle
+            err = vtk%xml_writer%write_dataarray(data_name=trim(mesh%point_field_names(f)), x=mesh%point_fields(f)%v)
+            if (err /= 0_I4P) then
+               call fail(file//': VTK write_dataarray failed for point field "'//trim(mesh%point_field_names(f))//'"', &
+                         iostat, iomsg)
+               return
+            endif
+         enddo
+         err = vtk%xml_writer%write_dataarray(location='node', action='close')
+      endif
+   endif
+
+   if (allocated(mesh%cell_field_names)) then
+      if (size(mesh%cell_field_names) > 0) then
+         err = vtk%xml_writer%write_dataarray(location='cell', action='open')
+         do f = 1_I4P, size(mesh%cell_field_names, kind=I4P)
+            if (.not. allocated(mesh%cell_fields(f)%v)) cycle
+            err = vtk%xml_writer%write_dataarray(data_name=trim(mesh%cell_field_names(f)), x=mesh%cell_fields(f)%v)
+            if (err /= 0_I4P) then
+               call fail(file//': VTK write_dataarray failed for cell field "'//trim(mesh%cell_field_names(f))//'"', &
+                         iostat, iomsg)
+               return
+            endif
+         enddo
+         err = vtk%xml_writer%write_dataarray(location='cell', action='close')
+      endif
+   endif
+
+   err = vtk%xml_writer%write_piece()
+   if (err /= 0_I4P) call fail(file//': VTK unstructured write_piece close failed', iostat, iomsg)
+   endsubroutine write_unstructured_piece
 endmodule foresight_io_vtk

@@ -231,21 +231,34 @@ call checkpoint%load(mesh, [mesh%field_index('r')], wanted, iostat, iomsg)   ! w
 ## VTK XML and VTKHDF files
 
 Through [VTKFortran](https://github.com/szaghi/VTKFortran) (XML via FoXy and VTKHDF via pure-Fortran HDFor, zero C
-libraries), foresight reads and writes standard VTK formats directly into and from `mesh_object`:
+libraries), foresight reads and writes standard VTK formats for both structured/AMR grids (`mesh_object`) and
+unstructured 2D/3D meshes (`unstructured_mesh_object`):
 
-- **Read (`read_vtk`)**: `.vti` (ImageData), `.vtr` (RectilinearGrid), `.vts` (StructuredGrid), `.pvti`/`.pvtr`/`.pvts`
-  (parallel VTK XML), `.vtm`/`.vthb` (MultiBlockDataSet / XML OverlappingAMR), `.pvd`/`.series` (time series, `step`
-  selects a 1-based step), and `.vtkhdf` (ImageData, RectilinearGrid, StructuredGrid, `OverlappingAMR`,
-  `HyperTreeGrid`, composites, and VTKHDF time series).
-- **Write (`write_vtk`, `write_pvd`)**: `.vti`, `.vtr`, `.vts`, `.vtm`, `.vtkhdf` (single grid, multi-level
-  `OverlappingAMR`, or `MultiBlockDataSet`), and `.pvd`/`.series` collections.
+- **Structured/AMR Read (`read_vtk`)**: `.vti` (ImageData), `.vtr` (RectilinearGrid), `.vts` (StructuredGrid),
+  `.pvti`/`.pvtr`/`.pvts` (parallel VTK XML), `.vtm`/`.vthb` (MultiBlockDataSet / XML OverlappingAMR), `.pvd`/`.series`
+  (time series, `step` selects a 1-based step), and `.vtkhdf` (ImageData, RectilinearGrid, StructuredGrid,
+  `OverlappingAMR`, `HyperTreeGrid`, composites, and VTKHDF time series).
+- **Structured/AMR Write (`write_vtk`, `write_pvd`)**: `.vti`, `.vtr`, `.vts`, `.vtm`, `.vtkhdf` (single grid,
+  multi-level `OverlappingAMR`, or `MultiBlockDataSet`), and `.pvd`/`.series` collections.
+- **Unstructured Read (`read_vtk_unstructured`, `is_unstructured_vtk`)**: `.vtu` (XML ASCII/binary/appended),
+  `.pvtu` (parallel multi-piece XML), `.vtkhdf` (`UnstructuredGrid`, single/multi-partition, pure-Fortran `zlib`
+  deflate, and VTKHDF `Steps` time series via `HDFor`), and `.vtm`/`.pvd`/`.series` collections containing unstructured
+  grids, preserving both point and cell scalar/vector arrays across linear 2D (`VTK_TRIANGLE`, `VTK_QUAD`) and 3D
+  (`VTK_TETRA`, `VTK_HEXAHEDRON`, `VTK_WEDGE`, `VTK_PYRAMID`) cells.
+- **Unstructured Write (`write_vtk_unstructured`, `write_pvtu_unstructured`, `write_vtk_unstructured_series`)**:
+  `.vtu` (binary/ASCII/raw), `.pvtu` (parallel pieces), and `.vtkhdf` (static or multi-step time series, with optional
+  pure-Fortran `zlib` compression).
 - **Scripts**: `plot 'FILE' mesh ...` auto-dispatches on the file extension, so `.vtkhdf`, `.vti`, `.vtr`, `.vts`,
-  `.vtm`, and `.pvd` work with the same `mesh` syntax as MOTIOn XH5F checkpoints.
+  `.vtu`, `.pvtu`, `.vtm`, and `.pvd` work with the same `mesh` syntax as MOTIOn XH5F checkpoints.
 
 ```fortran
-use foresight, only : mesh_object, read_vtk, write_vtk
+use foresight, only : mesh_object, read_vtk, read_vtk_unstructured, &
+                      unstructured_mesh_object, write_vtk, write_vtk_unstructured
 call write_vtk('amr.vtkhdf', mesh, iostat, iomsg)
 call read_vtk('amr.vtkhdf', loaded, iostat, iomsg)
+
+call write_vtk_unstructured('mesh.vtu', umesh, iostat, iomsg)
+call read_vtk_unstructured('mesh.vtkhdf', uloaded, step=3_I4P, iostat=iostat, iomsg=iomsg)
 ```
 
 <Plot name="cb_vtk_amr" svg :width="600" :height="500" />

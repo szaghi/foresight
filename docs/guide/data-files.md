@@ -114,8 +114,8 @@ Through pure-Fortran [HDFor](https://github.com/szaghi/HDFor) and [VTKFortran](h
 immersed-body surfaces directly:
 
 - **MOTIOn XH5F v0 / v1** (`.h5`, `.hdf5`, including SWMR live watching): see [Files of MOTIOn](mesh#files-of-motion).
-- **VTK XML & VTKHDF** (`.vti`, `.vtr`, `.vts`, `.vtp`, `.pvti`, `.pvtr`, `.pvts`, `.vtm`, `.vthb`, `.pvd`, `.series`,
-  `.vtkhdf`): see [VTK XML and VTKHDF files](mesh#vtk-xml-and-vtkhdf-files).
+- **VTK XML & VTKHDF** (`.vti`, `.vtr`, `.vts`, `.vtu`, `.vtp`, `.pvti`, `.pvtr`, `.pvts`, `.pvtu`, `.vtm`, `.vthb`,
+  `.pvd`, `.series`, `.vtkhdf` structured, AMR, and unstructured): see [VTK XML and VTKHDF files](mesh#vtk-xml-and-vtkhdf-files).
 - **Immersed-body surfaces** (ASCII/binary `.stl` and 2D `.loop` polygons): see
   [Immersed bodies](mesh#immersed-bodies-stl-and-loop-surfaces).
 

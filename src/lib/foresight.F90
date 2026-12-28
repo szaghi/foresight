@@ -7,7 +7,8 @@ use foresight_backend, only : axes_view, backend_object
 use foresight_figure, only : figure_info, figure_object
 use foresight_fit, only : fit, fit_report, fit_result, fit_settings, model_function
 use foresight_fingerprint, only : file_fingerprint
-use foresight_io_vtk, only : is_vtk_file, read_vtk, write_pvd, write_vtk
+use foresight_io_vtk, only : is_unstructured_vtk, is_vtk_file, read_vtk, read_vtk_unstructured, write_pvd, &
+                             write_pvtu_unstructured, write_vtk, write_vtk_unstructured, write_vtk_unstructured_series
 use foresight_isosurface, only : isosurface_object
 use foresight_mesh, only : mesh_block, mesh_field, mesh_object
 use foresight_mesh_fields, only : line_field, los_field, ortho_slices, slice_field, slice_oblique_field
@@ -79,10 +80,15 @@ public :: xh5f_object
 public :: xh5f_swmr_probe
 public :: xh5f_swmr_watcher
 ! expose VTK XML and VTKHDF readers and writers
+public :: is_unstructured_vtk
 public :: is_vtk_file
 public :: read_vtk
+public :: read_vtk_unstructured
 public :: write_pvd
+public :: write_pvtu_unstructured
 public :: write_vtk
+public :: write_vtk_unstructured
+public :: write_vtk_unstructured_series
 ! expose Marching Cubes 3D isosurfaces and .vtp export
 public :: isosurface_object
 ! expose STL and 2D .loop surface geometry with BVH distance and body masks
