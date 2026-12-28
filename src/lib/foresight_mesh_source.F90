@@ -26,8 +26,8 @@ use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : accumulate_plane_los, field_expression, paint_plane, sample_line
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
-use foresight_optical, only : interferogram_filter, schlieren_directional, schlieren_filter, schlieren_rainbow, &
-                              shadowgraph_filter
+use foresight_optical, only : interferogram_filter, interferogram_finite, schlieren_directional, schlieren_filter, &
+                              schlieren_rainbow, shadowgraph_filter
 use foresight_streamlines, only : seed_inflow_rake, streamline_set, trace_streamlines, trace_streamlines_even
 use foresight_tokens, only : token_object, TOKEN_COMMA, TOKEN_STRING
 use foresight_unstructured, only : unstructured_mesh_object
@@ -78,6 +78,9 @@ type :: mesh_item
    real(R8P)                     :: opt_vignette = 0.0_R8P !< Radial vignette strength.
    real(R8P)                     :: opt_clip_lo = 1.0_R8P !< Low percentile clip.
    real(R8P)                     :: opt_clip_hi = -1.0_R8P !< High percentile clip (<0 = mode default).
+   real(R8P)                     :: opt_phase = 0.0_R8P   !< Interferogram phase shift [rad].
+   real(R8P)                     :: opt_contrast = 1.0_R8P !< Interferogram visibility contrast [0..1].
+   real(R8P)                     :: opt_spacing = 0.0_R8P !< Finite-fringe carrier spacing (>0 = explicit).
    logical                       :: opt_alt = .false.     !< Alternate tone mode (tanh for shadow, linear for schlieren).
    logical                       :: opt_invert = .false.  !< Invert bright/dark polarity.
    logical                       :: opt_has_gain = .false. !< Explicit `gain` supplied.
@@ -142,6 +145,9 @@ contains
    self%opt_vignette = 0.0_R8P
    self%opt_clip_lo = 1.0_R8P
    self%opt_clip_hi = -1.0_R8P
+   self%opt_phase = 0.0_R8P
+   self%opt_contrast = 1.0_R8P
+   self%opt_spacing = 0.0_R8P
    self%opt_alt = .false.
    self%opt_invert = .false.
    self%opt_has_gain = .false.
@@ -329,21 +335,95 @@ contains
          select case (value)
          case ('shadowgraph')
             self%optical = OPT_SHADOW
-            self%opt_alt = .false. ; self%opt_p1 = 1.0_R8P ; self%opt_p2 = 99.0_R8P
-            if (i < n) then
-               if (tokens(i + 1_I4P)%text == 'tanh') then
-                  self%opt_alt = .true. ; self%opt_p1 = 1.6_R8P ; self%opt_p2 = 0.0_R8P
-                  i = i + 1_I4P
+            self%opt_mode = 'linear'
+            self%opt_alt = .false. ; self%opt_p1 = 1.6_R8P ; self%opt_p2 = 0.0_R8P
+            self%opt_has_gain = .false. ; self%opt_clip_lo = 1.0_R8P ; self%opt_clip_hi = -1.0_R8P
+            do while (i < n)
+               if (tokens(i + 1_I4P)%kind == TOKEN_COMMA .or. tokens(i + 1_I4P)%kind == TOKEN_STRING) exit
+               select case (tokens(i + 1_I4P)%text)
+               case ('tanh')
+                  self%opt_mode = 'tanh' ; self%opt_alt = .true. ; i = i + 1_I4P
                   if (i < n .and. tokens(i + 1_I4P)%kind /= TOKEN_COMMA) then
                      call numbers(tokens(i + 1_I4P)%text, v, listed, symbols, host, iostat, iomsg)
                      if (iostat == 0_I4P .and. size(v) == 1) then
-                        self%opt_p1 = v(1) ; i = i + 1_I4P
+                        self%opt_p1 = v(1) ; self%opt_has_gain = .true. ; i = i + 1_I4P
                      else
                         iostat = 0_I4P ; iomsg = ''
                      endif
                   endif
-               endif
-            endif
+               case ('tone')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical shadowgraph tone needs linear, tanh or log1p', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  select case (tokens(i)%text)
+                  case ('linear', 'tanh', 'log1p')
+                     self%opt_mode = tokens(i)%text
+                     self%opt_alt = (tokens(i)%text == 'tanh')
+                  case default
+                     call fail('mesh: optical shadowgraph tone unknown: '//tokens(i)%text, iostat, iomsg) ; return
+                  endselect
+               case ('gain')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical shadowgraph gain needs one number', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical shadowgraph gain needs one number', iostat, iomsg) ; return
+                  endif
+                  self%opt_p1 = v(1) ; self%opt_has_gain = .true.
+               case ('blur')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical shadowgraph blur needs a sigma >= 0', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P) then
+                     call fail('mesh: optical shadowgraph blur needs a sigma >= 0', iostat, iomsg) ; return
+                  endif
+                  self%opt_blur = v(1)
+               case ('invert')
+                  i = i + 1_I4P ; self%opt_invert = .true.
+               case ('grain')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical shadowgraph grain needs an amplitude >= 0', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P) then
+                     call fail('mesh: optical shadowgraph grain needs an amplitude >= 0', iostat, iomsg) ; return
+                  endif
+                  self%opt_grain = v(1)
+               case ('vignette')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical shadowgraph vignette needs a strength >= 0', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P) then
+                     call fail('mesh: optical shadowgraph vignette needs a strength >= 0', iostat, iomsg) ; return
+                  endif
+                  self%opt_vignette = v(1)
+               case ('clip')
+                  if (i + 3_I4P > n) then
+                     call fail('mesh: optical shadowgraph clip needs LO HI percentiles', iostat, iomsg) ; return
+                  endif
+                  call numbers(tokens(i + 2_I4P)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical shadowgraph clip needs LO HI percentiles', iostat, iomsg) ; return
+                  endif
+                  self%opt_clip_lo = v(1)
+                  call numbers(tokens(i + 3_I4P)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical shadowgraph clip needs LO HI percentiles', iostat, iomsg) ; return
+                  endif
+                  self%opt_clip_hi = v(1)
+                  i = i + 3_I4P
+               case default
+                  exit
+               endselect
+            enddo
          case ('schlieren')
             self%optical = OPT_SCHLIER
             self%opt_mode = 'magnitude'
@@ -462,27 +542,110 @@ contains
             enddo
          case ('interferogram')
             self%optical = OPT_INTERF
+            self%opt_mode = 'infinite'
             self%opt_p1 = 0.1_R8P ; self%opt_p2 = 1.4_R8P
-            do while (i + 2_I4P <= n)
-               if (tokens(i + 1_I4P)%text == 'fringe') then
+            self%opt_angle = 90.0_R8P ; self%opt_spacing = 0.0_R8P
+            self%opt_phase = 0.0_R8P ; self%opt_contrast = 1.0_R8P
+            do while (i < n)
+               if (tokens(i + 1_I4P)%kind == TOKEN_COMMA .or. tokens(i + 1_I4P)%kind == TOKEN_STRING) exit
+               select case (tokens(i + 1_I4P)%text)
+               case ('fringe')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical interferogram fringe needs a positive step', iostat, iomsg) ; return
+                  endif
                   i = i + 2_I4P
                   call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
                   if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P) then
-                     call fail('mesh: optical interferogram fringe needs a positive step', iostat, iomsg)
-                     return
+                     call fail('mesh: optical interferogram fringe needs a positive step', iostat, iomsg) ; return
                   endif
                   self%opt_p1 = v(1)
-               elseif (tokens(i + 1_I4P)%text == 'ref') then
+               case ('ref')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical interferogram ref needs a reference density', iostat, iomsg) ; return
+                  endif
                   i = i + 2_I4P
                   call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
                   if (iostat /= 0_I4P .or. size(v) /= 1) then
-                     call fail('mesh: optical interferogram ref needs a reference density', iostat, iomsg)
-                     return
+                     call fail('mesh: optical interferogram ref needs a reference density', iostat, iomsg) ; return
                   endif
                   self%opt_p2 = v(1)
-               else
+               case ('finite')
+                  i = i + 1_I4P ; self%opt_mode = 'finite'
+               case ('carrier_spacing', 'spacing')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical interferogram carrier_spacing needs a positive length', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P) then
+                     call fail('mesh: optical interferogram carrier_spacing needs a positive length', iostat, iomsg) ; return
+                  endif
+                  self%opt_mode = 'finite' ; self%opt_spacing = v(1)
+               case ('carrier_angle', 'angle')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical interferogram carrier_angle needs an angle in degrees', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical interferogram carrier_angle needs an angle in degrees', iostat, iomsg) ; return
+                  endif
+                  self%opt_mode = 'finite' ; self%opt_angle = v(1)
+               case ('phase')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical interferogram phase needs an angle in radians', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical interferogram phase needs an angle in radians', iostat, iomsg) ; return
+                  endif
+                  self%opt_phase = v(1)
+               case ('contrast')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical interferogram contrast needs a value in [0, 1]', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P .or. v(1) > 1.0_R8P) then
+                     call fail('mesh: optical interferogram contrast needs a value in [0, 1]', iostat, iomsg) ; return
+                  endif
+                  self%opt_contrast = v(1)
+               case ('invert')
+                  i = i + 1_I4P ; self%opt_invert = .true.
+               case ('blur')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical interferogram blur needs a sigma >= 0', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P) then
+                     call fail('mesh: optical interferogram blur needs a sigma >= 0', iostat, iomsg) ; return
+                  endif
+                  self%opt_blur = v(1)
+               case ('grain')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical interferogram grain needs an amplitude >= 0', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P) then
+                     call fail('mesh: optical interferogram grain needs an amplitude >= 0', iostat, iomsg) ; return
+                  endif
+                  self%opt_grain = v(1)
+               case ('vignette')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical interferogram vignette needs a strength >= 0', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P) then
+                     call fail('mesh: optical interferogram vignette needs a strength >= 0', iostat, iomsg) ; return
+                  endif
+                  self%opt_vignette = v(1)
+               case default
                   exit
-               endif
+               endselect
             enddo
          case default
             call fail('mesh: optical takes shadowgraph, schlieren or interferogram, not '//value, iostat, iomsg)
@@ -813,11 +976,11 @@ contains
    has_rgb = .false.
    select case (self%optical)
    case (OPT_SHADOW)
-      if (self%opt_alt) then
-         call shadowgraph_filter(plane%values, filtered, tanh_map=.true., gain=self%opt_p1, blur_sigma=self%opt_p2)
-      else
-         call shadowgraph_filter(plane%values, filtered, clip_lo=self%opt_p1, clip_hi=self%opt_p2)
-      endif
+      gain_v = merge(self%opt_p1, merge(8.0_R8P, 1.6_R8P, trim(self%opt_mode) == 'log1p'), self%opt_has_gain)
+      hi_v   = merge(self%opt_clip_hi, merge(99.0_R8P, 99.3_R8P, trim(self%opt_mode) == 'linear'), self%opt_clip_hi > 0.0_R8P)
+      call shadowgraph_filter(plane%values, filtered, clip_lo=self%opt_clip_lo, clip_hi=hi_v, &
+                              gain=gain_v, blur_sigma=self%opt_blur, tone=trim(self%opt_mode), &
+                              invert=self%opt_invert, grain=self%opt_grain, vignette_strength=self%opt_vignette)
       call move_alloc(filtered, plane%values)
 
    case (OPT_SCHLIER)
@@ -860,7 +1023,24 @@ contains
       endselect
 
    case (OPT_INTERF)
-      call interferogram_filter(plane%values, self%opt_p1, self%opt_p2, filtered)
+      if (trim(self%opt_mode) == 'finite') then
+         block
+            real(R8P), allocatable :: xa(:), ya(:)
+            real(R8P)              :: sp_v
+            xa = plane%x(1_I4P) ; ya = plane%x(2_I4P)
+            sp_v = self%opt_spacing
+            if (sp_v <= 0.0_R8P) sp_v = 0.08_R8P * max(real(plane%n(1), R8P) * plane%spacing(1), &
+                                                       real(plane%n(2), R8P) * plane%spacing(2))
+            call interferogram_finite(plane%values, xa, ya, self%opt_p1, self%opt_p2, sp_v, filtered, &
+                                      carrier_angle=self%opt_angle, phase_shift=self%opt_phase, &
+                                      contrast=self%opt_contrast, invert=self%opt_invert, blur_sigma=self%opt_blur, &
+                                      grain=self%opt_grain, vignette_strength=self%opt_vignette)
+         endblock
+      else
+         call interferogram_filter(plane%values, self%opt_p1, self%opt_p2, filtered, phase_shift=self%opt_phase, &
+                                   contrast=self%opt_contrast, invert=self%opt_invert, blur_sigma=self%opt_blur, &
+                                   grain=self%opt_grain, vignette_strength=self%opt_vignette)
+      endif
       call move_alloc(filtered, plane%values)
    endselect
    endsubroutine apply_optical_filter

@@ -3,9 +3,9 @@
 program foresight_optical_test
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight, only : body_mask, crop_image, crop_plane, film_grain, fringe_count, gaussian_blur, &
-                      interferogram_filter, mesh_plane, optical_percentile, percentile_clip, schlieren_directional, &
-                      schlieren_filter, schlieren_rainbow, script_object, shadowgraph_filter, symmetric_range, tone_map, &
-                      vignette, I4P, I8P, R8P
+                      interferogram_filter, interferogram_finite, mesh_plane, optical_percentile, percentile_clip, &
+                      schlieren_directional, schlieren_filter, schlieren_rainbow, script_object, shadowgraph_filter, &
+                      symmetric_range, tone_map, vignette, I4P, I8P, R8P
 
 implicit none
 integer(I4P), parameter       :: NX = 96_I4P, NY = 64_I4P
@@ -21,7 +21,7 @@ character(len=256)            :: arg1, arg2
 character(len=:), allocatable :: msg
 type(mesh_plane)              :: pl, pl_crop
 type(script_object)           :: scr
-logical                       :: passed(13), exists
+logical                       :: passed(16), exists
 
 ! Build deterministic analytic 2D density field (bow-shock + expansion profile) with exact gradient & Laplacian
 ext = [-2.0_R8P, 4.0_R8P, -2.0_R8P, 2.0_R8P]
@@ -227,6 +227,59 @@ if (exists) then
    open(newunit=u, file='foresight_optical_rainbow_test.png', status='old', iostat=ios)
    if (ios == 0_I4P) close(u, status='delete', iostat=ios)
 endif
+
+! 14. Extended shadowgraph_filter: tone='log1p', invert, grain, vignette
+block
+   real(R8P), allocatable :: sh_log(:,:), sh_log_inv(:,:), sh_lin_inv(:,:)
+   call shadowgraph_filter(lap, sh_log,     tone='log1p', gain=8.0_R8P, mask=mask)
+   call shadowgraph_filter(lap, sh_log_inv, tone='log1p', gain=8.0_R8P, mask=mask, invert=.true.)
+   call shadowgraph_filter(lap, sh_lin_inv, tone='linear', clip_lo=1.0_R8P, clip_hi=99.0_R8P, invert=.true.)
+   passed(14) = minval(sh_log) >= 0.0_R8P .and. maxval(sh_log) <= 1.0_R8P .and. &
+                abs(sh_log(1, 1) - 0.5_R8P) <= 1.0e-14_R8P .and. &
+                maxval(abs(sh_log_inv - (1.0_R8P - sh_log))) <= 1.0e-14_R8P .and. &
+                maxval(abs(sh_lin_inv + sh_lin)) <= 1.0e-14_R8P
+endblock
+
+! 15. Extended interferogram_filter (phase_shift, contrast, invert) and interferogram_finite (carrier spacing & shift)
+block
+   real(R8P), allocatable :: if_ph(:,:), if_inv(:,:), if_con(:,:), if_fin(:,:), if_fin_s(:,:)
+   real(R8P)              :: xa(NX), ya(NY), unif(NX, NY), jump(NX, NY), c_sp, drho
+   do i = 1_I4P, NX
+      xa(i) = ext(1) + (real(i, R8P) - 0.5_R8P) * (ext(2) - ext(1)) / real(NX, R8P)
+   enddo
+   do j = 1_I4P, NY
+      ya(j) = ext(3) + (real(j, R8P) - 0.5_R8P) * (ext(4) - ext(3)) / real(NY, R8P)
+   enddo
+   call interferogram_filter(rho, 0.08_R8P, 1.4_R8P, if_ph,  phase_shift=0.5_R8P * PI)
+   call interferogram_filter(rho, 0.08_R8P, 1.4_R8P, if_inv, invert=.true.)
+   call interferogram_filter(rho, 0.08_R8P, 1.4_R8P, if_con, contrast=0.6_R8P)
+   passed(15) = maxval(abs(if_ph - if_inv)) <= 1.0e-14_R8P .and. &
+                minval(if_con) >= 0.2_R8P - 1.0e-14_R8P .and. maxval(if_con) <= 0.8_R8P + 1.0e-14_R8P
+   ! Finite-fringe carrier spacing exactness on uniform flow & exact shock shift by half fringe
+   unif = 1.4_R8P ; c_sp = 0.5_R8P ; drho = 0.1_R8P
+   call interferogram_finite(unif, xa, ya, drho, 1.4_R8P, c_sp, if_fin, carrier_angle=0.0_R8P)
+   ! Exact formula cos^2(pi * x / c_sp) on uniform flow
+   err_i = 0.0_R8P
+   do j = 1_I4P, NY
+      do i = 1_I4P, NX
+         err_i = max(err_i, abs(if_fin(i, j) - cos(PI * xa(i) / c_sp)**2))
+      enddo
+   enddo
+   ! Adding +0.5*drho shifts cos^2 -> sin^2 = 1 - if_fin everywhere
+   jump = 1.4_R8P + 0.5_R8P * drho
+   call interferogram_finite(jump, xa, ya, drho, 1.4_R8P, c_sp, if_fin_s, carrier_angle=0.0_R8P)
+   passed(15) = passed(15) .and. err_i <= 1.0e-12_R8P .and. maxval(abs(if_fin_s - (1.0_R8P - if_fin))) <= 1.0e-12_R8P
+endblock
+
+! 16. Extended script syntax for shadowgraph (tone log1p, blur, invert, grain, vignette) & finite-fringe interferogram
+call scr%init('')
+call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghosts 2 field "laplacian(f*f)" '// &
+                  'los z optical shadowgraph tone log1p gain 8.0 blur 0.5 invert grain 0.01 vignette 0.1', ios, msg)
+passed(16) = ios == 0_I4P
+call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghosts 2 field "f" '// &
+                  'los z optical interferogram fringe 0.08 ref 0.0 finite carrier_spacing 0.2 carrier_angle 90 '// &
+                  'phase 0.5 contrast 0.85 blur 0.5 grain 0.01 vignette 0.1', ios, msg)
+passed(16) = passed(16) .and. ios == 0_I4P
 
 ! Optional binary dump mode for cross-compiler byte-identity & IRIS Python parity verification
 call get_command_argument(1, arg1)

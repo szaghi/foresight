@@ -130,7 +130,7 @@ plot 'run.vtkhdf' mesh field 'u,v' slice z 0 streamlines n 20 cluster 1.5
 | `slice AXIS P` | plane normal to `x`, `y` or `z` at `P`; a 2D run needs none and uses its own plane |
 | `los AXIS` | 3D-to-2D line-of-sight integral along `x`, `y`, or `z` across all AMR blocks in deterministic geometric order |
 | `mirror AXIS [even\|odd]` | mirror a slice or LOS plane about the low face of `x` or `y` (even symmetry by default, or odd sign flip) |
-| `optical PRESET [ARGS]` | apply an [optical flow preset](/guide/optical): `shadowgraph [tanh GAIN]`, `schlieren [knife ANG] [mode knife\|magnitude\|darkfield\|rainbow] [darkfield] [rainbow] [cutoff C] [gain G] [gamma P] [linear] [clip LO HI] [invert] [blur S] [grain A] [vignette V]`, or `interferogram fringe F [ref R0]` |
+| `optical PRESET [ARGS]` | apply an [optical flow preset](/guide/optical): `shadowgraph [tanh [G]] [tone linear\|tanh\|log1p] [gain G] [clip LO HI] [blur S] [invert] [grain A] [vignette V]`, `schlieren [knife ANG] [mode knife\|magnitude\|darkfield\|rainbow] [darkfield] [rainbow] [cutoff C] [gain G] [gamma P] [linear] [clip LO HI] [invert] [blur S] [grain A] [vignette V]`, or `interferogram [fringe F] [ref R0] [finite] [carrier_spacing L] [carrier_angle ANG] [phase P] [contrast C] [invert] [blur S] [grain A] [vignette V]` |
 | `streamlines [n N] [cluster C] [spacing S] [dir forward\|backward\|both]` | integrate 2D RK4 streamlines on the slice (inflow rake with power clustering `cluster C` or Jobard–Lefer even seeding `spacing S`) |
 | `line (X,Y[,Z]) to (X,Y[,Z])` | values along a line, instead of a plane |
 | `contour (L1, L2, ...)`, `contour N` | contour lines of the plane at explicit levels or about `N` auto levels |

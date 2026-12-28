@@ -24,6 +24,7 @@ public :: film_grain
 public :: fringe_count
 public :: gaussian_blur
 public :: interferogram_filter
+public :: interferogram_finite
 public :: optical_percentile
 public :: percentile_clip
 public :: schlieren_directional
@@ -400,41 +401,64 @@ contains
 
    !--- Optical flow visualization presets -----------------------------------------------------------------------------
 
-   pure subroutine shadowgraph_filter(lap, out, clip_lo, clip_hi, tanh_map, gain, blur_sigma, mask, vmin, vmax)
+   pure subroutine shadowgraph_filter(lap, out, clip_lo, clip_hi, tanh_map, gain, blur_sigma, mask, vmin, vmax, &
+                                      tone, invert, grain, grain_seed, vignette_strength)
    !< Shadowgraph optical filter on Laplacian of density `lap`:
-   !< - Default (`tanh_map=.false.`, `shadowgraph.py` parity): `shown = -lap`, symmetric percentile range `[-m, m]` from
-   !<   `[clip_lo, clip_hi]` (defaults `1.0, 99.0`), clipped to `[-m, m]`.
-   !< - Photographic (`tanh_map=.true.`, `album3d_render.py` parity): `scale = percentile(|lap|, clip_hi)` (default 99.3),
-   !<   `out = 0.5 + 0.5 * tanh(gain * gaussian_blur(-lap / scale, blur_sigma))` (`vmin=0, vmax=1`).
-   real(R8P),              intent(in)            :: lap(:,:)   !< Density Laplacian (2D or LOS-integrated).
-   real(R8P), allocatable, intent(out)           :: out(:,:)   !< Filtered shadowgraph image.
-   real(R8P),              intent(in),  optional :: clip_lo    !< Low percentile (default 1.0).
-   real(R8P),              intent(in),  optional :: clip_hi    !< High percentile (default 99.0 linear, 99.3 tanh).
-   logical,                intent(in),  optional :: tanh_map   !< Photographic tanh tone-mapping (default .false.).
-   real(R8P),              intent(in),  optional :: gain       !< Tanh contrast gain (default 1.6).
-   real(R8P),              intent(in),  optional :: blur_sigma !< Optional Gaussian blur sigma before tanh (default 0.0).
-   logical,                intent(in),  optional :: mask(:,:)  !< Solid/body mask (zeroed before filtering).
-   real(R8P),              intent(out), optional :: vmin       !< Recommended color range low bound.
-   real(R8P),              intent(out), optional :: vmax       !< Recommended color range high bound.
+   !< - `tone = 'linear'` (default when `tanh_map` absent/`.false.`, `shadowgraph.py` parity): `shown = -lap`,
+   !<   symmetric percentile range `[-m, m]` from `[clip_lo, clip_hi]` (defaults `1.0, 99.0`), clipped to `[-m, m]`.
+   !< - `tone = 'tanh'` (or `tanh_map=.true.`, `album3d_render.py` parity): `scale = percentile(|lap|, clip_hi)`
+   !<   (default 99.3), `out = 0.5 + 0.5 * tanh(gain * gaussian_blur(-lap / scale, blur_sigma))` (`vmin=0, vmax=1`).
+   !< - `tone = 'log1p'`: signed symmetric logarithmic compression `0.5 + 0.5 * sign(u) * log(1 + gain*|u|)/log(1 + gain)`
+   !<   with `u = clamp(-lap / scale, -1, 1)` (`gain` default `8.0`, `vmin=0, vmax=1`) — preserves both weak acoustic
+   !<   waves and strong shocks simultaneously.
+   !< - Optional post-stages: `invert`, deterministic `grain` (`film_grain`), and `vignette_strength`.
+   real(R8P),              intent(in)            :: lap(:,:)          !< Density Laplacian (2D or LOS-integrated).
+   real(R8P), allocatable, intent(out)           :: out(:,:)          !< Filtered shadowgraph image.
+   real(R8P),              intent(in),  optional :: clip_lo           !< Low percentile (default 1.0).
+   real(R8P),              intent(in),  optional :: clip_hi           !< High percentile (default 99.0 linear, 99.3 tanh/log1p).
+   logical,                intent(in),  optional :: tanh_map          !< Photographic tanh tone-mapping (default `.false.`).
+   real(R8P),              intent(in),  optional :: gain              !< Contrast gain (`1.6` tanh, `8.0` log1p).
+   real(R8P),              intent(in),  optional :: blur_sigma        !< Optional pre-tone Gaussian blur sigma (default `0.0`).
+   logical,                intent(in),  optional :: mask(:,:)         !< Solid/body mask (zeroed before filtering).
+   real(R8P),              intent(out), optional :: vmin              !< Recommended color range low bound.
+   real(R8P),              intent(out), optional :: vmax              !< Recommended color range high bound.
+   character(len=*),       intent(in),  optional :: tone              !< `'linear'`, `'tanh'`, or `'log1p'`.
+   logical,                intent(in),  optional :: invert            !< Invert bright/dark polarity (default `.false.`).
+   real(R8P),              intent(in),  optional :: grain             !< Optional film grain amplitude (default `0.0`).
+   integer(I8P),           intent(in),  optional :: grain_seed        !< Optional film grain SplitMix64 seed.
+   real(R8P),              intent(in),  optional :: vignette_strength !< Optional radial vignette strength (default `0.0`).
    real(R8P), allocatable                        :: work(:,:), blurred(:,:) !< Work buffers.
-   real(R8P)                                     :: plo, phi, g, sig, m_lim, sc !< Parameters.
-   logical                                       :: use_tanh   !< Mode flag.
-   integer(I4P)                                  :: i, j, nx, ny !< Counters.
+   character(len=16)                             :: mode_str          !< Effective tone mode.
+   real(R8P)                                     :: plo, phi, g, sig, m_lim, sc, gr, vig, u, denom !< Parameters.
+   logical                                       :: use_tanh, do_inv  !< Mode flags.
+   integer(I4P)                                  :: i, j, nx, ny      !< Counters.
 
    use_tanh = .false.
    if (present(tanh_map)) use_tanh = tanh_map
+   if (present(tone)) then
+      mode_str = trim(adjustl(tone))
+      if (len_trim(mode_str) == 0) mode_str = merge('tanh  ', 'linear', use_tanh)
+   else
+      mode_str = merge('tanh  ', 'linear', use_tanh)
+   endif
+
    plo = 1.0_R8P ; if (present(clip_lo)) plo = clip_lo
-   phi = merge(99.3_R8P, 99.0_R8P, use_tanh)
+   phi = merge(99.0_R8P, 99.3_R8P, trim(mode_str) == 'linear')
    if (present(clip_hi)) phi = clip_hi
-   g = 1.6_R8P ; if (present(gain)) g = gain
-   sig = 0.0_R8P ; if (present(blur_sigma)) sig = blur_sigma
+   g = merge(8.0_R8P, 1.6_R8P, trim(mode_str) == 'log1p')
+   if (present(gain)) g = gain
+   sig = 0.0_R8P ; if (present(blur_sigma)) sig = max(blur_sigma, 0.0_R8P)
+   do_inv = .false. ; if (present(invert)) do_inv = invert
+   gr = 0.0_R8P ; if (present(grain)) gr = max(grain, 0.0_R8P)
+   vig = 0.0_R8P ; if (present(vignette_strength)) vig = max(vignette_strength, 0.0_R8P)
 
    nx = size(lap, 1, kind=I4P) ; ny = size(lap, 2, kind=I4P)
    allocate(work(nx, ny))
    work = -lap
    if (present(mask)) call body_mask(work, mask, 0.0_R8P)
 
-   if (use_tanh) then
+   select case (trim(mode_str))
+   case ('tanh')
       sc = optical_percentile(abs(work), phi, mask)
       if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
       work = work / sc
@@ -443,23 +467,68 @@ contains
          call move_alloc(blurred, work)
       endif
       call tone_map(work, 'tanh', out, gain=g, scale=1.0_R8P, offset=0.5_R8P)
+      call apply_unit_post(out, 1.0_R8P, do_inv, gr, grain_seed, vig)
       if (present(vmin)) vmin = 0.0_R8P
       if (present(vmax)) vmax = 1.0_R8P
-   else
+
+   case ('log1p')
+      sc = optical_percentile(abs(work), phi, mask)
+      if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
+      work = work / sc
+      if (sig > 0.0_R8P) then
+         call gaussian_blur(work, sig, blurred)
+         call move_alloc(blurred, work)
+      endif
+      denom = log(1.0_R8P + max(g, 1.0e-12_R8P))
+      allocate(out(nx, ny))
+      do j = 1_I4P, ny
+         do i = 1_I4P, nx
+            if (ieee_is_finite(work(i, j))) then
+               u = min(max(work(i, j), -1.0_R8P), 1.0_R8P)
+               out(i, j) = 0.5_R8P + 0.5_R8P * sign(log(1.0_R8P + max(g, 1.0e-12_R8P) * abs(u)) / denom, u)
+            else
+               out(i, j) = work(i, j)
+            endif
+         enddo
+      enddo
+      call apply_unit_post(out, 1.0_R8P, do_inv, gr, grain_seed, vig)
+      if (present(vmin)) vmin = 0.0_R8P
+      if (present(vmax)) vmax = 1.0_R8P
+
+   case default ! 'linear'
+      if (sig > 0.0_R8P) then
+         call gaussian_blur(work, sig, blurred)
+         call move_alloc(blurred, work)
+         if (present(mask)) call body_mask(work, mask, 0.0_R8P)
+      endif
       call symmetric_range(work, plo, phi, m_lim, mask)
       allocate(out(nx, ny))
       do j = 1_I4P, ny
          do i = 1_I4P, nx
             if (ieee_is_finite(work(i, j))) then
                out(i, j) = min(max(work(i, j), -m_lim), m_lim)
+               if (do_inv) out(i, j) = -out(i, j)
             else
                out(i, j) = work(i, j)
             endif
          enddo
       enddo
+      if (gr > 0.0_R8P .or. vig > 0.0_R8P) then
+         if (m_lim > 1.0e-30_R8P) then
+            do j = 1_I4P, ny
+               do i = 1_I4P, nx
+                  if (ieee_is_finite(out(i, j))) out(i, j) = 0.5_R8P + 0.5_R8P * (out(i, j) / m_lim)
+               enddo
+            enddo
+            call apply_unit_post(out, 1.0_R8P, .false., gr, grain_seed, vig)
+            if (present(vmin)) vmin = 0.0_R8P
+            if (present(vmax)) vmax = 1.0_R8P
+            return
+         endif
+      endif
       if (present(vmin)) vmin = -m_lim
       if (present(vmax)) vmax =  m_lim
-   endif
+   endselect
    endsubroutine shadowgraph_filter
 
    pure subroutine schlieren_filter(grad_img, out, exp_map, gain, clip_lo, clip_hi, mask, vmin, vmax, &
@@ -867,29 +936,124 @@ contains
    endselect
    endsubroutine hsv_to_rgb
 
-   pure subroutine interferogram_filter(rho, fringe, rho_ref, out)
-   !< Infinite-fringe interferogram intensity: `cos^2(pi * (rho - rho_ref) / fringe)` (1 on uniform stream, 0 on dark
-   !< half-integer fringes; exact match to `shadowgraph.py`'s `fringes`).
-   real(R8P),              intent(in)  :: rho(:,:) !< Density image (2D or LOS-integrated).
-   real(R8P),              intent(in)  :: fringe   !< Density step of one fringe (`drho`).
-   real(R8P),              intent(in)  :: rho_ref  !< Reference (freestream) density.
-   real(R8P), allocatable, intent(out) :: out(:,:) !< Intensity in `[0, 1]`.
-   integer(I4P)                        :: i, j, nx, ny !< Counters.
-   real(R8P)                           :: inv_f, c !< Helper.
+   pure subroutine interferogram_filter(rho, fringe, rho_ref, out, phase_shift, contrast, invert, &
+                                        blur_sigma, grain, grain_seed, vignette_strength, mask)
+   !< Infinite-fringe interferogram intensity:
+   !< `I = 0.5*(1 - contrast) + contrast * cos^2(pi*(rho - rho_ref)/fringe + phase_shift)`.
+   !< Defaults (`phase_shift=0`, `contrast=1`, `invert=.false.`) reproduce `cos^2(pi*(rho - rho_ref)/fringe)`
+   !< bit-identically (1 on uniform stream, 0 on dark half-integer fringes).
+   real(R8P),              intent(in)           :: rho(:,:)          !< Density image (2D or LOS-integrated).
+   real(R8P),              intent(in)           :: fringe            !< Density step of one fringe (`drho`).
+   real(R8P),              intent(in)           :: rho_ref           !< Reference (freestream) density.
+   real(R8P), allocatable, intent(out)          :: out(:,:)          !< Intensity in `[(1-contrast)/2, (1+contrast)/2]`.
+   real(R8P),              intent(in), optional :: phase_shift       !< Initial optical phase offset [rad] (default `0.0`).
+   real(R8P),              intent(in), optional :: contrast          !< Fringe visibility `C in [0, 1]` (default `1.0`).
+   logical,                intent(in), optional :: invert            !< Invert bright/dark fringes (`1 - I`, default `.false.`).
+   real(R8P),              intent(in), optional :: blur_sigma        !< Optional pre-blur on density (default `0.0`).
+   real(R8P),              intent(in), optional :: grain             !< Optional film grain amplitude (default `0.0`).
+   integer(I8P),           intent(in), optional :: grain_seed        !< Optional film grain SplitMix64 seed.
+   real(R8P),              intent(in), optional :: vignette_strength !< Optional radial vignette strength (default `0.0`).
+   logical,                intent(in), optional :: mask(:,:)         !< Optional solid/body mask (set to 0.0).
+   real(R8P), allocatable                       :: work(:,:)         !< Working density buffer.
+   integer(I4P)                                 :: i, j, nx, ny      !< Counters.
+   real(R8P)                                    :: p0, con, sig, gr, vig, c, base !< Parameters.
+   logical                                      :: do_inv            !< Invert flag.
+
+   p0  = 0.0_R8P ; if (present(phase_shift)) p0  = phase_shift
+   con = 1.0_R8P ; if (present(contrast))    con = min(max(contrast, 0.0_R8P), 1.0_R8P)
+   do_inv = .false. ; if (present(invert)) do_inv = invert
+   sig = 0.0_R8P ; if (present(blur_sigma)) sig = max(blur_sigma, 0.0_R8P)
+   gr  = 0.0_R8P ; if (present(grain))      gr  = max(grain, 0.0_R8P)
+   vig = 0.0_R8P ; if (present(vignette_strength)) vig = max(vignette_strength, 0.0_R8P)
+   base = 0.5_R8P * (1.0_R8P - con)
 
    nx = size(rho, 1, kind=I4P) ; ny = size(rho, 2, kind=I4P)
+   if (sig > 0.0_R8P) then
+      call gaussian_blur(rho, sig, work)
+   else
+      allocate(work(nx, ny))
+      work = rho
+   endif
+
    allocate(out(nx, ny))
    do j = 1_I4P, ny
       do i = 1_I4P, nx
-         if (ieee_is_finite(rho(i, j))) then
-            c = cos(PI * (rho(i, j) - rho_ref) / fringe)
-            out(i, j) = c * c
+         if (ieee_is_finite(work(i, j))) then
+            c = cos(PI * (work(i, j) - rho_ref) / fringe + p0)
+            out(i, j) = base + con * (c * c)
          else
-            out(i, j) = rho(i, j)
+            out(i, j) = work(i, j)
          endif
       enddo
    enddo
+   call apply_unit_post(out, 1.0_R8P, do_inv, gr, grain_seed, vig)
+   if (present(mask)) call body_mask(out, mask, 0.0_R8P)
    endsubroutine interferogram_filter
+
+   pure subroutine interferogram_finite(rho, x, y, fringe, rho_ref, carrier_spacing, out, &
+                                        carrier_angle, phase_shift, contrast, invert, blur_sigma, &
+                                        grain, grain_seed, vignette_strength, mask)
+   !< Finite-fringe (tilted-mirror Mach-Zehnder) interferogram:
+   !< `s(x, y) = x*cos(alpha) + y*sin(alpha)`,
+   !< `phi(x, y) = pi*((rho - rho_ref)/fringe + s/carrier_spacing) + phase_shift`,
+   !< `I = 0.5*(1 - contrast) + contrast * cos^2(phi)`.
+   !< In undisturbed flow (`rho = rho_ref`), parallel dark reference fringes repeat with exact spatial period
+   !< `carrier_spacing`; across a density jump `drho`, each fringe shifts laterally by `-(drho/fringe)*carrier_spacing`.
+   real(R8P),              intent(in)           :: rho(:,:)          !< Density image `(nx, ny)`.
+   real(R8P),              intent(in)           :: x(:), y(:)        !< Physical coordinates `(nx)` and `(ny)`.
+   real(R8P),              intent(in)           :: fringe            !< Density step of one fringe (`drho`).
+   real(R8P),              intent(in)           :: rho_ref           !< Reference (freestream) density.
+   real(R8P),              intent(in)           :: carrier_spacing   !< Reference fringe spatial period (> 0).
+   real(R8P), allocatable, intent(out)          :: out(:,:)          !< Intensity in `[(1-contrast)/2, (1+contrast)/2]`.
+   real(R8P),              intent(in), optional :: carrier_angle     !< Carrier wave-vector angle [deg] (default `90.0`).
+   real(R8P),              intent(in), optional :: phase_shift       !< Initial optical phase offset [rad] (default `0.0`).
+   real(R8P),              intent(in), optional :: contrast          !< Fringe visibility `C in [0, 1]` (default `1.0`).
+   logical,                intent(in), optional :: invert            !< Invert bright/dark fringes (default `.false.`).
+   real(R8P),              intent(in), optional :: blur_sigma        !< Optional pre-blur on density (default `0.0`).
+   real(R8P),              intent(in), optional :: grain             !< Optional film grain amplitude (default `0.0`).
+   integer(I8P),           intent(in), optional :: grain_seed        !< Optional film grain SplitMix64 seed.
+   real(R8P),              intent(in), optional :: vignette_strength !< Optional radial vignette strength (default `0.0`).
+   logical,                intent(in), optional :: mask(:,:)         !< Optional solid/body mask (set to 0.0).
+   real(R8P), allocatable                       :: work(:,:)         !< Working density buffer.
+   integer(I4P)                                 :: i, j, nx, ny      !< Counters.
+   real(R8P)                                    :: ang, ca, sa, p0, con, sig, gr, vig, c, base, s_coord, lam !< Params.
+   logical                                      :: do_inv            !< Invert flag.
+
+   ang = 90.0_R8P ; if (present(carrier_angle)) ang = carrier_angle
+   ca  = cos(ang * PI / 180.0_R8P)
+   sa  = sin(ang * PI / 180.0_R8P)
+   lam = max(abs(carrier_spacing), 1.0e-30_R8P)
+   p0  = 0.0_R8P ; if (present(phase_shift)) p0  = phase_shift
+   con = 1.0_R8P ; if (present(contrast))    con = min(max(contrast, 0.0_R8P), 1.0_R8P)
+   do_inv = .false. ; if (present(invert)) do_inv = invert
+   sig = 0.0_R8P ; if (present(blur_sigma)) sig = max(blur_sigma, 0.0_R8P)
+   gr  = 0.0_R8P ; if (present(grain))      gr  = max(grain, 0.0_R8P)
+   vig = 0.0_R8P ; if (present(vignette_strength)) vig = max(vignette_strength, 0.0_R8P)
+   base = 0.5_R8P * (1.0_R8P - con)
+
+   nx = size(rho, 1, kind=I4P) ; ny = size(rho, 2, kind=I4P)
+   if (sig > 0.0_R8P) then
+      call gaussian_blur(rho, sig, work)
+   else
+      allocate(work(nx, ny))
+      work = rho
+   endif
+
+   allocate(out(nx, ny))
+   do j = 1_I4P, ny
+      do i = 1_I4P, nx
+         if (ieee_is_finite(work(i, j))) then
+            s_coord = x(i) * ca + y(j) * sa
+            c = cos(PI * ((work(i, j) - rho_ref) / fringe + s_coord / lam) + p0)
+            out(i, j) = base + con * (c * c)
+         else
+            out(i, j) = work(i, j)
+         endif
+      enddo
+   enddo
+   call apply_unit_post(out, 1.0_R8P, do_inv, gr, grain_seed, vig)
+   if (present(mask)) call body_mask(out, mask, 0.0_R8P)
+   endsubroutine interferogram_finite
 
    pure function fringe_count(rho, extent, points, fringe, rho_ref, samples) result(count_val)
    !< Count dark fringes crossed along polyline `points(2, npts)` in `[xmin, xmax, ymin, ymax]` coordinates
