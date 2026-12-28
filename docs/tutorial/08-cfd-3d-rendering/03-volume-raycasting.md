@@ -1,0 +1,64 @@
+---
+title: Direct 3D Volume Raycasting and Wedge Cutaways
+---
+
+# 3. Direct 3D Volume Raycasting and Wedge Cutaways
+
+**Goal:** Prepare 3D AMR shock volumes (`volume_object`), configure piecewise and Gaussian-band transfer functions
+(`transfer_function_object`), and raycast translucent 3D shock envelopes against opaque STL bodies and isosurfaces with
+exact Z-buffer occlusion and camera-azimuth wedge cutaways.
+
+## Preparing a 3D Shock Volume (`volume_object`)
+
+`volume_object` reproduces the full IRIS 3D shock-volume pipeline in pure Fortran:
+
+1. **Populate the 3D grid:** `vol%pool_mesh(mesh, 'grad(r)', lo, hi, spacing, mode='max')` (max-pooling preserves sharp
+   shock peaks across AMR levels) or `vol%revolve_slice(plane, ...)` (axisymmetric meridian revolution).
+2. **Clean the body skin:** `vol%clean_body_radius` or `vol%clean_body_surface(surf, skin)` removes immersed-boundary
+   stair-stepping around the solid wall.
+3. **Smooth & log-quantize:** `vol%gaussian_blur(0.65)` → `gmax = vol%percentile(99.8, positive_only=.true.)` →
+   `vol%to_u8(gmax, k_log=20.0)` with optional downstream cosine fade and quarter-to-full mirroring.
+4. **Detect bow shock band:** `vol%detect_bow_band` isolates the outer bow shock shell so a 90° camera-azimuth cutaway
+   slices open only the outer bow while leaving inner wake structures intact.
+
+<<< @/examples/snippets/cb_volume_shock-render.f90{fortran}
+
+<Plot name="cb_volume_shock" png :width="960" :height="560" />
+
+## Exact Z-Buffer Interop with Opaque Isosurfaces
+
+When a scene holds both opaque meshes (`add_surface`, `add_isosurface`) and a translucent volume (`add_volume`),
+`scene3d_object` rasterizes all opaque meshes first to produce the linear depth buffer `last_zbuf`, then launches the
+OpenMP 8×8×8 brick-skipping raycaster terminating every ray strictly at `last_zbuf(px, py) / cos_theta` — guaranteeing
+zero bleed-through behind solid bodies or vortex cores:
+
+<<< @/examples/snippets/cb_volume_q_composite-render.f90{fortran}
+
+<Plot name="cb_volume_q_composite" png :width="960" :height="560" />
+
+## Camera-Azimuth Wedge Cutaway from Front and Rear Views
+
+Because the wedge cutaway automatically tracks the camera's azimuth angle about the symmetry axis, orbiting from front
+to rear keeps the interior cross-section open toward the viewer in every frame:
+
+<div class="fs-gallery">
+  <Plot name="fig-259-3d-front" png :width="1280" :height="720" caption="Front view: opaque STL body, 5-band magma shock volume, and 90° camera-azimuth bow cutaway" />
+  <Plot name="fig-259-3d-rear" png :width="1280" :height="720" caption="Rear view: same volume, cutaway automatically rotated toward the rear camera" />
+</div>
+
+## Customizing Transfer Functions (`transfer_function_object`)
+
+- **`tf%set_iris_shock_preset(palette='magma')`** — ready-made 5-band Gaussian opacity ramp tuned for bow shocks on a
+  white background.
+- **`tf%init(palette, unit_distance)` + `tf%set_piecewise(vals, alphas)` + `tf%add_gaussian_band(center, width, peak)`**
+  — build any multi-shell opacity transfer function (e.g. separate shells for bow shock, shear layer, and Mach disk).
+- **`tf%set_extinction(sigma_t)`** — exact Beer–Lambert attenuation for semi-transparent volumetric clouds.
+
+## Pitfalls
+
+- **Ray step (`sample_step`):** Default `0.5` voxels balances crisp shock shells and speed; reduce to `0.25` for very
+  thin shock sheets (cost scales linearly with `1/sample_step`).
+- **Background color choice:** On white backgrounds (`#ffffff`), keep low-density opacity strictly `0.0` below your
+  noise floor (`v < 0.12`) so freestream voxels never tint the canvas gray.
+
+**Next:** [Driving 3D scenes with the declarative `scene { ... }` DSL →](./04-declarative-scene-dsl)

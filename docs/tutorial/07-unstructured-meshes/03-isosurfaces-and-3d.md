@@ -66,4 +66,4 @@ foresight scene.gp
 - **Streamline step size:** On highly stretched boundary-layer meshes, pass an explicit `step` proportional to the
   local cell thickness and `max_steps` large enough to cross the region of interest.
 
-**Next:** [Tutorial 8: 3D CFD & Headless Rendering →](/guide/cfd-3d)
+**Next:** [Tutorial 8: 3D CFD & Headless Rendering →](/tutorial/08-cfd-3d-rendering/01-isosurfaces-and-streamtubes)
