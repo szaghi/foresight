@@ -1,14 +1,15 @@
 # 3D CFD Extraction and Headless Rendering
 
-`foresight` extracts 3D flow structures directly from block-structured AMR, rectilinear, and curvilinear CFD meshes (`mesh_object`) and exports them as VTK PolyData (`.vtp` / `.vtkhdf`) or renders them headlessly on the CPU without Python, ParaView, or OpenGL/EGL.
+`foresight` extracts 3D flow structures directly from block-structured AMR, rectilinear, curvilinear (`mesh_object`), and unstructured 3D meshes (`unstructured_mesh_object`: tetrahedra, hexahedra, wedges, pyramids) and exports them as VTK PolyData (`.vtp` / `.vtkhdf`) or renders them headlessly on the CPU without Python, ParaView, or OpenGL/EGL.
 
-## Marching Cubes 3D Isosurfaces
+## Marching Cubes and Marching Tetrahedra 3D Isosurfaces
 
-`isosurface_object` (`foresight_isosurface`, re-exported by `foresight`) extracts smooth indexed triangle meshes via slab-streaming Marching Cubes with:
+`isosurface_object` (`foresight_isosurface`, re-exported by `foresight`) extracts smooth indexed triangle meshes via slab-streaming Marching Cubes (structured/AMR) and watertight Marching Tetrahedra (`extract_unstructured` on `unstructured_mesh_object`, plus exterior surface extraction via `extract_boundary`) with:
 
-- **$O(N^2)$ slab edge deduplication**: shared cube edges reuse vertex indices within each block, reducing vertex counts by 3–6× and memory to two $z$-slabs.
-- **Smooth unit gradient normals**: outward vertex normals $-\nabla f / \|\nabla f\|$ computed by central differences (and metric Jacobians on curvilinear blocks), with automatic area-weighted facet fallback where $\|\nabla f\| \approx 0$.
+- **$O(N^2)$ slab edge deduplication & edge hashing**: shared cube edges (Marching Cubes) and shared unstructured mesh edges (Marching Tetrahedra with deterministic min-vertex-ID quad-face diagonal splitting) reuse vertex indices with zero cracks across mixed hex/wedge/pyramid/tet interfaces.
+- **Smooth unit gradient normals**: outward vertex normals $-\nabla f / \|\nabla f\|$ computed by central differences (structured), metric Jacobians (curvilinear), or 2nd-order Hessian defect-corrected weighted least-squares nodal gradients (`nodal_gradient`, unstructured), with automatic area-weighted facet fallback where $\|\nabla f\| \approx 0$.
 - **Secondary scalar coloring**: any second derived field expression (for example `helicity(u,v,w)` or `vorticity(u,v,w)` on a `q_criterion(u,v,w)` isosurface) is interpolated linearly along every cut edge.
+- **Exterior boundary extraction (`extract_boundary`)**: extracts the outward-oriented exterior boundary surface of any 3D `unstructured_mesh_object` (with optional scalar coloring) for direct rendering or `scene { boundary mesh 'case.vtu' ... }`.
 - **Multi-block AMR seam stitching**: internal block faces with ghost cells extract the shared seam interval once without duplication or gaps.
 - **Pure-Fortran `.vtp` / `.vtkhdf` PolyData I/O**: `write_vtp` and `read_vtp` read and write ParaView-compatible PolyData via `VTKFortran` (`binary`, `ascii`, or `vtkhdf`), preserving `Normals` and secondary scalar arrays.
 
@@ -29,7 +30,7 @@ call q_iso%write_vtp('q_criterion.vtp', iostat, iomsg, format='binary')
 
 - **Oblique planes (`mesh_oblique_plane`, `slice_oblique_field`)**: extract any 3D field expression on an arbitrary plane `(origin, normal)` with automatic orthonormal `(u_axis, v_axis)` basis, AABB block culling, and exact trilinear interpolation (machine-exact $\le 10^{-12}$ on linear fields). Convert to a renderable 3D sheet via `oblique_to_mesh`.
 - **Multi-plane ortho slices (`ortho_slices`)**: extract X, Y, and Z slices intersecting at a given 3D point in one call; convert any `mesh_plane` to a 3D sheet via `plane_to_mesh`.
-- **3D RK4 streamlines & Bishop-frame streamtubes (`streamline3d_set`, `trace_streamlines_3d`, `mesh_streamlines_3d`, `streamlines_to_tubes`)**: normalized arc-length 4th-order Runge-Kutta integration across uniform grids or multi-block AMR meshes with optional STL solid-body masking, swept into twist-free parallel-transport (Bishop-frame) `isosurface_object` streamtubes with smooth unit outward normals and per-vertex scalar coloring.
+- **3D RK4 streamlines & Bishop-frame streamtubes (`streamline3d_set`, `trace_streamlines_3d`, `mesh_streamlines_3d`, `trace_unstructured_streamlines_3d`, `streamlines_to_tubes`)**: normalized arc-length 4th-order Runge-Kutta integration across uniform grids, multi-block AMR meshes, or 3D unstructured meshes (BVH-accelerated) with optional STL solid-body masking, swept into twist-free parallel-transport (Bishop-frame) `isosurface_object` streamtubes with smooth unit outward normals and per-vertex scalar coloring.
 
 ## AMR Volume Pooling and Axisymmetric Slice Revolution
 
@@ -59,11 +60,15 @@ scene {
    camera pos 12.5,-9.5,7.5 focal 3.14,3.14,3.14 up 0,0,1 fov 32
    surface 'body.stl' color '#5a5a5a' specular 0.4
    isosurface mesh 'run.vti' field 'q_criterion(u,v,w)' level 0.22 color_field 'vorticity(u,v,w)' palette 'viridis'
+   # Unstructured .vtu/.pvtu/.vtkhdf meshes auto-dispatch in isosurface, slice, oblique, and boundary:
+   # boundary mesh 'wing.vtu' field 'cp' palette 'vik'
    output 'q_wake.png'
 }
 ```
 
 ![Headless 3D Taylor-Green Q-criterion isosurface colored by vorticity](/examples/cb_q_isosurface.png)
+
+![Headless 3D mixed-cell unstructured Taylor-Green Q-criterion isosurface, streamtubes, and slice](/examples/cb_unstructured_3d.png)
 
 ![Headless 3D helical vortex streamtubes colored by speed](/examples/cb_streamtubes_3d.png)
 

@@ -21,7 +21,7 @@ use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_is_nan, ieee_quie
 use foresight_contour, only : contour_object, LEVELS_AUTO, LEVELS_DISCRETE
 use foresight_expression, only : expression_host, symbols_object, value_object
 use foresight_format, only : int_str
-use foresight_io_vtk, only : is_vtk_file, read_vtk
+use foresight_io_vtk, only : is_unstructured_vtk, is_vtk_file, read_vtk, read_vtk_unstructured
 use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : accumulate_plane_los, field_expression, paint_plane, sample_line
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
@@ -29,6 +29,8 @@ use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
 use foresight_optical, only : interferogram_filter, schlieren_filter, shadowgraph_filter
 use foresight_streamlines, only : seed_inflow_rake, streamline_set, trace_streamlines, trace_streamlines_even
 use foresight_tokens, only : token_object, TOKEN_COMMA, TOKEN_STRING
+use foresight_unstructured, only : unstructured_mesh_object
+use foresight_unstructured_ops, only : line_unstructured, slice_unstructured
 use penf, only : I4P, I8P, R8P
 
 implicit none
@@ -435,6 +437,11 @@ contains
    self%iteration = -1_I8P
    vtk_source = is_vtk_file(self%file)
    if (vtk_source) then
+      if (is_unstructured_vtk(self%file)) then
+         call read_unstructured(self, symbols, degrees, iostat, iomsg)
+         if (iostat /= 0_I4P) iomsg = self%file//': '//iomsg
+         return
+      endif
       vtk_step = 0_I4P
       if (self%has_step .and. self%step /= STEP_LAST) vtk_step = int(self%step, I4P)
       if (self%has_ghosts .and. self%has_null) then
@@ -789,6 +796,147 @@ contains
    self%block = 0_I4P
    self%one_sided = ex_u%one_sided .or. ex_v%one_sided
    endsubroutine read_streamlines
+
+   subroutine read_unstructured(self, symbols, degrees, iostat, iomsg)
+   !< Read an unstructured VTK (`.vtu`, `.pvtu`, `.vtkhdf` UnstructuredGrid, `.vtm`, `.pvd`) file and build rows.
+   class(mesh_item),              intent(inout) :: self    !< Mesh plot item.
+   type(symbols_object),          intent(in)    :: symbols !< Script variables and functions.
+   logical,                       intent(in)    :: degrees !< Angles in degrees.
+   integer(I4P),                  intent(out)   :: iostat  !< 0 on success.
+   character(len=:), allocatable, intent(out)   :: iomsg   !< Error message.
+   type(unstructured_mesh_object)               :: umesh   !< Loaded unstructured mesh.
+   type(mesh_plane)                             :: plane, pu, pv !< Slices.
+   type(mesh_line)                              :: line    !< Line probe.
+   type(streamline_set)                         :: sl      !< Streamlines.
+   real(R8P), allocatable                       :: rake(:,:), filtered(:,:) !< Work buffers.
+   real(R8P)                                    :: ext(4)  !< 2D plane extent.
+   integer(I4P)                                 :: vtk_step, points, sep, lvl, k, r !< Counters.
+   character(len=:), allocatable                :: u_str, v_str !< Streamline velocity expressions.
+
+   iostat = 0_I4P
+   iomsg = ''
+   self%one_sided = .false.
+   vtk_step = 0_I4P
+   if (self%has_step .and. self%step /= STEP_LAST) vtk_step = int(self%step, I4P)
+   call read_vtk_unstructured(self%file, umesh, iostat, iomsg, step=vtk_step)
+   if (iostat /= 0_I4P) return
+
+   if (allocated(self%checkpoint%files)) deallocate(self%checkpoint%files)
+   allocate(self%checkpoint%files(1))
+   self%checkpoint%files(1) = self%file
+   self%time = umesh%time
+   self%iteration = umesh%iteration
+
+   if (self%show == SHOW_LINE) then
+      points = self%points
+      if (points <= 0_I4P) points = 256_I4P
+      call line_unstructured(umesh, self%field, line, self%ends(:, 1), self%ends(:, 2), points=points, &
+                             iostat=iostat, iomsg=iomsg, symbols=symbols, degrees=degrees)
+      if (iostat == 0_I4P) call line_rows(line, self%rows)
+      self%block = 0_I4P
+      return
+   endif
+
+   if (self%show == SHOW_STREAM) then
+      sep = 0_I4P ; lvl = 0_I4P
+      do k = 1_I4P, len(self%field, kind=I4P)
+         if (self%field(k:k) == '(') lvl = lvl + 1_I4P
+         if (self%field(k:k) == ')') lvl = lvl - 1_I4P
+         if (self%field(k:k) == ',' .and. lvl == 0_I4P) then
+            sep = k ; exit
+         endif
+      enddo
+      if (sep <= 1_I4P .or. sep >= len(self%field, kind=I4P)) then
+         call fail('mesh: streamlines requires two velocity expressions separated by a comma: field "u,v"', iostat, iomsg)
+         return
+      endif
+      u_str = trim(adjustl(self%field(1:sep - 1_I4P)))
+      v_str = trim(adjustl(self%field(sep + 1_I4P:)))
+      points = self%points ; if (points <= 0_I4P) points = 256_I4P
+      if (self%normal > 0_I4P) then
+         call slice_unstructured(umesh, u_str, pu, normal=self%normal, position=self%position, points=points, &
+                                 iostat=iostat, iomsg=iomsg, symbols=symbols, degrees=degrees)
+         if (iostat == 0_I4P) call slice_unstructured(umesh, v_str, pv, normal=self%normal, position=self%position, &
+                                                      points=points, iostat=iostat, iomsg=iomsg, symbols=symbols, degrees=degrees)
+      else
+         call slice_unstructured(umesh, u_str, pu, points=points, iostat=iostat, iomsg=iomsg, symbols=symbols, degrees=degrees)
+         if (iostat == 0_I4P) call slice_unstructured(umesh, v_str, pv, points=points, iostat=iostat, iomsg=iomsg, &
+                                                      symbols=symbols, degrees=degrees)
+      endif
+      if (iostat /= 0_I4P) return
+      ext = [pu%lo(1), pu%lo(1) + real(pu%n(1), R8P) * pu%spacing(1), &
+             pu%lo(2), pu%lo(2) + real(pu%n(2), R8P) * pu%spacing(2)]
+      if (self%stream_spacing > 0.0_R8P) then
+         call trace_streamlines_even(pu%values, pv%values, ext, self%stream_spacing, sl)
+      else
+         call seed_inflow_rake(ext(1) + 0.5_R8P * pu%spacing(1), ext(3) + 0.5_R8P * pu%spacing(2), &
+                               ext(4) - 0.5_R8P * pu%spacing(2), self%stream_n, rake, cluster=self%stream_cluster)
+         call trace_streamlines(pu%values, pv%values, ext, rake, sl, direction=trim(self%stream_dir))
+      endif
+      allocate(self%rows(3, sl%npts))
+      do r = 1_I4P, sl%npts
+         if (ieee_is_nan(sl%x(r))) then
+            self%rows(:, r) = ieee_value(1.0_R8P, ieee_quiet_nan)
+         else
+            self%rows(1, r) = sl%x(r)
+            self%rows(2, r) = sl%y(r)
+            self%rows(3, r) = 0.0_R8P
+         endif
+      enddo
+      self%block = 0_I4P
+      return
+   endif
+
+   if (self%is_los) then
+      call fail('mesh: los integration is not supported on unstructured meshes', iostat, iomsg)
+      return
+   endif
+
+   points = self%points
+   if (points == 0_I4P) points = 512_I4P
+   if (points > MOST_PLANE) then
+      call fail('mesh: points: at most '//int_str(int(MOST_PLANE, I8P))//' along an axis of a plane', iostat, iomsg)
+      return
+   endif
+
+   if (self%normal > 0_I4P) then
+      call slice_unstructured(umesh, self%field, plane, normal=self%normal, position=self%position, points=points, &
+                              iostat=iostat, iomsg=iomsg, symbols=symbols, degrees=degrees)
+   else
+      call slice_unstructured(umesh, self%field, plane, points=points, iostat=iostat, iomsg=iomsg, symbols=symbols, &
+                              degrees=degrees)
+   endif
+   if (iostat /= 0_I4P) return
+
+   do k = 1_I4P, self%nmirrors
+      call plane%mirror(self%mirror_axes(k), self%mirror_odd(k), iostat, iomsg)
+      if (iostat /= 0_I4P) return
+   enddo
+
+   if (self%optical /= OPT_NONE) then
+      select case (self%optical)
+      case (OPT_SHADOW)
+         if (self%opt_alt) then
+            call shadowgraph_filter(plane%values, filtered, tanh_map=.true., gain=self%opt_p1, blur_sigma=self%opt_p2)
+         else
+            call shadowgraph_filter(plane%values, filtered, clip_lo=self%opt_p1, clip_hi=self%opt_p2)
+         endif
+      case (OPT_SCHLIER)
+         call schlieren_filter(plane%values, filtered, exp_map=(.not. self%opt_alt), gain=self%opt_p1, clip_hi=self%opt_p2)
+      case (OPT_INTERF)
+         call interferogram_filter(plane%values, self%opt_p1, self%opt_p2, filtered)
+      endselect
+      call move_alloc(filtered, plane%values)
+   endif
+
+   if (self%show == SHOW_CONTOUR) then
+      call contour_rows(plane, self%contour, self%rows)
+      self%block = 0_I4P
+   else
+      call plane_rows(plane, self%rows)
+      self%block = plane%n(1)
+   endif
+   endsubroutine read_unstructured
 
    pure subroutine fail(message, iostat, iomsg)
    !< Set an error.

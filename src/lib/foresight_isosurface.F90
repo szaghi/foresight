@@ -18,6 +18,9 @@ use foresight_format, only : int_str
 use foresight_mesh, only : BLOCK_CURVILINEAR, BLOCK_RECTILINEAR, mesh_block, mesh_object
 use foresight_mesh_fields, only : field_expression
 use foresight_surface, only : surface_object
+use foresight_unstructured, only : VTK_HEXAHEDRON, VTK_PYRAMID, VTK_QUAD, VTK_TETRA, VTK_TRIANGLE, VTK_WEDGE, &
+                                   unstructured_mesh_object
+use foresight_unstructured_ops, only : eval_unstructured_field, nodal_gradient
 use foresight_voxel_tables, only : CUBE_EDGE_FLAGS, TRIANGLE_TABLE, VERTEX_OFFSET
 use penf, only : I4P, I8P, R8P
 use vtk_fortran, only : vtk_file
@@ -48,9 +51,11 @@ type :: isosurface_object
       procedure, pass(self) :: update_bounds   !< Recompute `lo` and `hi` bounding box.
       procedure, pass(self) :: area            !< Total triangle surface area.
       procedure, pass(self) :: append          !< Append another `isosurface_object` into `self`.
-      procedure, pass(self) :: extract_grid    !< Extract Marching Cubes isosurface on a uniform 3D array.
-      procedure, pass(self) :: extract_mesh    !< Extract Marching Cubes isosurface across all blocks of a `mesh_object`.
-      procedure, pass(self) :: write_vtp       !< Export to VTK PolyData (`.vtp` or `.vtkhdf`) via `VTKFortran`.
+      procedure, pass(self) :: extract_grid         !< Extract Marching Cubes isosurface on a uniform 3D array.
+      procedure, pass(self) :: extract_mesh         !< Extract Marching Cubes isosurface across all blocks of a `mesh_object`.
+      procedure, pass(self) :: extract_unstructured !< Extract Marching Tetrahedra isosurface on an `unstructured_mesh_object`.
+      procedure, pass(self) :: extract_boundary     !< Extract exterior boundary surface of an `unstructured_mesh_object`.
+      procedure, pass(self) :: write_vtp            !< Export to VTK PolyData (`.vtp` or `.vtkhdf`) via `VTKFortran`.
       procedure, pass(self) :: read_vtp        !< Import from VTK PolyData (`.vtp` or `.vtkhdf`) via `VTKFortran`.
       procedure, pass(self) :: to_surface      !< Convert into a `surface_object` (with AABB BVH).
 endtype isosurface_object
@@ -1056,6 +1061,587 @@ contains
 
    call finalize_extracted(iso, vb, nb, sb, tb, nv, nt, has_col, color_name)
    endsubroutine extract_curvilinear_core
+
+   !--- Unstructured Marching Tetrahedra & exterior boundary extraction ------------------------------------------------
+
+   subroutine extract_unstructured(self, mesh, expr, level, iostat, iomsg, color_expr, color_name)
+   !< Extract a watertight Marching Tetrahedra isosurface `expr = level` on a 3D `unstructured_mesh_object`.
+   !<
+   !< Decomposes every 3D cell (`VTK_TETRA`, `VTK_PYRAMID`, `VTK_WEDGE`, `VTK_HEXAHEDRON`) using the mesh's
+   !< deterministic minimum-vertex-ID diagonal rule, deduplicates cut vertices along shared edges via an
+   !< open-addressing hash table, interpolates smooth unit gradient normals (`-grad(f)/|grad(f)|`) from the
+   !< 2nd-order WLS nodal gradient, and aligns triangle winding with the gradient normal.
+   class(isosurface_object),       intent(inout)        :: self       !< Output isosurface.
+   type(unstructured_mesh_object), intent(in)           :: mesh       !< Input 3D unstructured mesh.
+   character(len=*),               intent(in)           :: expr       !< Isosurface field expression.
+   real(R8P),                      intent(in)           :: level      !< Isosurface threshold.
+   integer(I4P),                   intent(out)          :: iostat     !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg      !< Error message.
+   character(len=*),               intent(in), optional :: color_expr !< Optional secondary scalar expression.
+   character(len=*),               intent(in), optional :: color_name !< Secondary scalar name.
+   real(R8P),    allocatable                            :: fvals(:), cvals(:), gx(:), gy(:), gz(:) !< Nodal fields.
+   real(R8P),    allocatable                            :: vb(:,:), nb(:,:), sb(:)                 !< Dynamic buffers.
+   integer(I4P), allocatable                            :: tb(:,:)                                 !< Triangle buffer.
+   integer(I8P), allocatable                            :: hkeys(:)                                !< Edge hash keys.
+   integer(I4P), allocatable                            :: hvals(:)                                !< Edge vertex IDs.
+   integer(I4P)                                         :: hcap, hused                             !< Hash table sizes.
+   integer(I4P)                                         :: nv, nt, vcap, tcap                      !< Mesh buffers.
+   integer(I4P)                                         :: c, cs, ce, k, ntets, t, mask, vid       !< Counters.
+   integer(I4P)                                         :: n_in, n_out, in_idx(4), out_idx(4)      !< Tet split.
+   integer(I4P)                                         :: qv(4), a, b, d, e                       !< Quad/tri corners.
+   integer(I4P)                                         :: tvid(4, 12), gids(4)                    !< Tet vertex IDs.
+   logical                                              :: tcen(4, 12), has_col, skip_cell         !< Flags.
+   real(R8P)                                            :: txyz(3, 4, 12), fmin, fmax              !< Tet coords/range.
+   real(R8P)                                            :: fv(4), cv(4), tg(3, 4)                  !< Tet corner data.
+   real(R8P)                                            :: fc_cent, cc_cent, gc_cent(3)            !< Hex center data.
+   real(R8P)                                            :: e1(3), e2(3), fn(3), navg(3)            !< Orientation.
+   character(len=:), allocatable                        :: cname                                   !< Color name.
+   integer(I8P)                                         :: stride                                  !< Hash key stride.
+
+   call self%free()
+   iostat = 0_I4P
+   iomsg = ''
+   if (mesh%n_cells < 1_I4P .or. mesh%n_points < 4_I4P) then
+      call fail('extract_unstructured: unstructured mesh is empty', iostat, iomsg)
+      return
+   endif
+   if (mesh%is_2d) then
+      call fail('extract_unstructured: 3D isosurface requires a 3D unstructured mesh', iostat, iomsg)
+      return
+   endif
+
+   call eval_unstructured_field(mesh, expr, fvals, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   call nodal_gradient(mesh, fvals, gx, gy, gz)
+
+   has_col = .false.
+   cname = ''
+   if (present(color_expr)) then
+      if (len_trim(color_expr) > 0) then
+         has_col = .true.
+         call eval_unstructured_field(mesh, color_expr, cvals, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+         if (present(color_name)) then
+            if (len_trim(color_name) > 0) cname = trim(color_name)
+         endif
+         if (len_trim(cname) == 0) cname = trim(adjustl(color_expr))
+      endif
+   endif
+
+   vcap = 1024_I4P
+   tcap = 2048_I4P
+   nv = 0_I4P
+   nt = 0_I4P
+   allocate(vb(3, vcap), nb(3, vcap), tb(3, tcap))
+   if (has_col) then
+      allocate(sb(vcap))
+   else
+      allocate(sb(0))
+   endif
+
+   hcap = 4096_I4P
+   hused = 0_I4P
+   allocate(hkeys(hcap), hvals(hcap))
+   hkeys = -1_I8P
+   hvals = 0_I4P
+   stride = int(mesh%n_points, I8P) + int(mesh%n_cells, I8P) + 2_I8P
+
+   do c = 1_I4P, mesh%n_cells
+      cs = mesh%cell_start(c)
+      ce = mesh%cell_start(c + 1_I4P) - 1_I4P
+      fmin = huge(1.0_R8P)
+      fmax = -huge(1.0_R8P)
+      skip_cell = .false.
+      do k = cs, ce
+         vid = mesh%conn(k)
+         if (.not. ieee_is_finite(fvals(vid))) then
+            skip_cell = .true.
+            exit
+         endif
+         fmin = min(fmin, fvals(vid))
+         fmax = max(fmax, fvals(vid))
+      enddo
+      if (skip_cell) cycle
+      if (fmax < level .or. fmin > level) cycle
+
+      fc_cent = 0.0_R8P
+      cc_cent = 0.0_R8P
+      gc_cent = 0.0_R8P
+      if (mesh%cell_types(c) == VTK_HEXAHEDRON) then
+         do k = cs, ce
+            vid = mesh%conn(k)
+            fc_cent = fc_cent + fvals(vid)
+            gc_cent(1) = gc_cent(1) + gx(vid)
+            gc_cent(2) = gc_cent(2) + gy(vid)
+            gc_cent(3) = gc_cent(3) + gz(vid)
+            if (has_col) cc_cent = cc_cent + cvals(vid)
+         enddo
+         fc_cent = 0.125_R8P * fc_cent
+         gc_cent = 0.125_R8P * gc_cent
+         if (has_col) cc_cent = 0.125_R8P * cc_cent
+      endif
+
+      call mesh%decompose_cell_to_tets(c, txyz, tvid, tcen, ntets)
+      do t = 1_I4P, ntets
+         mask = 0_I4P
+         n_in = 0_I4P
+         n_out = 0_I4P
+         do k = 1_I4P, 4_I4P
+            if (tcen(k, t)) then
+               fv(k) = fc_cent
+               tg(:, k) = gc_cent
+               if (has_col) cv(k) = cc_cent
+               gids(k) = mesh%n_points + c
+            else
+               vid = tvid(k, t)
+               fv(k) = fvals(vid)
+               tg(1, k) = gx(vid)
+               tg(2, k) = gy(vid)
+               tg(3, k) = gz(vid)
+               if (has_col) cv(k) = cvals(vid)
+               gids(k) = vid
+            endif
+            if (fv(k) < level) then
+               mask = ior(mask, ishft(1_I4P, k - 1_I4P))
+               n_in = n_in + 1_I4P
+               in_idx(n_in) = k
+            else
+               n_out = n_out + 1_I4P
+               out_idx(n_out) = k
+            endif
+         enddo
+         if (mask == 0_I4P .or. mask == 15_I4P) cycle
+
+         if (n_in == 1_I4P .or. n_out == 1_I4P) then
+            if (n_in == 1_I4P) then
+               a = in_idx(1) ; b = out_idx(1) ; d = out_idx(2) ; e = out_idx(3)
+            else
+               a = out_idx(1) ; b = in_idx(1) ; d = in_idx(2) ; e = in_idx(3)
+            endif
+            call tet_cut_vertex(a, b, qv(1))
+            call tet_cut_vertex(a, d, qv(2))
+            call tet_cut_vertex(a, e, qv(3))
+            if (qv(1) /= qv(2) .and. qv(2) /= qv(3) .and. qv(3) /= qv(1)) then
+               e1 = vb(:, qv(2)) - vb(:, qv(1))
+               e2 = vb(:, qv(3)) - vb(:, qv(1))
+               fn = cross3(e1, e2)
+               navg = nb(:, qv(1)) + nb(:, qv(2)) + nb(:, qv(3))
+               if (dot_product(fn, navg) < 0.0_R8P) then
+                  call push_triangle(tb, nt, tcap, qv(1), qv(3), qv(2))
+               else
+                  call push_triangle(tb, nt, tcap, qv(1), qv(2), qv(3))
+               endif
+            endif
+         else
+            a = in_idx(1) ; b = in_idx(2) ; d = out_idx(1) ; e = out_idx(2)
+            call tet_cut_vertex(a, d, qv(1))
+            call tet_cut_vertex(a, e, qv(2))
+            call tet_cut_vertex(b, e, qv(3))
+            call tet_cut_vertex(b, d, qv(4))
+            e1 = vb(:, qv(2)) - vb(:, qv(1))
+            e2 = vb(:, qv(3)) - vb(:, qv(1))
+            fn = cross3(e1, e2)
+            navg = nb(:, qv(1)) + nb(:, qv(2)) + nb(:, qv(3))
+            if (dot_product(fn, navg) < 0.0_R8P) then
+               if (qv(1) /= qv(3) .and. qv(3) /= qv(2) .and. qv(2) /= qv(1)) &
+                  call push_triangle(tb, nt, tcap, qv(1), qv(3), qv(2))
+               if (qv(1) /= qv(4) .and. qv(4) /= qv(3) .and. qv(3) /= qv(1)) &
+                  call push_triangle(tb, nt, tcap, qv(1), qv(4), qv(3))
+            else
+               if (qv(1) /= qv(2) .and. qv(2) /= qv(3) .and. qv(3) /= qv(1)) &
+                  call push_triangle(tb, nt, tcap, qv(1), qv(2), qv(3))
+               if (qv(1) /= qv(3) .and. qv(3) /= qv(4) .and. qv(4) /= qv(1)) &
+                  call push_triangle(tb, nt, tcap, qv(1), qv(3), qv(4))
+            endif
+         endif
+      enddo
+   enddo
+
+   if (has_col) then
+      call finalize_extracted(self, vb, nb, sb, tb, nv, nt, .true., cname)
+   else
+      call finalize_extracted(self, vb, nb, sb, tb, nv, nt, .false.)
+   endif
+   contains
+      subroutine tet_cut_vertex(i1, i2, out_vid)
+      !< Look up or create the deduplicated cut vertex along tet edge `(i1, i2)`.
+      integer(I4P), intent(in)  :: i1, i2  !< Local tet corner indices (`1..4`).
+      integer(I4P), intent(out) :: out_vid !< Global isosurface vertex index.
+      integer(I4P)              :: lo_l, hi_l !< Ordered local endpoints (by global ID).
+      integer(I8P)              :: g_lo, g_hi, ekey !< Canonical edge key.
+      real(R8P)                 :: fa, fb, denom, tpar, p(3), gn(3), gnorm, sc !< Interpolated state.
+
+      if (gids(i1) <= gids(i2)) then
+         lo_l = i1 ; hi_l = i2
+      else
+         lo_l = i2 ; hi_l = i1
+      endif
+      g_lo = int(gids(lo_l), I8P)
+      g_hi = int(gids(hi_l), I8P)
+      ekey = g_lo * stride + g_hi
+
+      out_vid = edge_hash_lookup(hkeys, hvals, hcap, ekey)
+      if (out_vid > 0_I4P) return
+
+      fa = fv(lo_l)
+      fb = fv(hi_l)
+      denom = fb - fa
+      if (abs(denom) <= 1.0e-30_R8P) then
+         tpar = 0.5_R8P
+      else
+         tpar = min(1.0_R8P, max(0.0_R8P, (level - fa) / denom))
+      endif
+      p = txyz(:, lo_l, t) + tpar * (txyz(:, hi_l, t) - txyz(:, lo_l, t))
+      gn = -(tg(:, lo_l) + tpar * (tg(:, hi_l) - tg(:, lo_l)))
+      gnorm = sqrt(dot_product(gn, gn))
+      if (gnorm > 1.0e-30_R8P) then
+         gn = gn / gnorm
+      else
+         gn = 0.0_R8P
+      endif
+      sc = 0.0_R8P
+      if (has_col) sc = cv(lo_l) + tpar * (cv(hi_l) - cv(lo_l))
+      call push_vertex(vb, nb, sb, has_col, nv, vcap, p, gn, sc, out_vid)
+      call edge_hash_insert(hkeys, hvals, hcap, hused, ekey, out_vid)
+      endsubroutine tet_cut_vertex
+   endsubroutine extract_unstructured
+
+   subroutine extract_boundary(self, mesh, iostat, iomsg, expr, color_name)
+   !< Extract the exterior boundary surface of an `unstructured_mesh_object` as an `isosurface_object`.
+   !<
+   !< For 3D meshes, collects every cell boundary face triangle (splitting quad faces deterministically by
+   !< minimum global vertex ID), discards interior shared triangles appearing twice, keeps exterior faces
+   !< appearing once with outward winding, and computes smooth area-weighted vertex normals.
+   !< For 2D meshes, emits the triangulated 2D mesh sheet directly.
+   !< Optional `expr` evaluates a scalar field onto the boundary vertices for colormap shading.
+   class(isosurface_object),       intent(inout)        :: self       !< Output boundary surface.
+   type(unstructured_mesh_object), intent(in)           :: mesh       !< Input unstructured mesh.
+   integer(I4P),                   intent(out)          :: iostat     !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg      !< Error message.
+   character(len=*),               intent(in), optional :: expr       !< Optional scalar expression.
+   character(len=*),               intent(in), optional :: color_name !< Secondary scalar name.
+   integer(I4P), allocatable                            :: skey(:,:), ftri(:,:), vmap(:), btris(:,:) !< Face & map arrays.
+   real(R8P),    allocatable                            :: cvals(:), bverts(:,:), bscals(:)          !< Output buffers.
+   integer(I4P)                                         :: c, cs, nfaces, nf_max, i, nv, nt, v(8)    !< Counters.
+   integer(I4P)                                         :: f, vid                                    !< Face indices.
+   real(R8P)                                            :: cent(3)                                   !< Cell centroid.
+   logical                                              :: has_col, is_ext                           !< Flags.
+   character(len=:), allocatable                        :: cname                                     !< Scalar name.
+   integer(I4P), parameter                              :: HEX_F(4, 6) = reshape([ &
+      1_I4P, 4_I4P, 3_I4P, 2_I4P, 5_I4P, 6_I4P, 7_I4P, 8_I4P, &
+      1_I4P, 2_I4P, 6_I4P, 5_I4P, 4_I4P, 8_I4P, 7_I4P, 3_I4P, &
+      1_I4P, 5_I4P, 8_I4P, 4_I4P, 2_I4P, 3_I4P, 7_I4P, 6_I4P], [4, 6])
+   integer(I4P), parameter                              :: WDG_Q(4, 3) = reshape([ &
+      1_I4P, 4_I4P, 5_I4P, 2_I4P, 2_I4P, 5_I4P, 6_I4P, 3_I4P, 3_I4P, 6_I4P, 4_I4P, 1_I4P], [4, 3])
+
+   call self%free()
+   iostat = 0_I4P
+   iomsg = ''
+   if (mesh%n_cells < 1_I4P .or. mesh%n_points < 3_I4P) then
+      call fail('extract_boundary: unstructured mesh is empty', iostat, iomsg)
+      return
+   endif
+
+   has_col = .false.
+   cname = ''
+   if (present(expr)) then
+      if (len_trim(expr) > 0) then
+         has_col = .true.
+         call eval_unstructured_field(mesh, expr, cvals, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+         if (present(color_name)) then
+            if (len_trim(color_name) > 0) cname = trim(color_name)
+         endif
+         if (len_trim(cname) == 0) cname = trim(adjustl(expr))
+      endif
+   endif
+
+   ! Upper bound on face triangles
+   nf_max = 0_I4P
+   do c = 1_I4P, mesh%n_cells
+      select case (mesh%cell_types(c))
+      case (VTK_TRIANGLE)   ; nf_max = nf_max + 1_I4P
+      case (VTK_QUAD)       ; nf_max = nf_max + 2_I4P
+      case (VTK_TETRA)      ; nf_max = nf_max + 4_I4P
+      case (VTK_PYRAMID)    ; nf_max = nf_max + 6_I4P
+      case (VTK_WEDGE)      ; nf_max = nf_max + 8_I4P
+      case (VTK_HEXAHEDRON) ; nf_max = nf_max + 12_I4P
+      endselect
+   enddo
+   if (nf_max < 1_I4P) return
+
+   allocate(skey(3, nf_max), ftri(3, nf_max))
+   nfaces = 0_I4P
+
+   do c = 1_I4P, mesh%n_cells
+      cs = mesh%cell_start(c)
+      cent = mesh%cell_centroid(c)
+      select case (mesh%cell_types(c))
+      case (VTK_TRIANGLE)
+         v(1:3) = mesh%conn(cs:cs + 2_I4P)
+         call add_face_tri(v(1), v(2), v(3), .false.)
+      case (VTK_QUAD)
+         v(1:4) = mesh%conn(cs:cs + 3_I4P)
+         call add_face_quad(v(1), v(2), v(3), v(4), .false.)
+      case (VTK_TETRA)
+         v(1:4) = mesh%conn(cs:cs + 3_I4P)
+         call add_face_tri(v(1), v(3), v(2), .true.)
+         call add_face_tri(v(1), v(2), v(4), .true.)
+         call add_face_tri(v(2), v(3), v(4), .true.)
+         call add_face_tri(v(3), v(1), v(4), .true.)
+      case (VTK_PYRAMID)
+         v(1:5) = mesh%conn(cs:cs + 4_I4P)
+         call add_face_quad(v(1), v(4), v(3), v(2), .true.)
+         call add_face_tri(v(1), v(2), v(5), .true.)
+         call add_face_tri(v(2), v(3), v(5), .true.)
+         call add_face_tri(v(3), v(4), v(5), .true.)
+         call add_face_tri(v(4), v(1), v(5), .true.)
+      case (VTK_WEDGE)
+         v(1:6) = mesh%conn(cs:cs + 5_I4P)
+         call add_face_tri(v(1), v(2), v(3), .true.)
+         call add_face_tri(v(4), v(6), v(5), .true.)
+         do f = 1_I4P, 3_I4P
+            call add_face_quad(v(WDG_Q(1, f)), v(WDG_Q(2, f)), v(WDG_Q(3, f)), v(WDG_Q(4, f)), .true.)
+         enddo
+      case (VTK_HEXAHEDRON)
+         v(1:8) = mesh%conn(cs:cs + 7_I4P)
+         do f = 1_I4P, 6_I4P
+            call add_face_quad(v(HEX_F(1, f)), v(HEX_F(2, f)), v(HEX_F(3, f)), v(HEX_F(4, f)), .true.)
+         enddo
+      endselect
+   enddo
+
+   if (.not. mesh%is_2d .and. nfaces > 1_I4P) call heapsort_tri_keys(skey, ftri, nfaces)
+
+   ! Count exterior triangles (unique canonical keys for 3D; all for 2D)
+   nt = 0_I4P
+   do i = 1_I4P, nfaces
+      if (mesh%is_2d) then
+         is_ext = .true.
+      else
+         is_ext = .true.
+         if (i > 1_I4P) then
+            if (all(skey(:, i) == skey(:, i - 1_I4P))) is_ext = .false.
+         endif
+         if (is_ext .and. i < nfaces) then
+            if (all(skey(:, i) == skey(:, i + 1_I4P))) is_ext = .false.
+         endif
+      endif
+      if (is_ext) nt = nt + 1_I4P
+   enddo
+   if (nt < 1_I4P) return
+
+   allocate(vmap(mesh%n_points), btris(3, nt))
+   vmap = 0_I4P
+   nv = 0_I4P
+   nt = 0_I4P
+   do i = 1_I4P, nfaces
+      if (mesh%is_2d) then
+         is_ext = .true.
+      else
+         is_ext = .true.
+         if (i > 1_I4P) then
+            if (all(skey(:, i) == skey(:, i - 1_I4P))) is_ext = .false.
+         endif
+         if (is_ext .and. i < nfaces) then
+            if (all(skey(:, i) == skey(:, i + 1_I4P))) is_ext = .false.
+         endif
+      endif
+      if (.not. is_ext) cycle
+      nt = nt + 1_I4P
+      do f = 1_I4P, 3_I4P
+         vid = ftri(f, i)
+         if (vmap(vid) == 0_I4P) then
+            nv = nv + 1_I4P
+            vmap(vid) = nv
+         endif
+         btris(f, nt) = vmap(vid)
+      enddo
+   enddo
+
+   allocate(bverts(3, nv))
+   if (has_col) allocate(bscals(nv))
+   do vid = 1_I4P, mesh%n_points
+      if (vmap(vid) > 0_I4P) then
+         bverts(:, vmap(vid)) = mesh%xyz(:, vid)
+         if (has_col) bscals(vmap(vid)) = cvals(vid)
+      endif
+   enddo
+
+   if (has_col) then
+      call self%set_mesh(bverts, btris, scalars=bscals, scalar_name=cname)
+   else
+      call self%set_mesh(bverts, btris)
+   endif
+   contains
+      subroutine add_face_tri(v1, v2, v3, orient_out)
+      integer(I4P), intent(in) :: v1, v2, v3
+      logical,      intent(in) :: orient_out
+      integer(I4P)             :: o1, o2, o3, s1, s2, s3, tmp
+      real(R8P)                :: p1(3), p2(3), p3(3), fn(3), fc(3)
+
+      o1 = v1 ; o2 = v2 ; o3 = v3
+      if (orient_out) then
+         p1 = mesh%xyz(:, o1) ; p2 = mesh%xyz(:, o2) ; p3 = mesh%xyz(:, o3)
+         fn = cross3(p2 - p1, p3 - p1)
+         fc = (p1 + p2 + p3) / 3.0_R8P - cent
+         if (dot_product(fn, fc) < 0.0_R8P) then
+            tmp = o2 ; o2 = o3 ; o3 = tmp
+         endif
+      endif
+      s1 = o1 ; s2 = o2 ; s3 = o3
+      if (s1 > s2) then ; tmp = s1 ; s1 = s2 ; s2 = tmp ; endif
+      if (s2 > s3) then ; tmp = s2 ; s2 = s3 ; s3 = tmp ; endif
+      if (s1 > s2) then ; tmp = s1 ; s1 = s2 ; s2 = tmp ; endif
+      nfaces = nfaces + 1_I4P
+      skey(:, nfaces) = [s1, s2, s3]
+      ftri(:, nfaces) = [o1, o2, o3]
+      endsubroutine add_face_tri
+
+      subroutine add_face_quad(q1, q2, q3, q4, orient_out)
+      integer(I4P), intent(in) :: q1, q2, q3, q4
+      logical,      intent(in) :: orient_out
+
+      if (min(q1, q3) < min(q2, q4)) then
+         call add_face_tri(q1, q2, q3, orient_out)
+         call add_face_tri(q1, q3, q4, orient_out)
+      else
+         call add_face_tri(q1, q2, q4, orient_out)
+         call add_face_tri(q2, q3, q4, orient_out)
+      endif
+      endsubroutine add_face_quad
+   endsubroutine extract_boundary
+
+   pure function edge_hash_slot(key, cap) result(slot)
+   !< Hash a positive 64-bit edge key into `1..cap` (where `cap` is a power of 2).
+   integer(I8P), intent(in) :: key
+   integer(I4P), intent(in) :: cap
+   integer(I4P)             :: slot
+   integer(I8P)             :: h
+
+   h = ieor(key, ishft(key, -17))
+   h = ieor(h * 2685821657736338717_I8P, ishft(h, -23))
+   slot = int(iand(h, int(cap - 1_I4P, I8P)), I4P) + 1_I4P
+   endfunction edge_hash_slot
+
+   pure function edge_hash_lookup(hkeys, hvals, hcap, key) result(vid)
+   !< Look up `key` in open-addressing edge hash table, returning vertex id or 0.
+   integer(I8P), intent(in) :: hkeys(:)
+   integer(I4P), intent(in) :: hvals(:), hcap
+   integer(I8P), intent(in) :: key
+   integer(I4P)             :: vid, slot
+
+   vid = 0_I4P
+   slot = edge_hash_slot(key, hcap)
+   do
+      if (hkeys(slot) == key) then
+         vid = hvals(slot)
+         return
+      elseif (hkeys(slot) < 0_I8P) then
+         return
+      endif
+      slot = slot + 1_I4P
+      if (slot > hcap) slot = 1_I4P
+   enddo
+   endfunction edge_hash_lookup
+
+   subroutine edge_hash_insert(hkeys, hvals, hcap, hused, key, vid)
+   !< Insert `(key, vid)` into open-addressing edge hash table, doubling capacity at 65% load.
+   integer(I8P), allocatable, intent(inout) :: hkeys(:)
+   integer(I4P), allocatable, intent(inout) :: hvals(:)
+   integer(I4P),              intent(inout) :: hcap, hused
+   integer(I8P),              intent(in)    :: key
+   integer(I4P),              intent(in)    :: vid
+   integer(I8P), allocatable                :: nk(:)
+   integer(I4P), allocatable                :: nv(:)
+   integer(I4P)                             :: ncap, i, slot
+
+   if (hused * 10_I4P >= hcap * 6_I4P) then
+      ncap = 2_I4P * hcap
+      allocate(nk(ncap), nv(ncap))
+      nk = -1_I8P
+      nv = 0_I4P
+      do i = 1_I4P, hcap
+         if (hkeys(i) < 0_I8P) cycle
+         slot = edge_hash_slot(hkeys(i), ncap)
+         do while (nk(slot) >= 0_I8P)
+            slot = slot + 1_I4P
+            if (slot > ncap) slot = 1_I4P
+         enddo
+         nk(slot) = hkeys(i)
+         nv(slot) = hvals(i)
+      enddo
+      call move_alloc(nk, hkeys)
+      call move_alloc(nv, hvals)
+      hcap = ncap
+   endif
+
+   slot = edge_hash_slot(key, hcap)
+   do while (hkeys(slot) >= 0_I8P)
+      if (hkeys(slot) == key) then
+         hvals(slot) = vid
+         return
+      endif
+      slot = slot + 1_I4P
+      if (slot > hcap) slot = 1_I4P
+   enddo
+   hkeys(slot) = key
+   hvals(slot) = vid
+   hused = hused + 1_I4P
+   endsubroutine edge_hash_insert
+
+   pure subroutine heapsort_tri_keys(skey, ftri, n)
+   !< In-place worst-case $O(n \log n)$ heapsort of triangle keys `skey(3, 1:n)` and payload `ftri(3, 1:n)`.
+   integer(I4P), intent(inout) :: skey(:,:), ftri(:,:)
+   integer(I4P), intent(in)    :: n
+   integer(I4P)                :: i, j, tk(3), tf(3)
+
+   do i = n / 2_I4P, 1_I4P, -1_I4P
+      call sift_down_tri(skey, ftri, i, n)
+   enddo
+   do j = n, 2_I4P, -1_I4P
+      tk = skey(:, 1) ; skey(:, 1) = skey(:, j) ; skey(:, j) = tk
+      tf = ftri(:, 1) ; ftri(:, 1) = ftri(:, j) ; ftri(:, j) = tf
+      call sift_down_tri(skey, ftri, 1_I4P, j - 1_I4P)
+   enddo
+   endsubroutine heapsort_tri_keys
+
+   pure subroutine sift_down_tri(skey, ftri, root_in, limit)
+   !< Sift down element `root_in` inside max-heap `1..limit`.
+   integer(I4P), intent(inout) :: skey(:,:), ftri(:,:)
+   integer(I4P), intent(in)    :: root_in, limit
+   integer(I4P)                :: root, child, tk(3), tf(3)
+
+   root = root_in
+   do
+      child = 2_I4P * root
+      if (child > limit) exit
+      if (child + 1_I4P <= limit) then
+         if (tri_key_lt(skey(:, child), skey(:, child + 1_I4P))) child = child + 1_I4P
+      endif
+      if (tri_key_lt(skey(:, root), skey(:, child))) then
+         tk = skey(:, root) ; skey(:, root) = skey(:, child) ; skey(:, child) = tk
+         tf = ftri(:, root) ; ftri(:, root) = ftri(:, child) ; ftri(:, child) = tf
+         root = child
+      else
+         exit
+      endif
+   enddo
+   endsubroutine sift_down_tri
+
+   pure function tri_key_lt(a, b) result(yes)
+   !< Lexicographical `<` on sorted 3-vertex triangle keys.
+   integer(I4P), intent(in) :: a(3), b(3)
+   logical                  :: yes
+
+   if (a(1) /= b(1)) then
+      yes = a(1) < b(1)
+   elseif (a(2) /= b(2)) then
+      yes = a(2) < b(2)
+   else
+      yes = a(3) < b(3)
+   endif
+   endfunction tri_key_lt
 
    subroutine finalize_extracted(iso, vb, nb, sb, tb, nv, nt, has_col, color_name)
    !< Trim buffers into `iso`, repair any zero gradient normals via incident facets, and update bounds.

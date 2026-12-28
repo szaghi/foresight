@@ -2568,3 +2568,14 @@ via weighted least-squares nodal gradients, and plot both an axis-aligned BVH sl
 <<< @/examples/snippets/cb_unstructured_slice-unst_slice.f90{fortran}
 
 <Plot name="cb_unstructured_slice" svg :width="820" :height="400" caption="Mixed-cell unstructured Taylor-Green vortex (hex | wedge | tet): Q-criterion slice and centerline probe" />
+
+### 3D unstructured Marching Tetrahedra isosurface and streamtubes
+
+Extract a watertight Marching Tetrahedra $Q$-criterion isosurface (`extract_unstructured`), trace 3D RK4 unstructured
+streamtubes (`trace_unstructured_streamlines_3d`, `streamlines_to_tubes`), and composite them over a vorticity slice in
+`scene3d_object` on a mixed hex/wedge/tet mesh. See
+[3D CFD & Rendering](/guide/cfd-3d#marching-cubes-and-marching-tetrahedra-3d-isosurfaces).
+
+<<< @/examples/snippets/cb_unstructured_3d-extract.f90{fortran}
+
+<Plot name="cb_unstructured_3d" png :width="1000" :height="680" caption="Headless 3D mixed-cell unstructured Taylor-Green Q-criterion isosurface, streamtubes, and axial slice" />

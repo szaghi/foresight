@@ -28,7 +28,7 @@ use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
 use foresight_streamlines, only : mesh_streamlines, mesh_streamlines_3d, seed_inflow_rake, streamline_set, &
                                   streamline3d_set, streamlines_to_tubes, trace_streamlines, trace_streamlines_3d, &
-                                  trace_streamlines_even
+                                  trace_streamlines_even, trace_unstructured_streamlines, trace_unstructured_streamlines_3d
 use foresight_surface, only : surface_object
 use foresight_unstructured, only : VTK_HEXAHEDRON, VTK_PYRAMID, VTK_QUAD, VTK_TETRA, VTK_TRIANGLE, VTK_WEDGE, &
                                    cell_type_is_2d, cell_type_nverts, unst_bvh_node, unst_field, &
@@ -124,6 +124,8 @@ public :: streamlines_to_tubes
 public :: trace_streamlines
 public :: trace_streamlines_3d
 public :: trace_streamlines_even
+public :: trace_unstructured_streamlines
+public :: trace_unstructured_streamlines_3d
 ! expose 3D AMR volume pooling, IRIS volume filters, slice revolution, and plane-to-mesh adapters
 public :: oblique_to_mesh
 public :: plane_to_mesh

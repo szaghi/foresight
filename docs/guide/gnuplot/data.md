@@ -101,10 +101,12 @@ characters are cut.
 
 ## Fields of a simulation
 
-A foresight extension, not gnuplot's: the fields of block-structured AMR, rectilinear, or curvilinear simulations read
-purely in Fortran via [HDFor](https://github.com/szaghi/HDFor) ([MOTIOn](https://github.com/szaghi/MOTIOn) XH5F v0/v1)
-or [VTKFortran](https://github.com/szaghi/VTKFortran) (`.vti`, `.vtr`, `.vts`, `.vtm`, `.vthb`, `.pvd`, `.vtkhdf`),
-built into every default build with no external C `libhdf5`. See [CFD Fields](/guide/mesh) and
+A foresight extension, not gnuplot's: the fields of block-structured AMR, rectilinear, curvilinear, or unstructured
+simulations read purely in Fortran via [HDFor](https://github.com/szaghi/HDFor) ([MOTIOn](https://github.com/szaghi/MOTIOn)
+XH5F v0/v1) or [VTKFortran](https://github.com/szaghi/VTKFortran) (`.vti`, `.vtr`, `.vts`, `.vtu`, `.pvtu`, `.vtm`,
+`.vthb`, `.pvd`, `.vtkhdf`), built into every default build with no external C `libhdf5`. Unstructured files (`.vtu`,
+`.pvtu`, VTKHDF `UnstructuredGrid`) auto-dispatch through the exact same `plot 'FILE' mesh ...` syntax for slices,
+contours, line probes, optical presets, and 2D streamlines. See [CFD Fields](/guide/mesh) and
 [Optical Flow Visualization](/guide/optical).
 
 ```gnuplot

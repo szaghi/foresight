@@ -2,10 +2,12 @@
 program foresight_unstructured_test
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use foresight, only : I4P, I8P, R8P, VTK_HEXAHEDRON, VTK_PYRAMID, VTK_QUAD, VTK_TETRA, VTK_TRIANGLE, VTK_WEDGE, &
-                      cell_to_point, eval_unstructured_field, is_unstructured_vtk, is_vtk_file, line_unstructured, &
-                      mesh_line, mesh_oblique_plane, mesh_plane, nodal_gradient, read_vtk_unstructured, &
-                      slice_oblique_unstructured, slice_unstructured, unstructured_mesh_object, write_pvd, &
-                      write_pvtu_unstructured, write_vtk_unstructured, write_vtk_unstructured_series
+                      cell_to_point, eval_unstructured_field, is_unstructured_vtk, is_vtk_file, isosurface_object, &
+                      line_unstructured, mesh_line, mesh_oblique_plane, mesh_plane, nodal_gradient, &
+                      read_vtk_unstructured, run_scene_dsl, scene3d_object, script_object, slice_oblique_unstructured, &
+                      slice_unstructured, streamline3d_set, streamline_set, streamlines_to_tubes, &
+                      trace_unstructured_streamlines, trace_unstructured_streamlines_3d, unstructured_mesh_object, &
+                      write_pvd, write_pvtu_unstructured, write_vtk_unstructured, write_vtk_unstructured_series
 use vtk_fortran_hdf5, only : is_hdf5_enabled
 
 implicit none
@@ -19,6 +21,7 @@ call test_tet_decomposition_conformity(failed)
 call test_metadata_and_validation(failed)
 call test_vtk_unstructured_io_roundtrip(failed)
 call test_unstructured_ops_mms_and_tg(failed)
+call test_unstructured_3d_streamlines_and_hooks(failed)
 
 if (failed > 0_I4P) then
    write(error_unit, '(A,I0,A)') 'foresight_unstructured_test: ', failed, ' failure(s)'
@@ -904,4 +907,242 @@ contains
       write(output_unit, '(A,Z16.16)') 'tg_slice_hash=', hbits
    endblock
    endsubroutine test_unstructured_ops_mms_and_tg
+
+   subroutine test_unstructured_3d_streamlines_and_hooks(nfail)
+   !< Test Marching Tetrahedra (analytic sphere + .vtp round-trip), boundary extraction, 2D/3D unstructured
+   !< streamlines + tubes, script `plot 'case.vtu' mesh ...`, and `scene { ... }` DSL on unstructured meshes.
+   use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
+   integer(I4P), intent(inout)    :: nfail
+   integer(I4P), parameter        :: NS = 24_I4P
+   type(unstructured_mesh_object) :: um, um2d
+   type(isosurface_object)        :: iso, iso_rt, bnd, tubes
+   type(streamline_set)           :: sl2d
+   type(streamline3d_set)         :: sl3d
+   type(scene3d_object)           :: sc
+   type(script_object)            :: scr
+   real(R8P), allocatable         :: xyz(:,:), phi(:), u(:), v(:), w(:), xyz2(:,:), u2(:), v2(:)
+   integer(I4P), allocatable      :: conn(:), cstart(:), ctypes(:), conn2(:), cstart2(:), ctypes2(:)
+   integer(I4P)                   :: np, nc, i, j, k, idx, vv(8), ios, u_io, fsize
+   integer(1), allocatable        :: raw_png(:)
+   real(R8P)                      :: x, y, z, r_err, n_err, c_err, rad, p(3), nexp(3), seeds2(2, 2), seeds3(3, 2)
+   real(R8P)                      :: end_err, exact_area
+   character(len=:), allocatable  :: msg, dsl
+   character(len=*), parameter    :: VTU_FILE  = 'foresight_unst_hook_test.vtu'
+   character(len=*), parameter    :: VTP_FILE  = 'foresight_unst_iso_test.vtp'
+   character(len=*), parameter    :: PNG_DSL   = 'foresight_unst_dsl_test.png'
+   character(len=*), parameter    :: PNG_SCR   = 'foresight_unst_scr_test.png'
+   character(len=*), parameter    :: PNG_DET   = 'foresight_unst_det_test.png'
+   logical                        :: exists
+
+   ! 1) Mixed hex/wedge/tet mesh on [-1.5, 1.5]^3 with analytic sphere phi = 1 - r^2
+   np = (NS + 1_I4P)**3
+   allocate(xyz(3, np), phi(np), u(np), v(np), w(np))
+   idx = 0_I4P
+   do k = 0_I4P, NS
+      do j = 0_I4P, NS
+         do i = 0_I4P, NS
+            idx = idx + 1_I4P
+            x = -1.5_R8P + 3.0_R8P * real(i, R8P) / real(NS, R8P)
+            y = -1.5_R8P + 3.0_R8P * real(j, R8P) / real(NS, R8P)
+            z = -1.5_R8P + 3.0_R8P * real(k, R8P) / real(NS, R8P)
+            xyz(:, idx) = [x, y, z]
+            phi(idx) = 1.0_R8P - (x * x + y * y + z * z)
+            u(idx)   = -y
+            v(idx)   =  x
+            w(idx)   =  0.5_R8P
+         enddo
+      enddo
+   enddo
+
+   nc = (8_I4P + 2_I4P * 8_I4P + 6_I4P * (NS - 16_I4P)) * NS * NS
+   allocate(ctypes(nc), cstart(nc + 1_I4P), conn(nc * 8_I4P))
+   nc = 0_I4P ; idx = 1_I4P
+   do k = 0_I4P, NS - 1_I4P
+      do j = 0_I4P, NS - 1_I4P
+         do i = 0_I4P, NS - 1_I4P
+            vv(1) = vid3(i,     j,     k,     NS, NS)
+            vv(2) = vid3(i + 1, j,     k,     NS, NS)
+            vv(3) = vid3(i + 1, j + 1, k,     NS, NS)
+            vv(4) = vid3(i,     j + 1, k,     NS, NS)
+            vv(5) = vid3(i,     j,     k + 1, NS, NS)
+            vv(6) = vid3(i + 1, j,     k + 1, NS, NS)
+            vv(7) = vid3(i + 1, j + 1, k + 1, NS, NS)
+            vv(8) = vid3(i,     j + 1, k + 1, NS, NS)
+            if (i < 8_I4P) then
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_HEXAHEDRON
+               conn(idx:idx + 7_I4P) = vv ; idx = idx + 8_I4P
+            elseif (i < 16_I4P) then
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_WEDGE
+               conn(idx:idx + 5_I4P) = [vv(1), vv(2), vv(3), vv(5), vv(6), vv(7)] ; idx = idx + 6_I4P
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_WEDGE
+               conn(idx:idx + 5_I4P) = [vv(1), vv(3), vv(4), vv(5), vv(7), vv(8)] ; idx = idx + 6_I4P
+            else
+               ! 6-tet Kuhn triangulation: every face diagonal matches min-vertex-ID (100% conforming with wedges)
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+               conn(idx:idx + 3_I4P) = [vv(1), vv(2), vv(3), vv(7)] ; idx = idx + 4_I4P
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+               conn(idx:idx + 3_I4P) = [vv(1), vv(2), vv(7), vv(6)] ; idx = idx + 4_I4P
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+               conn(idx:idx + 3_I4P) = [vv(1), vv(3), vv(4), vv(7)] ; idx = idx + 4_I4P
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+               conn(idx:idx + 3_I4P) = [vv(1), vv(4), vv(8), vv(7)] ; idx = idx + 4_I4P
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+               conn(idx:idx + 3_I4P) = [vv(1), vv(5), vv(6), vv(7)] ; idx = idx + 4_I4P
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+               conn(idx:idx + 3_I4P) = [vv(1), vv(5), vv(7), vv(8)] ; idx = idx + 4_I4P
+            endif
+         enddo
+      enddo
+   enddo
+   cstart(nc + 1_I4P) = idx
+   call um%init(xyz, conn(1:idx - 1_I4P), cstart, ctypes, iostat=ios, iomsg=msg)
+   call assert_true(ios == 0_I4P, 'sphere mixed mesh init', nfail)
+   call um%set_point_field('phi', phi, iostat=ios, iomsg=msg)
+   call um%set_point_field('u', u, iostat=ios, iomsg=msg)
+   call um%set_point_field('v', v, iostat=ios, iomsg=msg)
+   call um%set_point_field('w', w, iostat=ios, iomsg=msg)
+
+   ! Marching Tetrahedra on analytic sphere r = 1
+   call iso%extract_unstructured(um, 'phi', 0.0_R8P, ios, msg, color_expr='z', color_name='zcoord')
+   call assert_true(ios == 0_I4P .and. iso%n_vertices > 200_I4P .and. iso%n_triangles > 400_I4P, &
+                    'Marching Tetrahedra sphere extracted', nfail)
+   r_err = 0.0_R8P ; n_err = 0.0_R8P ; c_err = 0.0_R8P
+   do i = 1_I4P, iso%n_vertices
+      p = iso%vertices(:, i)
+      rad = sqrt(dot_product(p, p))
+      r_err = max(r_err, abs(rad - 1.0_R8P))
+      nexp = p / max(rad, 1.0e-30_R8P)
+      n_err = max(n_err, sqrt(sum((iso%normals(:, i) - nexp)**2)))
+      c_err = max(c_err, abs(iso%scalars(i) - p(3)))
+   enddo
+   write(output_unit, '(A,ES12.4,A,ES12.4,A,ES12.4)') 'mt_sphere_r_err=', r_err, ' n_err=', n_err, ' c_err=', c_err
+   call assert_true(r_err <= 1.5e-2_R8P, 'Marching Tetrahedra sphere radius error <= 1.5e-2', nfail)
+   call assert_true(n_err <= 2.0e-2_R8P, 'Marching Tetrahedra sphere normal error <= 2.0e-2', nfail)
+   call assert_true(c_err <= 1.0e-12_R8P, 'Marching Tetrahedra secondary scalar exact <= 1e-12', nfail)
+
+   ! .vtp round-trip
+   call iso%write_vtp(VTP_FILE, ios, msg)
+   call assert_true(ios == 0_I4P, 'Marching Tetrahedra write_vtp succeeds', nfail)
+   call iso_rt%read_vtp(VTP_FILE, ios, msg)
+   call assert_true(ios == 0_I4P .and. iso_rt%n_vertices == iso%n_vertices .and. &
+                    iso_rt%n_triangles == iso%n_triangles, 'Marching Tetrahedra read_vtp round-trip matches', nfail)
+
+   ! Exterior boundary extraction on [-1.5, 1.5]^3 (exact area = 6 * 3^2 = 54.0)
+   call bnd%extract_boundary(um, ios, msg, expr='phi')
+   exact_area = 6.0_R8P * 9.0_R8P
+   call assert_true(ios == 0_I4P .and. bnd%n_triangles == 12_I4P * NS * NS, &
+                    'extract_boundary exterior triangle count exact', nfail)
+   call assert_true(abs(bnd%area() - exact_area) <= 1.0e-11_R8P, &
+                    'extract_boundary surface area exact <= 1e-11', nfail)
+   call assert_true(allocated(bnd%scalars) .and. size(bnd%scalars, kind=I4P) == bnd%n_vertices, &
+                    'extract_boundary optional scalar evaluated', nfail)
+
+   ! 2D unstructured streamlines on mixed tri/quad mesh with linear velocity (u=1, v=0.5)
+   allocate(xyz2(3, 9), u2(9), v2(9))
+   idx = 0_I4P
+   do j = 0_I4P, 2_I4P
+      do i = 0_I4P, 2_I4P
+         idx = idx + 1_I4P
+         xyz2(:, idx) = [real(i, R8P), real(j, R8P), 0.0_R8P]
+         u2(idx) = 1.0_R8P
+         v2(idx) = 0.5_R8P
+      enddo
+   enddo
+   allocate(ctypes2(6), cstart2(7), conn2(22))
+   ! Left column: 2 quads; right column: 4 triangles
+   ctypes2 = [VTK_QUAD, VTK_QUAD, VTK_TRIANGLE, VTK_TRIANGLE, VTK_TRIANGLE, VTK_TRIANGLE]
+   cstart2 = [1_I4P, 5_I4P, 9_I4P, 12_I4P, 15_I4P, 18_I4P, 21_I4P]
+   conn2(1:20) = [1, 2, 5, 4,  4, 5, 8, 7,  2, 3, 6,  2, 6, 5,  5, 6, 9,  5, 9, 8]
+   call um2d%init(xyz2, conn2(1:20), cstart2, ctypes2, iostat=ios, iomsg=msg)
+   call um2d%set_point_field('u', u2, iostat=ios, iomsg=msg)
+   call um2d%set_point_field('v', v2, iostat=ios, iomsg=msg)
+   seeds2(:, 1) = [0.1_R8P, 0.2_R8P]
+   seeds2(:, 2) = [0.1_R8P, 0.8_R8P]
+   call trace_unstructured_streamlines(um2d, 'u', 'v', seeds2, sl2d, ios, msg, step=0.05_R8P, max_length=1.0_R8P)
+   call assert_true(ios == 0_I4P .and. sl2d%count == 2_I4P, 'trace_unstructured_streamlines 2D count', nfail)
+   if (sl2d%count == 2_I4P) then
+      i = sl2d%starts(1) + sl2d%lengths(1) - 1_I4P
+      end_err = hypot(sl2d%x(i) - (0.1_R8P + 1.0_R8P / sqrt(1.25_R8P)), &
+                      sl2d%y(i) - (0.2_R8P + 0.5_R8P / sqrt(1.25_R8P)))
+      call assert_true(end_err <= 1.0e-5_R8P, 'trace_unstructured_streamlines 2D analytic endpoint', nfail)
+   endif
+
+   ! 3D unstructured streamlines + streamtubes on helical flow (-y, x, 0.5)
+   seeds3(:, 1) = [0.6_R8P, 0.0_R8P, -0.8_R8P]
+   seeds3(:, 2) = [-0.6_R8P, 0.0_R8P, -0.8_R8P]
+   call trace_unstructured_streamlines_3d(um, 'u', 'v', 'w', seeds3, sl3d, ios, msg, step=0.04_R8P, max_length=2.5_R8P)
+   call assert_true(ios == 0_I4P .and. sl3d%count == 2_I4P .and. sl3d%length(1_I4P) > 1.5_R8P, &
+                    'trace_unstructured_streamlines_3d helical flow', nfail)
+   call streamlines_to_tubes(sl3d, 0.03_R8P, tubes, n_sides=8_I4P)
+   call assert_true(tubes%n_triangles > 100_I4P, 'unstructured streamlines_to_tubes builds mesh', nfail)
+
+   ! Write .vtu and test both `plot 'case.vtu' mesh ...` and `scene { ... }` DSL hooks
+   call write_vtk_unstructured(VTU_FILE, um, ios, msg)
+   call assert_true(ios == 0_I4P, 'write_vtk_unstructured for hook tests', nfail)
+
+   call scr%init(PNG_SCR)
+   call scr%run_text('set terminal png size 320,240'//new_line('a')// &
+                     'set output "'//PNG_SCR//'"'//new_line('a')// &
+                     'plot "'//VTU_FILE//'" mesh field "phi" slice z 0.0 points 64 with image', ios, msg)
+   call assert_true(ios == 0_I4P, 'script plot unstructured .vtu slice succeeds', nfail)
+   inquire(file=PNG_SCR, exist=exists, size=fsize)
+   call assert_true(exists .and. fsize > 100_I4P, 'script unstructured .vtu PNG non-empty', nfail)
+
+   dsl = 'scene {'//new_line('a')// &
+         '  size 240 180'//new_line('a')// &
+         '  camera pos 3.6 -3.2 2.4 focal 0 0 0 up 0 0 1 fov 32'//new_line('a')// &
+         '  isosurface mesh "'//VTU_FILE//'" field "phi" level 0.0 color_field "z" palette "viridis"'//new_line('a')// &
+         '  slice mesh "'//VTU_FILE//'" field "phi" axis z pos 0.0 palette "magma"'//new_line('a')// &
+         '  boundary mesh "'//VTU_FILE//'" color "#808080"'//new_line('a')// &
+         '  output "'//PNG_DSL//'"'//new_line('a')// &
+         '}'
+   call run_scene_dsl(dsl, ios, msg)
+   call assert_true(ios == 0_I4P, 'scene DSL unstructured isosurface+slice succeeds', nfail)
+   inquire(file=PNG_DSL, exist=exists, size=fsize)
+   call assert_true(exists .and. fsize > 100_I4P, 'scene DSL unstructured PNG non-empty', nfail)
+
+   ! Deterministic hash of rendered unstructured 3D scene PNG (checked 1T vs 8T)
+   call sc%init(width=240_I4P, height=180_I4P, background='#f6f7f9', ssao=.true.)
+   call sc%set_camera([3.6_R8P, -3.2_R8P, 2.4_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=32.0_R8P)
+   call sc%add_isosurface(iso, palette='viridis')
+   call sc%add_isosurface(tubes, palette='magma')
+   call sc%save(PNG_DET, ios, msg)
+   call assert_true(ios == 0_I4P, 'scene3d unstructured render succeeds', nfail)
+   inquire(file=PNG_DET, exist=exists, size=fsize)
+   if (exists .and. fsize > 8_I4P) then
+      allocate(raw_png(fsize))
+      open(newunit=u_io, file=PNG_DET, access='stream', form='unformatted', status='old', action='read')
+      read(u_io) raw_png
+      close(u_io)
+      block
+         integer(I8P) :: phash
+         phash = 1469598103934665603_I8P
+         do i = 1_I4P, fsize
+            phash = ieor(phash, int(iand(int(raw_png(i), I4P), 255_I4P), I8P)) * 1099511628211_I8P
+         enddo
+         write(output_unit, '(A,Z16.16)') 'unst_render_png_hash=', phash
+      endblock
+   else
+      call assert_true(.false., 'scene3d unstructured PNG exists', nfail)
+   endif
+
+   ! Clean temporary test files
+   call remove_tmp(VTU_FILE)
+   call remove_tmp(VTP_FILE)
+   call remove_tmp(PNG_DSL)
+   call remove_tmp(PNG_SCR)
+   call remove_tmp(PNG_DET)
+   endsubroutine test_unstructured_3d_streamlines_and_hooks
+
+   subroutine remove_tmp(path)
+   character(len=*), intent(in) :: path
+   integer(I4P)                 :: u, ios
+   logical                      :: ex
+
+   inquire(file=path, exist=ex)
+   if (ex) then
+      open(newunit=u, file=path, status='old', iostat=ios)
+      if (ios == 0_I4P) close(u, status='delete', iostat=ios)
+   endif
+   endsubroutine remove_tmp
 endprogram foresight_unstructured_test

@@ -16,6 +16,8 @@ use foresight_mesh, only : mesh_block, mesh_object
 use foresight_mesh_fields, only : field_expression, slice_field
 use foresight_mesh_slice, only : find_cell, mesh_plane
 use foresight_surface, only : surface_object
+use foresight_unstructured, only : unstructured_mesh_object
+use foresight_unstructured_ops, only : eval_unstructured_field
 use penf, only : I4P, R8P
 
 implicit none
@@ -29,6 +31,8 @@ public :: streamlines_to_tubes
 public :: trace_streamlines
 public :: trace_streamlines_3d
 public :: trace_streamlines_even
+public :: trace_unstructured_streamlines
+public :: trace_unstructured_streamlines_3d
 
 type :: streamline_set
    !< Collection of 2D streamlines stored as NaN-separated `(x, y)` arrays ready for `fig%plot`.
@@ -1532,5 +1536,305 @@ contains
 
    call tube_mesh%set_mesh(verts(:, 1:iv), tris(:, 1:it), normals=norms(:, 1:iv), scalars=scals(1:iv), scalar_name=sname)
    endsubroutine streamlines_to_tubes
+
+   subroutine trace_unstructured_streamlines(mesh, u_expr, v_expr, seeds, lines, iostat, iomsg, direction, step, &
+                                             max_steps, max_length, min_speed, append)
+   !< Integrate 2D streamlines directly on a 2D `unstructured_mesh_object` using BVH-accelerated arc-length RK4.
+   type(unstructured_mesh_object), intent(in)           :: mesh           !< 2D unstructured mesh.
+   character(len=*),               intent(in)           :: u_expr, v_expr !< Velocity expressions.
+   real(R8P),                      intent(in)           :: seeds(:,:)     !< Seed positions `(2, n_seeds)`.
+   type(streamline_set),           intent(inout)        :: lines          !< Output 2D streamlines.
+   integer(I4P),                   intent(out)          :: iostat         !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg          !< Error message.
+   character(len=*),               intent(in), optional :: direction      !< `'forward'`, `'backward'`, or `'both'`.
+   real(R8P),                      intent(in), optional :: step           !< RK4 arc-length step.
+   integer(I4P),                   intent(in), optional :: max_steps      !< Max steps per branch (default 4000).
+   real(R8P),                      intent(in), optional :: max_length     !< Max arc length per branch.
+   real(R8P),                      intent(in), optional :: min_speed      !< Stagnation threshold (default 1e-12).
+   logical,                        intent(in), optional :: append         !< Append to `lines` (default `.false.`).
+   real(R8P), allocatable                               :: uvals(:), vvals(:), fx(:), fy(:), bx(:), by(:), cx(:), cy(:)
+   real(R8P)                                            :: lo(3), hi(3), diag, ds, max_len, vmin
+   integer(I4P)                                         :: nmax, s, dir_mode, nf, nb, nt
+   logical                                              :: do_append
+
+   iostat = 0_I4P
+   iomsg = ''
+   do_append = .false.
+   if (present(append)) do_append = append
+   if (.not. do_append) call lines%clear()
+
+   if (mesh%n_cells < 1_I4P) then
+      iostat = 1_I4P ; iomsg = 'trace_unstructured_streamlines: mesh is empty' ; return
+   endif
+   if (.not. mesh%is_2d) then
+      iostat = 1_I4P ; iomsg = 'trace_unstructured_streamlines: requires a 2D unstructured mesh' ; return
+   endif
+
+   call eval_unstructured_field(mesh, u_expr, uvals, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call eval_unstructured_field(mesh, v_expr, vvals, iostat, iomsg) ; if (iostat /= 0_I4P) return
+
+   call mesh%bounds(lo, hi)
+   diag = hypot(hi(1) - lo(1), hi(2) - lo(2))
+   ds = diag / max(4.0_R8P * sqrt(real(mesh%n_cells, R8P)), 64.0_R8P)
+   if (present(step)) then
+      if (step > 0.0_R8P) ds = step
+   endif
+   nmax = 4000_I4P ; if (present(max_steps)) nmax = max(max_steps, 1_I4P)
+   max_len = 4.0_R8P * diag ; if (present(max_length)) max_len = max(max_length, ds)
+   vmin = 1.0e-12_R8P ; if (present(min_speed)) vmin = max(min_speed, 0.0_R8P)
+
+   dir_mode = 1_I4P
+   if (present(direction)) then
+      select case (trim(adjustl(direction)))
+      case ('backward', 'back', 'BACKWARD') ; dir_mode = -1_I4P
+      case ('both', 'bidirectional', 'BOTH') ; dir_mode = 0_I4P
+      case default                           ; dir_mode = 1_I4P
+      endselect
+   endif
+
+   allocate(fx(nmax + 1_I4P), fy(nmax + 1_I4P), bx(nmax + 1_I4P), by(nmax + 1_I4P))
+   do s = 1_I4P, size(seeds, 2, kind=I4P)
+      if (dir_mode == 1_I4P) then
+         call integrate_unst_2d(1.0_R8P, seeds(1, s), seeds(2, s), fx, fy, nf)
+         if (nf >= 2_I4P) call lines%append_line(fx(1:nf), fy(1:nf))
+      elseif (dir_mode == -1_I4P) then
+         call integrate_unst_2d(-1.0_R8P, seeds(1, s), seeds(2, s), bx, by, nb)
+         if (nb >= 2_I4P) call lines%append_line(bx(nb:1:-1), by(nb:1:-1))
+      else
+         call integrate_unst_2d(-1.0_R8P, seeds(1, s), seeds(2, s), bx, by, nb)
+         call integrate_unst_2d(1.0_R8P, seeds(1, s), seeds(2, s), fx, fy, nf)
+         if (nb > 0_I4P .and. nf > 0_I4P) then
+            nt = nb + nf - 1_I4P
+            if (nt >= 2_I4P) then
+               allocate(cx(nt), cy(nt))
+               cx(1:nb) = bx(nb:1:-1) ; cy(1:nb) = by(nb:1:-1)
+               if (nf > 1_I4P) then
+                  cx(nb + 1_I4P:nt) = fx(2:nf) ; cy(nb + 1_I4P:nt) = fy(2:nf)
+               endif
+               call lines%append_line(cx, cy)
+               deallocate(cx, cy)
+            endif
+         endif
+      endif
+   enddo
+   call lines%trim_arrays()
+   contains
+      subroutine sample_unst_vel2(x, y, vx, vy, spd, ok)
+      real(R8P), intent(in)  :: x, y
+      real(R8P), intent(out) :: vx, vy, spd
+      logical,   intent(out) :: ok
+      integer(I4P)           :: cid, nw, cs, k, vid
+      real(R8P)              :: w(8)
+
+      ok = .false. ; vx = 0.0_R8P ; vy = 0.0_R8P ; spd = 0.0_R8P
+      if (.not. ieee_is_finite(x) .or. .not. ieee_is_finite(y)) return
+      call mesh%locate_point([x, y, 0.0_R8P], cid, w, nw)
+      if (cid == 0_I4P) return
+      cs = mesh%cell_start(cid)
+      do k = 1_I4P, nw
+         vid = mesh%conn(cs + k - 1_I4P)
+         vx = vx + w(k) * uvals(vid)
+         vy = vy + w(k) * vvals(vid)
+      enddo
+      if (.not. ieee_is_finite(vx) .or. .not. ieee_is_finite(vy)) return
+      spd = hypot(vx, vy)
+      ok = .true.
+      endsubroutine sample_unst_vel2
+
+      subroutine integrate_unst_2d(sgn, x0, y0, ox, oy, nout)
+      real(R8P),    intent(in)  :: sgn, x0, y0
+      real(R8P),    intent(out) :: ox(:), oy(:)
+      integer(I4P), intent(out) :: nout
+      real(R8P)                 :: x, y, xn, yn, k1x, k1y, k2x, k2y, k3x, k3y, k4x, k4y, dx, dy
+      real(R8P)                 :: spd, arc, step_len, rem
+      integer(I4P)              :: it
+      logical                   :: ok
+
+      nout = 0_I4P ; x = x0 ; y = y0
+      call sample_unst_vel2(x, y, k1x, k1y, spd, ok)
+      if (.not. ok .or. spd <= vmin) return
+      nout = 1_I4P ; ox(1) = x ; oy(1) = y ; arc = 0.0_R8P
+      do it = 1_I4P, nmax
+         rem = max_len - arc
+         if (rem <= 1.0e-12_R8P * ds) exit
+         step_len = min(ds, rem)
+         call sample_unst_vel2(x, y, k1x, k1y, spd, ok)
+         if (.not. ok .or. spd <= vmin) exit
+         k1x = sgn * k1x / spd ; k1y = sgn * k1y / spd
+
+         call sample_unst_vel2(x + 0.5_R8P * step_len * k1x, y + 0.5_R8P * step_len * k1y, k2x, k2y, spd, ok)
+         if (.not. ok .or. spd <= vmin) exit
+         k2x = sgn * k2x / spd ; k2y = sgn * k2y / spd
+
+         call sample_unst_vel2(x + 0.5_R8P * step_len * k2x, y + 0.5_R8P * step_len * k2y, k3x, k3y, spd, ok)
+         if (.not. ok .or. spd <= vmin) exit
+         k3x = sgn * k3x / spd ; k3y = sgn * k3y / spd
+
+         call sample_unst_vel2(x + step_len * k3x, y + step_len * k3y, k4x, k4y, spd, ok)
+         if (.not. ok .or. spd <= vmin) exit
+         k4x = sgn * k4x / spd ; k4y = sgn * k4y / spd
+
+         dx = (step_len / 6.0_R8P) * (k1x + 2.0_R8P * k2x + 2.0_R8P * k3x + k4x)
+         dy = (step_len / 6.0_R8P) * (k1y + 2.0_R8P * k2y + 2.0_R8P * k3y + k4y)
+         xn = x + dx ; yn = y + dy
+         call sample_unst_vel2(xn, yn, k1x, k1y, spd, ok)
+         if (.not. ok) exit
+         x = xn ; y = yn ; arc = arc + hypot(dx, dy)
+         nout = nout + 1_I4P ; ox(nout) = x ; oy(nout) = y
+         if (spd <= vmin) exit
+      enddo
+      endsubroutine integrate_unst_2d
+   endsubroutine trace_unstructured_streamlines
+
+   subroutine trace_unstructured_streamlines_3d(mesh, u_expr, v_expr, w_expr, seeds, lines, iostat, iomsg, direction, &
+                                                step, max_steps, max_length, min_speed, body, body_skin, append)
+   !< Integrate 3D streamlines directly on a 3D `unstructured_mesh_object` using BVH-accelerated arc-length RK4.
+   !< Output `streamline3d_set` can be passed straight into `streamlines_to_tubes`.
+   type(unstructured_mesh_object), intent(in)           :: mesh                   !< 3D unstructured mesh.
+   character(len=*),               intent(in)           :: u_expr, v_expr, w_expr !< Velocity field expressions.
+   real(R8P),                      intent(in)           :: seeds(:,:)             !< Seed positions `(3, n_seeds)`.
+   type(streamline3d_set),         intent(inout)        :: lines                  !< Output 3D streamlines.
+   integer(I4P),                   intent(out)          :: iostat                 !< 0 on success.
+   character(len=:), allocatable,  intent(out)          :: iomsg                  !< Error message.
+   character(len=*),               intent(in), optional :: direction              !< `'forward'`, `'backward'`, `'both'`.
+   real(R8P),                      intent(in), optional :: step                   !< RK4 arc-length step.
+   integer(I4P),                   intent(in), optional :: max_steps              !< Max steps per branch (default 4000).
+   real(R8P),                      intent(in), optional :: max_length             !< Max arc length per branch.
+   real(R8P),                      intent(in), optional :: min_speed              !< Stagnation threshold (default 1e-12).
+   type(surface_object),           intent(in), optional :: body                   !< Optional STL body for masking.
+   real(R8P),                      intent(in), optional :: body_skin              !< Body clearance (default 0).
+   logical,                        intent(in), optional :: append                 !< Append to `lines` (default `.false.`).
+   real(R8P), allocatable                               :: uvals(:), vvals(:), wvals(:)
+   real(R8P), allocatable                               :: fp(:,:), fs(:), bp(:,:), bs(:), cp(:,:), cs(:)
+   real(R8P)                                            :: lo(3), hi(3), diag, ds, max_len, vmin, skin
+   integer(I4P)                                         :: nmax, s, dir_mode, nf, nbk, nt
+   logical                                              :: do_append, has_body
+
+   iostat = 0_I4P
+   iomsg = ''
+   do_append = .false.
+   if (present(append)) do_append = append
+   if (.not. do_append) call lines%clear()
+
+   if (mesh%n_cells < 1_I4P) then
+      iostat = 1_I4P ; iomsg = 'trace_unstructured_streamlines_3d: mesh is empty' ; return
+   endif
+   if (mesh%is_2d) then
+      iostat = 1_I4P ; iomsg = 'trace_unstructured_streamlines_3d: requires a 3D unstructured mesh' ; return
+   endif
+
+   call eval_unstructured_field(mesh, u_expr, uvals, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call eval_unstructured_field(mesh, v_expr, vvals, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call eval_unstructured_field(mesh, w_expr, wvals, iostat, iomsg) ; if (iostat /= 0_I4P) return
+
+   call mesh%bounds(lo, hi)
+   diag = sqrt(sum((hi - lo)**2))
+   ds = diag / max(4.0_R8P * (real(mesh%n_cells, R8P)**(1.0_R8P / 3.0_R8P)), 64.0_R8P)
+   if (present(step)) then
+      if (step > 0.0_R8P) ds = max(step, 1.0e-9_R8P * diag)
+   endif
+   nmax = 4000_I4P ; if (present(max_steps)) nmax = max(max_steps, 1_I4P)
+   max_len = 4.0_R8P * diag ; if (present(max_length)) max_len = max(max_length, ds)
+   vmin = 1.0e-12_R8P ; if (present(min_speed)) vmin = max(min_speed, 0.0_R8P)
+   has_body = present(body)
+   skin = 0.0_R8P ; if (present(body_skin)) skin = max(body_skin, 0.0_R8P)
+
+   dir_mode = 1_I4P
+   if (present(direction)) then
+      select case (trim(adjustl(direction)))
+      case ('backward', 'back', 'BACKWARD') ; dir_mode = -1_I4P
+      case ('both', 'bidirectional', 'BOTH') ; dir_mode = 0_I4P
+      case default                           ; dir_mode = 1_I4P
+      endselect
+   endif
+
+   allocate(fp(3, nmax + 1_I4P), fs(nmax + 1_I4P))
+   allocate(bp(3, nmax + 1_I4P), bs(nmax + 1_I4P))
+   allocate(cp(3, 2_I4P * nmax + 2_I4P), cs(2_I4P * nmax + 2_I4P))
+
+   do s = 1_I4P, size(seeds, 2, kind=I4P)
+      if (dir_mode == 1_I4P) then
+         call integrate_unst_3d(1.0_R8P, seeds(:, s), fp, fs, nf)
+         if (nf >= 2_I4P) call lines%append_line(fp(:, 1:nf), fs(1:nf))
+      elseif (dir_mode == -1_I4P) then
+         call integrate_unst_3d(-1.0_R8P, seeds(:, s), bp, bs, nbk)
+         if (nbk >= 2_I4P) call lines%append_line(bp(:, nbk:1:-1), bs(nbk:1:-1))
+      else
+         call integrate_unst_3d(-1.0_R8P, seeds(:, s), bp, bs, nbk)
+         call integrate_unst_3d(1.0_R8P, seeds(:, s), fp, fs, nf)
+         nt = 0_I4P
+         if (nbk >= 1_I4P) then
+            cp(:, 1:nbk) = bp(:, nbk:1:-1) ; cs(1:nbk) = bs(nbk:1:-1) ; nt = nbk
+         endif
+         if (nf >= 2_I4P) then
+            if (nt > 0_I4P) then
+               cp(:, nt + 1_I4P:nt + nf - 1_I4P) = fp(:, 2:nf) ; cs(nt + 1_I4P:nt + nf - 1_I4P) = fs(2:nf)
+               nt = nt + nf - 1_I4P
+            else
+               cp(:, 1:nf) = fp(:, 1:nf) ; cs(1:nf) = fs(1:nf) ; nt = nf
+            endif
+         endif
+         if (nt >= 2_I4P) call lines%append_line(cp(:, 1:nt), cs(1:nt))
+      endif
+   enddo
+   call lines%trim_arrays()
+   contains
+      subroutine sample_unst_vel3(p, vel, spd, ok)
+      real(R8P), intent(in)  :: p(3)
+      real(R8P), intent(out) :: vel(3), spd
+      logical,   intent(out) :: ok
+      integer(I4P)           :: cid, nw, cs, k, vid
+      real(R8P)              :: w(8)
+
+      ok = .false. ; vel = 0.0_R8P ; spd = 0.0_R8P
+      if (any(.not. ieee_is_finite(p))) return
+      if (has_body) then
+         if (all(p >= body%lo - skin) .and. all(p <= body%hi + skin)) then
+            if (body%signed_distance(p) <= skin) return
+         endif
+      endif
+      call mesh%locate_point(p, cid, w, nw)
+      if (cid == 0_I4P) return
+      cs = mesh%cell_start(cid)
+      do k = 1_I4P, nw
+         vid = mesh%conn(cs + k - 1_I4P)
+         vel(1) = vel(1) + w(k) * uvals(vid)
+         vel(2) = vel(2) + w(k) * vvals(vid)
+         vel(3) = vel(3) + w(k) * wvals(vid)
+      enddo
+      if (any(.not. ieee_is_finite(vel))) return
+      spd = sqrt(dot_product(vel, vel))
+      ok = .true.
+      endsubroutine sample_unst_vel3
+
+      subroutine integrate_unst_3d(sgn, seed, op, os, nout)
+      real(R8P),    intent(in)  :: sgn, seed(3)
+      real(R8P),    intent(out) :: op(:,:), os(:)
+      integer(I4P), intent(out) :: nout
+      real(R8P)                 :: p(3), k1(3), k2(3), k3(3), k4(3), step_v(3), pn(3), spd, arc, step_len, rem
+      integer(I4P)              :: it
+      logical                   :: ok
+
+      nout = 0_I4P ; p = seed
+      call sample_unst_vel3(p, k1, spd, ok)
+      if (.not. ok .or. spd <= vmin) return
+      nout = 1_I4P ; op(:, 1) = p ; os(1) = spd ; arc = 0.0_R8P
+      do it = 1_I4P, nmax
+         rem = max_len - arc
+         if (rem <= 1.0e-12_R8P * ds) exit
+         step_len = min(ds, rem)
+         call sample_unst_vel3(p, k1, spd, ok) ; if (.not. ok .or. spd <= vmin) exit ; k1 = sgn * k1 / spd
+         call sample_unst_vel3(p + 0.5_R8P * step_len * k1, k2, spd, ok) ; if (.not. ok .or. spd <= vmin) exit ; k2 = sgn * k2 / spd
+         call sample_unst_vel3(p + 0.5_R8P * step_len * k2, k3, spd, ok) ; if (.not. ok .or. spd <= vmin) exit ; k3 = sgn * k3 / spd
+         call sample_unst_vel3(p + step_len * k3, k4, spd, ok) ; if (.not. ok .or. spd <= vmin) exit ; k4 = sgn * k4 / spd
+         step_v = (step_len / 6.0_R8P) * (k1 + 2.0_R8P * k2 + 2.0_R8P * k3 + k4)
+         pn = p + step_v
+         call sample_unst_vel3(pn, k1, spd, ok) ; if (.not. ok) exit
+         p = pn ; arc = arc + sqrt(dot_product(step_v, step_v))
+         nout = nout + 1_I4P ; op(:, nout) = p ; os(nout) = spd
+         if (spd <= vmin) exit
+      enddo
+      endsubroutine integrate_unst_3d
+   endsubroutine trace_unstructured_streamlines_3d
 
 endmodule foresight_streamlines

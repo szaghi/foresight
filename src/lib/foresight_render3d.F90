@@ -15,7 +15,7 @@ module foresight_render3d
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use foresight_figure, only : figure_object
 use foresight_format, only : int_str, real_from_decimal
-use foresight_io_vtk, only : is_vtk_file, read_vtk
+use foresight_io_vtk, only : is_unstructured_vtk, is_vtk_file, read_vtk, read_vtk_unstructured
 use foresight_isosurface, only : isosurface_object
 use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : slice_field, slice_oblique_field
@@ -24,6 +24,8 @@ use foresight_mesh_xh5f, only : STEP_LAST, xh5f_object
 use foresight_palette, only : gnuplot_color, palette_object, palette_words
 use foresight_png, only : png_write
 use foresight_surface, only : surface_object
+use foresight_unstructured, only : unstructured_mesh_object
+use foresight_unstructured_ops, only : slice_oblique_unstructured, slice_unstructured
 use foresight_volume, only : oblique_to_mesh, plane_to_mesh, volume_object
 use foresight_volume_render, only : raycast_volume_composite, transfer_function_object, volume_render_item
 use penf, only : I4P, R4P, R8P
@@ -1048,6 +1050,7 @@ contains
    !< - `isosurface mesh 'file' field 'expr' level L [color_field 'cexpr'] [palette 'viridis'] [clim LO,HI] [color '#hex']`
    !< - `slice mesh 'file' field 'expr' axis x|y|z pos P [palette 'magma'] [clim LO,HI]`
    !< - `oblique mesh 'file' field 'expr' origin X,Y,Z normal NX,NY,NZ [palette 'magma'] [clim LO,HI]`
+   !< - `boundary mesh 'file' [field 'expr'] [palette 'viridis'] [clim LO,HI] [color '#hex'] [specular S]`
    !< - `volume mesh 'file' field 'expr' [palette 'magma'] [spacing S] [step DS] [cutaway [ANG]] [linear]`
    !< - `output 'scene.png'`
    character(len=*),              intent(in)           :: body          !< Full `scene { ... }` or inner statements.
@@ -1065,6 +1068,7 @@ contains
    type(surface_object)                       :: surf
    type(isosurface_object)                    :: iso
    type(mesh_object)                          :: mesh
+   type(unstructured_mesh_object)             :: umesh
    type(mesh_plane)                           :: mpl
    type(mesh_oblique_plane)                   :: opl
    type(volume_object)                        :: dvol
@@ -1225,11 +1229,52 @@ contains
             endselect
             if (iostat /= 0_I4P) return
          enddo
-         call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         if (has_cfield) then
-            call iso%extract_mesh(mesh, fexpr, lvl, iostat, iomsg, color_expr=cexpr)
+         if (is_unstructured_vtk(path)) then
+            call read_vtk_unstructured(path, umesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+            if (has_cfield) then
+               call iso%extract_unstructured(umesh, fexpr, lvl, iostat, iomsg, color_expr=cexpr)
+            else
+               call iso%extract_unstructured(umesh, fexpr, lvl, iostat, iomsg)
+            endif
          else
-            call iso%extract_mesh(mesh, fexpr, lvl, iostat, iomsg)
+            call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+            if (has_cfield) then
+               call iso%extract_mesh(mesh, fexpr, lvl, iostat, iomsg, color_expr=cexpr)
+            else
+               call iso%extract_mesh(mesh, fexpr, lvl, iostat, iomsg)
+            endif
+         endif
+         if (iostat /= 0_I4P) return
+         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc)
+
+      case ('boundary')
+         path = '' ; fexpr = ''
+         has_col = .false. ; has_pal = .false. ; has_clim = .false. ; has_cfield = .false.
+         col = '#5a5a5a' ; pal = 'viridis' ; spc = 0.25_R8P ; clim = [0.0_R8P, 1.0_R8P]
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('mesh')     ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('field')    ; fexpr = trim(words(min(i + 1_I4P, nw))) ; has_cfield = .true. ; i = i + 2_I4P
+            case ('palette')  ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
+            case ('color')    ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
+            case ('specular') ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('clim')
+               clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               has_clim = .true. ; i = i + 3_I4P
+            case default ; i = i + 1_I4P
+            endselect
+            if (iostat /= 0_I4P) return
+         enddo
+         if (len_trim(path) == 0) then
+            iostat = 1_I4P ; iomsg = 'scene: boundary expects mesh path' ; return
+         endif
+         call read_vtk_unstructured(path, umesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+         if (has_cfield) then
+            call iso%extract_boundary(umesh, iostat, iomsg, expr=fexpr)
+         else
+            call iso%extract_boundary(umesh, iostat, iomsg)
          endif
          if (iostat /= 0_I4P) return
          call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc)
@@ -1258,8 +1303,13 @@ contains
             endselect
             if (iostat /= 0_I4P) return
          enddo
-         call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         call slice_field(mesh, fexpr, mpl, normal=ax, position=spos, iostat=iostat, iomsg=iomsg)
+         if (is_unstructured_vtk(path)) then
+            call read_vtk_unstructured(path, umesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+            call slice_unstructured(umesh, fexpr, mpl, normal=ax, position=spos, iostat=iostat, iomsg=iomsg)
+         else
+            call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+            call slice_field(mesh, fexpr, mpl, normal=ax, position=spos, iostat=iostat, iomsg=iomsg)
+         endif
          if (iostat /= 0_I4P) return
          if (has_clim) then
             call sc%add_plane(mpl, palette=pal, clim=clim)
@@ -1287,8 +1337,13 @@ contains
             endselect
             if (iostat /= 0_I4P) return
          enddo
-         call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         call slice_oblique_field(mesh, fexpr, orig, norm, opl, iostat, iomsg)
+         if (is_unstructured_vtk(path)) then
+            call read_vtk_unstructured(path, umesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+            call slice_oblique_unstructured(umesh, fexpr, opl, origin=orig, normal=norm, iostat=iostat, iomsg=iomsg)
+         else
+            call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+            call slice_oblique_field(mesh, fexpr, orig, norm, opl, iostat, iomsg)
+         endif
          if (iostat /= 0_I4P) return
          if (has_clim) then
             call sc%add_oblique(opl, palette=pal, clim=clim)
