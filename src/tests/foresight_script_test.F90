@@ -45,7 +45,7 @@ integer(I8P)                  :: start_count                               !< Cl
 integer(I8P)                  :: end_count                                 !< Clock at its end.
 integer(I8P)                  :: count_rate                                !< Clock ticks per second.
 integer(I4P)                  :: i                                         !< Counter.
-logical                       :: test_passed(336)                           !< Per-check outcome.
+logical                       :: test_passed(337)                           !< Per-check outcome.
 real(R8P)                     :: xmin                                      !< Data extent start.
 real(R8P)                     :: xmax                                      !< Data extent end.
 real(R8P)                     :: ymin(2)                                   !< Data extent bottoms.
@@ -8349,6 +8349,7 @@ call check_compression
 call check_expression_host
 call check_interpreter_state
 call check_dash_tables
+call check_cached_load_markdown
 
 if (all(test_passed)) call cleanup_outputs
 write(output_unit, '(A,250L2)') 'foresight_script checks:', test_passed
@@ -10042,6 +10043,40 @@ contains
    open(newunit=unit, file=svg)
    close(unit, status='delete')
    endsubroutine check_dash_tables
+
+   subroutine check_cached_load_markdown
+   !< Check 337: `cached_load` keeps `keep_text=.false.` and `keep_text=.true.` entries separate for Markdown tables
+   !< (Fortran `.or.` binds tighter than `.neqv.`, so an unparenthesized key check hit the text-less entry and dropped
+   !< labels on the second clause of `plot 'runs.md' ..., 'runs.md' ...:(strcol('case')) with labels`).
+   character(len=*), parameter   :: md_file = 'foresight_script_test_cache.md'  !< Temporary Markdown table.
+   character(len=*), parameter   :: svg     = 'foresight_script_test_cache.svg' !< Temporary SVG output.
+   type(script_object)           :: scr   !< Interpreter.
+   character(len=:), allocatable :: page  !< Rendered SVG.
+   character(len=:), allocatable :: msg   !< Error message.
+   integer(I4P)                  :: ios   !< Status.
+   integer(I4P)                  :: u     !< File unit.
+
+   open(newunit=u, file=md_file, status='replace', action='write')
+   write(u, '(A)') '| case | cells | error |'
+   write(u, '(A)') '| --- | --: | --: |'
+   write(u, '(A)') '| coarse | 1000 | 3.2e-2 |'
+   write(u, '(A)') '| medium | 8000 | 8.1e-3 |'
+   write(u, '(A)') '| fine | 64000 | 2.0e-3 |'
+   write(u, '(A)') '| finest | 512000 | 5.1e-4 |'
+   close(u)
+   call scr%init(svg)
+   call scr%run_text("set terminal svg size 560,320; set output '"//svg//"'; "// &
+                     "plot '"//md_file//"' using 'cells':'error' with linespoints, "// &
+                     "'"//md_file//"' using 'cells':'error':(strcol('case')) with labels notitle", ios, msg)
+   page = read_text(svg)
+   test_passed(337) = ios == 0_I4P .and. index(page, '>coarse</text>') > 0 .and. index(page, '>medium</text>') > 0 .and. &
+                      index(page, '>fine</text>') > 0 .and. index(page, '>finest</text>') > 0
+   if (.not. test_passed(337)) write(error_unit, '(A)') 'check 337: cached_load keep_text key for Markdown tables'
+   open(newunit=u, file=md_file)
+   close(u, status='delete')
+   open(newunit=u, file=svg)
+   close(u, status='delete')
+   endsubroutine check_cached_load_markdown
 
    function text_x(page, text) result(x)
    !< The x of the first `<text ...>TEXT</text>` of the SVG `page`, -1 if none.

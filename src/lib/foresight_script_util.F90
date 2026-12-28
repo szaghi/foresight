@@ -921,7 +921,7 @@ contains
          associate(e => data_cache(k))
             if (.not. allocated(e%file)) cycle
             if (e%file /= file .or. e%separator /= separator .or. e%missing /= missing .or. e%comments /= comments) cycle
-            if (e%keep_text .neqv. kt .or. e%markdown .neqv. markdown .or. e%skip /= sk) cycle
+            if ((e%keep_text .neqv. kt) .or. (e%markdown .neqv. markdown) .or. e%skip /= sk) cycle
             if (any(e%fp /= fp)) cycle
             data = e%data
             e%used = data_cache_clock
