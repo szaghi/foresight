@@ -4,6 +4,119 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.27.0] — 2026-12-28
+### Added
+- **figure**: Draw a figure on a device given by the caller
+
+- **api**: Add solver-safe error mode on figure_object and default fallbacks on backend_object
+
+- **mesh**: Switch XH5F I/O to pure-Fortran HDFor with v1 header and native find_step
+
+- **io**: Add VTK XML and VTKHDF mesh adapters and curvilinear node storage
+
+- **surface**: Add pure-Fortran STL and .loop surface loader with BVH distance and masks
+
+- **mesh**: Velocity-gradient operators (Q, lambda2, Omega, curl, div) and macros
+
+- **mesh**: 3D AMR line-of-sight integration and even/odd symmetry mirroring
+
+- **optical**: Customizable shadowgraph, schlieren, interferogram, and image filters
+
+- **png**: Add standalone pure-Fortran PNG backend with AA rasterization and compiled-in fonts
+
+- **mesh**: Add 2D AMR RK4 streamlines with clustered inflow and Jobard-Lefer wake seeding
+
+- **figure**: Add publication 2D CFD plate composition and IRIS 2D verification harness
+
+- **cfd3d**: Marching Cubes isosurfaces with normals, scalar coloring, and .vtp export
+
+- **cfd3d**: Oblique slices, 3D streamtubes, AMR volume pooling, and revolution
+
+- **render3d**: Headless OpenMP Z-buffer mesh rasterizer with Blinn-Phong and SSAO
+
+- **render3d**: Direct volume raycaster with Z-buffer interop and wedge cutaway
+
+- **batch**: Time-series, camera orbit, and animation frame pipeline
+
+- **mpi,watch**: Optional MPI batch runner and HDFor SWMR live watching
+
+- **unstructured**: Add unstructured_mesh_object with VTK cell types and flat AABB BVH
+
+- **vtk**: Pure-Fortran .vtu, .pvtu, and VTKHDF UnstructuredGrid reader and writer
+
+- **unstructured**: Add BVH slicing, oblique cuts, line probes, and nodal vortex operators
+
+- **unstructured**: Add Marching Tetrahedra, boundary extraction, 2D/3D streamlines, and script/DSL hooks
+
+- **optical**: Add directional knife-edge, dark-field, and rainbow schlieren
+
+- **optical**: Extend shadowgraph tone curves and add finite-fringe interferograms
+
+
+### Changed
+- **core**: Decompose axes, script, and expression monoliths into sibling modules
+
+
+### Documentation
+- **gallery**: Headless 3D volume and Q-criterion figures from foresight
+
+- **release**: Batch CFD-HPC post-processor benchmark and gallery (G7)
+
+- **brand**: Rebrand FORESIGHT acronym and tagline for scientific plotting and CFD-HPC post-processing
+
+- **reference**: Fix stale claims and document full CFD-HPC, PNG, 3D, and batch APIs
+
+- **gallery**: Add ADAM/IRIS CFD-HPC showcases, unify gallery, and complete cookbook
+
+- **optical**: Write exhaustive optical flow visualization reference and update gallery
+
+- **tutorial**: Migrate /manual/paths to flat /tutorial/ hierarchy
+
+- **tutorial**: Add Tutorial 6 (2D CFD & optical flow) and Tutorial 7 (unstructured meshes)
+
+- **tutorial**: Add Tutorial 8 (3D CFD rendering) and Tutorial 9 (batch OpenMP & MPI HPC)
+
+
+### Fixed
+- **script**: A smoothed band before another item, with nvfortran
+
+- **sys**: A file saved again replaces the old one on Windows
+
+- **svg**: A scatter's SVG written in time linear in its points
+
+- **cairolatex**: Restore label placement check and gate JS/cairolatex in CI
+
+- **sys**: Harden sleep_ms, 64-bit binary file_bytes, and unique temp paths
+
+- **png,pdf**: Make base64 encoding stateless and grow PDF Type 3 font table dynamically
+
+- **tests**: Handle pow(10, log10(9.5)) 1-ULP tie in JS and Fortran format_powers tests
+
+- **tests**: Avoid nvfortran 26.9 fort1 SIGSEGV in foresight_device_test
+
+- **tests**: Keep foresight_device_test clear of nvfortran 26.9 fort1 ICE
+
+- **batch**: Pass cmdstat to execute_command_line so missing ffmpeg never aborts
+
+- **plates**: Clear inherited annotations inside plate_colorbar_pill
+
+- **script**: Parenthesize cached_load .neqv. key check
+
+
+### Performance
+- **buffer**: Add shared byte_buffer and eliminate O(N^2) string growth across backends and script
+
+- **sort,axes**: Share stable O(N log N) merge sort and preallocate O(N^2) geometry arrays
+
+- **mesh**: Windowed vectorized field evaluation and curvilinear block slicing
+
+- **omp**: OpenMP block and tile parallelism for CFD extraction and 3D rendering
+
+- **omp**: Avoid OpenMP micro-barriers on small slice blocks and env-gate speedup check
+
+- **script**: A run for its layout formats no number, plain decimals read without a READ
+
+
 ## [0.26.0] — 2026-12-16
 ### Added
 - **mesh**: Block-structured CFD data
