@@ -149,7 +149,7 @@ Modern Math) and drawn from the compiled-in math glyphs, in any label, title, ke
 '$t/\tau$'`, `plot f(x) title '$e^{-t/\tau}\cos\omega t$'`. The subset: math italic letters, Greek, sub- and
 superscripts and primes, `\frac`, `\sqrt`, `\left` ... `\right`, operators and relations with TeX's spacing, inline
 `\sum`, `\prod`, `\int`, accents (`\hat`, `\bar`, `\vec`, ...), `\mathrm`, `\mathbf`, operator names (`\sin`, ...)
-and spaces; no display style nor environments; see [path C](/manual/paths/c-paper/07-math-in-labels).
+and spaces; no display style nor environments; see [path C](/tutorial/03-papers-and-reports/07-math-in-labels).
 
 - The text around a formula stays enhanced text; in a text holding math `\$` is a dollar; a single `$` is a dollar.
   Automatic titles and `noenhanced` texts are never math.

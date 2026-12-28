@@ -14,11 +14,11 @@ hero:
       text: Quick start
       link: /guide/install
     - theme: alt
-      text: Tutorial
-      link: /manual/
+      text: Tutorials
+      link: /tutorial/
     - theme: alt
       text: Cookbook
-      link: /manual/cookbook
+      link: /tutorial/cookbook
     - theme: alt
       text: Reference
       link: /guide/features
@@ -49,7 +49,7 @@ features:
       height: 44
     title: Live monitoring
     details: foresight --watch re-renders while a running job appends to its logs; the page reloads itself and keeps your zoom, or follows the newest data. Over ssh, the text terminal redraws in place, in characters or Braille dots.
-    link: /manual/paths/b-monitoring/02-watching-the-run
+    link: /tutorial/02-live-monitoring/02-watching-the-run
     linkText: Watch a run
   - icon:
       light: /icons/paper.svg
@@ -58,7 +58,7 @@ features:
       height: 44
     title: Papers and reports
     details: PDF with embedded fonts and exact metrics, gnuplot's pdfcairo sizes and a paper theme; cairolatex pictures whose labels the paper's LaTeX sets; TeX math in labels, set as LaTeX sets it; reports with alternative texts, captions and Markdown tables, written and read back through BARUCH.
-    link: /manual/paths/c-paper/01-a-first-pdf
+    link: /tutorial/03-papers-and-reports/01-a-first-pdf
     linkText: Figures for a paper
   - icon:
       light: /icons/gnuplot.svg
@@ -76,7 +76,7 @@ features:
       height: 44
     title: Every 2D plot style
     details: Lines, steps, impulses, error bars and lines; boxes, histograms, box plots, candlesticks; filled curves and patterns; vectors, ellipses, polygons, labels; smooth splines, Bézier and kernel density; heatmaps and RGB images; polar plots, sectors, parallel axes and spider plots.
-    link: /manual/cookbook
+    link: /tutorial/cookbook
     linkText: The cookbook
   - icon:
       light: /icons/views3d.svg
@@ -171,7 +171,7 @@ const authors = [
 ## One run, one page
 
 <p class="fs-lead">This is a foresight page, live: zoom with the wheel, drag to pan, press <kbd>a</kbd> to come back. The
-<a href="./manual/paths/b-monitoring/01-a-dashboard">dashboard</a> of the solver run of path A, written by a ten-line gnuplot script.</p>
+<a href="./tutorial/02-live-monitoring/01-a-dashboard">dashboard</a> of the solver run of path A, written by a ten-line gnuplot script.</p>
 
 <Plot name="ch7" :width="900" :height="440" />
 
@@ -231,8 +231,8 @@ foresight = { git = "https://github.com/szaghi/foresight", branch = "master" }
 foresight --watch residuals.gp                # the script above, re-rendered while the solver writes run.dat
 ```
 
-<p class="fs-lead">The <a href="./manual/">learning paths</a> are the tutorial, from a first plot (path A) on by job;
-the <a href="./manual/cookbook">cookbook</a> has a recipe per plot, the <a href="./guide/features">reference</a> maps
+<p class="fs-lead">The <a href="./tutorial/">tutorials</a> walk step by step from a first plot to 3D CFD-HPC batch post-processing;
+the <a href="./tutorial/cookbook">cookbook</a> has a recipe per plot, the <a href="./guide/features">reference</a> maps
 every feature to its page, the <a href="./guide/install">installation</a> page has every option.</p>
 
 ## For papers and reports
@@ -240,7 +240,7 @@ every feature to its page, the <a href="./guide/install">installation</a> page h
 <p class="fs-lead">The same scripts write the figures of the paper: PDF at the size of a journal's column, its fonts
 embedded, math set as LaTeX sets it, or a LaTeX picture whose labels the paper itself sets
 (<a href="./paper/paper.pdf">an example paper</a>, built by the CI). A program writes its report around them, with
-alternative texts, captions and Markdown tables (<a href="./manual/paths/f-reports/report/report">a run report</a>).</p>
+alternative texts, captions and Markdown tables (<a href="./tutorial/03-papers-and-reports/report/report">a run report</a>).</p>
 
 <div class="fs-gallery">
   <Plot name="cb_math" svg :width="560" :height="320" caption="TeX math in the labels, set as LaTeX sets it (path C)" />
@@ -251,7 +251,7 @@ alternative texts, captions and Markdown tables (<a href="./manual/paths/f-repor
 
 ## Gallery
 
-<p class="fs-lead">A few of the plots and CFD-HPC visualizations foresight renders; the <a href="./guide/gallery">gallery</a> has all of them, by category, each with its recipe in the <a href="./manual/cookbook">cookbook</a>.</p>
+<p class="fs-lead">A few of the plots and CFD-HPC visualizations foresight renders; the <a href="./guide/gallery">gallery</a> has all of them, by category, each with its recipe in the <a href="./tutorial/cookbook">cookbook</a>.</p>
 
 ### Headless CFD-HPC post-processing (2D &amp; 3D)
 

@@ -50,7 +50,7 @@ and metric-Jacobian chain-rule derivatives (second-order accurate in physical sp
 
 <Plot name="cb_curvilinear_slice" svg :width="600" :height="500" />
 
-The curvilinear example is in the [cookbook](/manual/cookbook#curvilinear-block-slice-and-gradient).
+The curvilinear example is in the [cookbook](/tutorial/cookbook#curvilinear-block-slice-and-gradient).
 
 Every call returns `iostat`, 0 or 1 with the reason in `iomsg`: a field of the wrong shape, negative ghosts, a spacing
 that is not positive. `check` looks at the mesh as a whole: a block not given, two blocks of one name, two interiors that
@@ -91,7 +91,7 @@ call fig%save('cp.html')
 
 <Plot name="cb_mesh" svg :width="620" :height="520" />
 
-The whole program is in the [cookbook](/manual/cookbook#a-field-of-an-amr-mesh-from-a-solver). The cells inside an
+The whole program is in the [cookbook](/tutorial/cookbook#a-field-of-an-amr-mesh-from-a-solver). The cells inside an
 immersed body hold numbers that are no flow: they are under `body`, but they count in the automatic color range, so give
 `set_cbrange`. The units of x and y are equal unless `equal=.false.`.
 
@@ -104,7 +104,7 @@ The same on the files of a run, with no program: `mesh` after a file name in `pl
 <Plot name="../mesh/wedge" svg :width="720" :height="640" caption="the pressure past a wedge at Mach 1.96, computed by ADAM" />
 
 Its options are in [Fields of a simulation](gnuplot/data#fields-of-a-simulation), the steps in
-[D8. The fields of a simulation](/manual/paths/d-fields-3d/08-simulation-fields).
+[D8. The fields of a simulation](/tutorial/05-surfaces-and-splot/08-simulation-fields).
 
 A shadowgraph is the laplacian of the density. Three moments of a shock passing a wedge, figure 241 of Van Dyke's *An
 Album of Fluid Motion* computed by ADAM, from its files on up to 1708 blocks:
@@ -154,7 +154,7 @@ plot 'run-000008000-proc000000.h5' mesh ghosts 2 field 'laplacian(r)' los z mirr
 
 <Plot name="cb_los_schlieren" svg :width="620" :height="520" />
 
-The 3D AMR line-of-sight example is in the [cookbook](/manual/cookbook#line-of-sight-amr-schlieren-and-mirroring). For
+The 3D AMR line-of-sight example is in the [cookbook](/tutorial/cookbook#line-of-sight-amr-schlieren-and-mirroring). For
 customizable shadowgraph, schlieren, interferogram, and 2D image filters, see [Optical Flow Visualization](/guide/optical).
 
 ## Derived fields
@@ -190,7 +190,7 @@ macros can be defined with `mesh%set_macro('u', 'ru/r')` in Fortran or as string
 
 <Plot name="cb_q_criterion_slice" svg :width="600" :height="520" />
 
-The Taylor–Green $Q$-criterion example is in the [cookbook](/manual/cookbook#q-criterion-slice-of-a-3d-vortex).
+The Taylor–Green $Q$-criterion example is in the [cookbook](/tutorial/cookbook#q-criterion-slice-of-a-3d-vortex).
 
 `f` is any expression, operators included. Derivatives are centred differences, second order, taken on each block at its
 own spacing. They read the ghost layers: each operator around another uses one more. On a block without ghosts left the
@@ -263,7 +263,7 @@ call read_vtk_unstructured('mesh.vtkhdf', uloaded, step=3_I4P, iostat=iostat, io
 
 <Plot name="cb_vtk_amr" svg :width="600" :height="500" />
 
-The full example is in the [cookbook](/manual/cookbook#vtk-xml-and-vtkhdf-amr-round-trip).
+The full example is in the [cookbook](/tutorial/cookbook#vtk-xml-and-vtkhdf-amr-round-trip).
 
 ## Unstructured meshes: slicing, line probes, and nodal vortex criteria
 
@@ -290,7 +290,7 @@ call line_unstructured(um, 'q_criterion(u, v, w)', ln, [0.0_R8P, 1.5_R8P, 0.1_R8
 
 <Plot name="cb_unstructured_slice" svg :width="820" :height="400" />
 
-The mixed-cell unstructured Taylor–Green example is in the [cookbook](/manual/cookbook#unstructured-mixed-cell-q-criterion-slice-and-line-probe).
+The mixed-cell unstructured Taylor–Green example is in the [cookbook](/tutorial/cookbook#unstructured-mixed-cell-q-criterion-slice-and-line-probe).
 
 ## Immersed bodies: STL and `.loop` surfaces
 
@@ -314,7 +314,7 @@ d = body%signed_distance([x, y, 0.0_R8P])
 
 <Plot name="cb_stl_silhouette" svg :width="640" :height="340" />
 
-The full example is in the [cookbook](/manual/cookbook#stl-surface-signed-distance-and-meridian-cut).
+The full example is in the [cookbook](/tutorial/cookbook#stl-surface-signed-distance-and-meridian-cut).
 
 ## Streamlines on uniform and AMR slices
 
@@ -333,7 +333,7 @@ interpolation (falling back to bilinear near boundaries and solid masks):
 
 <Plot name="cb_streamlines" svg :width="640" :height="380" />
 
-The full example is in the [cookbook](/manual/cookbook#rk4-streamlines-inflow-rake-and-jobard-lefer-wake).
+The full example is in the [cookbook](/tutorial/cookbook#rk4-streamlines-inflow-rake-and-jobard-lefer-wake).
 
 ## Publication CFD plates
 

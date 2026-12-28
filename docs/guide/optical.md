@@ -12,7 +12,7 @@ Mach–Zehnder) — plus composable 2D image filters, with numerical parity ($\l
 
 <Plot name="cb_optical_trio" svg :width="960" :height="340" />
 
-The three-panel bow-shock recipe is in the [cookbook](/manual/cookbook#optical-flow-trio-shadowgraph-schlieren-interferogram).
+The three-panel bow-shock recipe is in the [cookbook](/tutorial/cookbook#optical-flow-trio-shadowgraph-schlieren-interferogram).
 
 ## Physical Optics Foundation
 

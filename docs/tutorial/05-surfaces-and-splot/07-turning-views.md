@@ -19,7 +19,7 @@ Drag in the plot above: a vertical drag turns it about x, a horizontal one about
   quadrangles in their colors. The viewer projects them with gnuplot's transform, as foresight does (at the script's
   view they land on the drawing within 0.01 px), and paints them farthest first.
 - The angles are gnuplot's `set view`: type the ones the corner shows into the script to save the view you chose.
-- The same page zooms the 2D plots ([A1](../a-first-steps/01-a-first-plot)): one viewer for every figure.
+- The same page zooms the 2D plots ([A1](../01-first-plots/01-a-first-plot)): one viewer for every figure.
 
 ## Try this
 

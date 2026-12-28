@@ -86,6 +86,6 @@ the figure.
 
 ## See also
 
-- [C6. Labels set by LaTeX](/manual/paths/c-paper/06-labels-set-by-latex): a figure, a standalone document, pitfalls.
+- [C6. Labels set by LaTeX](/tutorial/03-papers-and-reports/06-labels-set-by-latex): a figure, a standalone document, pitfalls.
 - [Output formats](output-formats#latex-pictures-cairolatex): every detail of the file.
-- [F5. LaTeX reports](/manual/paths/f-reports/05-latex-reports): figure environments written by a program.
+- [F5. LaTeX reports](/tutorial/03-papers-and-reports/12-latex-reports): figure environments written by a program.

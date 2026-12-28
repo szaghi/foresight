@@ -33,7 +33,7 @@ Tell foresight the separator, and the header names the columns:
 
 - `using "iteration":(log10(column("continuity")))`: a computed column by name.
 - `stats 'run.csv' using "cd"` then `print STATS_mean`: the numbers behind the plot.
-- `set table 'cd.md' markdown` before the plot: the same columns as a Markdown table ([F2](../f-reports/02-tables)).
+- `set table 'cd.md' markdown` before the plot: the same columns as a Markdown table ([F2](../03-papers-and-reports/09-tables)).
 
 ## Pitfalls
 

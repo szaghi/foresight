@@ -215,7 +215,7 @@ The caption is not drawn: it belongs to the document (a LaTeX `\caption`, the te
 page shows it under the plot on request, `fig%set_html_caption(.true.)` (scripts: `set terminal html caption`), its
 Markdown rendered by BARUCH; raw HTML is shown as text and `javascript:` links lose their destination, so a caption
 from a user cannot inject script into the page. Off by default: a document embedding the page captions it itself.
-[Path F](../manual/paths/f-reports/01-a-figure-in-a-report) writes reports with it.
+[Path F](../tutorial/03-papers-and-reports/08-a-figure-in-a-report) writes reports with it.
 
 ## Scripts from Fortran
 

@@ -26,7 +26,7 @@ title: E1. Running a script
 ## Try this
 
 - `foresight -c pe01_both.gp` with an argument read as `ARG1` in the title: `set title ARG1`.
-- `foresight --watch pe01_both.gp`: the script runs again whenever it or its data change ([B2](../b-monitoring/02-watching-the-run)).
+- `foresight --watch pe01_both.gp`: the script runs again whenever it or its data change ([B2](../02-live-monitoring/02-watching-the-run)).
 
 ## Pitfalls
 

@@ -25,14 +25,14 @@ Fortran library and a command-line tool built for four jobs:
     <p>gnuplot 6.0's command language, interpreted in Fortran: run your scripts with <code>foresight script.gp</code>,
     or call the same commands from your program (<code>fig%plot</code>, <code>fig%set_logscale</code>). Each feature
     is checked against gnuplot itself.</p>
-    <a href="../manual/paths/e-gnuplot/01-running-a-script">Path E: from gnuplot →</a>
+    <a href="../tutorial/04-from-gnuplot/01-running-a-script">Path E: from gnuplot →</a>
   </div>
   <div class="fs-use">
     <img class="fs-only-light" :src="withBase('/icons/live.svg')" alt="" /><img class="fs-only-dark" :src="withBase('/icons/live-dark.svg')" alt="" />
     <h3>2 · Watch a running job</h3>
     <p><code>foresight --watch</code> redraws while the solver writes its logs or HDF5 checkpoints (including HDFor
     SWMR). In the browser the page reloads and keeps your zoom; over ssh the terminal plot redraws in place.</p>
-    <a href="../manual/paths/b-monitoring/01-a-dashboard">Path B: watching a simulation →</a>
+    <a href="../tutorial/02-live-monitoring/01-a-dashboard">Path B: watching a simulation →</a>
   </div>
   <div class="fs-use">
     <img class="fs-only-light" :src="withBase('/icons/paper.svg')" alt="" /><img class="fs-only-dark" :src="withBase('/icons/paper-dark.svg')" alt="" />
@@ -40,7 +40,7 @@ Fortran library and a command-line tool built for four jobs:
     <p>PDF at the size it is printed, its fonts embedded; standalone PNG; TeX math in labels, set as LaTeX sets it;
     LaTeX pictures (<code>cairolatex</code>); reports with alternative texts, captions and Markdown tables through
     BARUCH.</p>
-    <a href="../manual/paths/c-paper/01-a-first-pdf">Path C: figures for a paper →</a>
+    <a href="../tutorial/03-papers-and-reports/01-a-first-pdf">Path C: figures for a paper →</a>
   </div>
   <div class="fs-use">
     <img class="fs-only-light" :src="withBase('/icons/cfd.svg')" alt="" /><img class="fs-only-dark" :src="withBase('/icons/cfd-dark.svg')" alt="" />
@@ -169,8 +169,8 @@ foresight is deliberately scoped:
 
 1. [Install](install) the library and the command line.
 2. Browse the [gallery](gallery) for what it draws.
-3. Follow a [learning path](/manual/): path A from a first plot to scripts, then the one of your job.
-4. Look up a task in the [cookbook](/manual/cookbook), a command or method in the [reference](features).
+3. Follow a [learning path](/tutorial/): path A from a first plot to scripts, then the one of your job.
+4. Look up a task in the [cookbook](/tutorial/cookbook), a command or method in the [reference](features).
 
 Releases and their changes are in the [changelog](changelog).
 

@@ -286,7 +286,7 @@ rule), so the parameters, their errors and the iterations agree with gnuplot's t
 | [`no`]`covariancevariables` | `FIT_COV_`*a*`_`*b* set, the covariance of each pair of parameters (off) |
 
 Not supported: `set fit verbose`.
-The [cookbook](/manual/cookbook#fitting-a-model) fits an order of accuracy; Fortran programs call `fit` directly
+The [cookbook](/tutorial/cookbook#fitting-a-model) fits an order of accuracy; Fortran programs call `fit` directly
 ([library](../library.md#fitting-a-model)).
 
 ## Stats

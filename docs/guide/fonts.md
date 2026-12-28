@@ -81,7 +81,7 @@ The layout grows with them, as gnuplot's does. The [text reference](/guide/gnupl
 
 `theme paper` sets 8 pt texts directly: the size of a journal's captions. Give the figure its printed size
 (`size single`, `8.5cm,6cm`) rather than scaling it in the document, which scales its texts too
-([path C](/manual/paths/c-paper/03-sizes-and-the-paper-theme)).
+([path C](/tutorial/03-papers-and-reports/03-sizes-and-the-paper-theme)).
 
 ## A family foresight does not have
 
@@ -102,7 +102,7 @@ License (Latin Modern). The figures foresight writes are not covered by them: se
 
 ## See also
 
-- [C2. Fonts that travel](/manual/paths/c-paper/02-fonts-that-travel): a figure whose fonts a journal's checker finds
+- [C2. Fonts that travel](/tutorial/03-papers-and-reports/02-fonts-that-travel): a figure whose fonts a journal's checker finds
   embedded.
 - [Output formats](output-formats#pdf): what each device writes.
 - [Enhanced text](/guide/gnuplot/text#enhanced-text): sizes and faces inside a text (`{/=8 ...}`, `{/:Bold ...}`).

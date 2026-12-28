@@ -259,13 +259,13 @@ reads texts as gnuplot's enhanced text: `10^{%L}` writes the powers of ten as su
 - `-`: text on the standard output.
 
 `info=meta` returns what a document needs: the file, its size in cm, an alternative text and the caption
-([F1](/manual/paths/f-reports/01-a-figure-in-a-report)).
+([F1](/tutorial/03-papers-and-reports/08-a-figure-in-a-report)).
 
 ### Then
 
-- [Path A](/manual/paths/a-first-steps/01-a-first-plot): a first plot, styles, axes, then the same plots from a script.
+- [Path A](/tutorial/01-first-plots/01-a-first-plot): a first plot, styles, axes, then the same plots from a script.
 - [Scripts from Fortran](library#scripts-from-fortran): `script_object` runs gnuplot commands from your program.
-- [Figures for a paper](/manual/paths/c-paper/01-a-first-pdf): PDF at its printed size, fonts, LaTeX labels.
+- [Figures for a paper](/tutorial/03-papers-and-reports/01-a-first-pdf): PDF at its printed size, fonts, LaTeX labels.
 
 ## Run the tests
 

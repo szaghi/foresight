@@ -41,7 +41,7 @@ The text terminal draws the plot with characters:
 
 `foresight --watch dumb.gp` clears the screen and redraws in place at each change: no browser, no X forwarding, no port
 to open. For smoother curves, `set terminal block braille` draws with Braille dots, 2 x 4 per character, and `ansi`
-colors the series: see the [cookbook](../../cookbook#unicode-text-in-the-terminal).
+colors the series: see the [cookbook](/tutorial/cookbook#unicode-text-in-the-terminal).
 
 ## From the solver itself
 

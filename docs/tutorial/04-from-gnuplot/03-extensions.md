@@ -24,7 +24,7 @@ title: E3. What foresight adds
 
 - `theme washi` and `theme night`: the light and dark colors of these pages.
 - `with gauge` instead of `with readout`: a dial.
-- `set table 'p.md' markdown` and `plot $P with table`: the data as a Markdown table ([F2](../f-reports/02-tables));
+- `set table 'p.md' markdown` and `plot $P with table`: the data as a Markdown table ([F2](../03-papers-and-reports/09-tables));
   `plot 'p.md' using 1:2` reads it back (a `.md` file is read as its tables, a foresight extension gnuplot lacks).
 - `plot 'run.vtkhdf' mesh field 'grad(r)' optical schlieren`: pure-Fortran CFD slices, optical presets, and 3D
   `scene { ... }` blocks ([CFD Fields](/guide/mesh), [3D CFD & Rendering](/guide/cfd-3d)).

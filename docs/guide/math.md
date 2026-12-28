@@ -66,6 +66,6 @@ axis, the radical's size variant. The test suite sets 40 formulas and compares e
 
 ## See also
 
-- [C7. Math in labels](/manual/paths/c-paper/07-math-in-labels): a figure with math, for a paper.
+- [C7. Math in labels](/tutorial/03-papers-and-reports/07-math-in-labels): a figure with math, for a paper.
 - [Fonts](fonts): the text fonts around the math.
 - [LaTeX labels](latex): the whole label set by the paper's LaTeX.

@@ -13,7 +13,7 @@ environment the program writes with its caption.
 
 <Plot name="pf05" svg :width="321" :height="227" />
 
-`pf05.tex` is the picture of [C6](../c-paper/06-labels-set-by-latex) (gnuplot's cairolatex): its drawing
+`pf05.tex` is the picture of [C6](../03-papers-and-reports/06-labels-set-by-latex) (gnuplot's cairolatex): its drawing
 [pf05.pdf](/examples/pf05.pdf), its labels `\put`s LaTeX sets in the report's fonts, `$Re$` and `$C_f$` in its math.
 `pf05_figure.tex` is the environment around it; the report's main file `\input`s it where the figure goes.
 
@@ -32,5 +32,5 @@ environment the program writes with its caption.
 
 ## Pitfalls
 
-- The picture needs `\usepackage{graphicx,color}` in the report's preamble ([C6](../c-paper/06-labels-set-by-latex)).
+- The picture needs `\usepackage{graphicx,color}` in the report's preamble ([C6](../03-papers-and-reports/06-labels-set-by-latex)).
 - A caption is LaTeX: escape `%`, `&`, `_` and `#` in it, or write it in math.

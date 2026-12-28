@@ -31,7 +31,7 @@ image whose alternative text describes it, its caption in italics below.
   so the brackets stay text and do not end the image's description early; a `*` in a caption would not end the
   emphasis.
 - The size in centimetres is the page size at 96 px to the inch, the size of the PDF page: what a converter needs to
-  print the figure at its size ([F4](04-print-and-web)).
+  print the figure at its size ([F4](11-print-and-web)).
 
 ## Try this
 

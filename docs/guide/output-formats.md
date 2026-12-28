@@ -87,7 +87,7 @@ One page of the figure's size, 0.75 pt per pixel (96 px to the inch): a 600 x 48
 `set terminal pdfcairo` (or `pdf`) takes gnuplot 6.0's options: a size in inches or with units (`8.5cm,6cm`, or
 `single` and `double` for a paper's column and page width), the font and `fontscale`, `linewidth`, `dashlength`,
 `rounded`, `mono`, `background`; see [the terminal](/guide/gnuplot/commands#set-unset-options) and
-[path C](/manual/paths/c-paper/03-sizes-and-the-paper-theme). The
+[path C](/tutorial/03-papers-and-reports/03-sizes-and-the-paper-theme). The
 drawing is the SVG's, primitive by primitive: lines with their widths, dashes and joins; filled polygons with their
 opacity and gnuplot's fill patterns (tiling patterns of the SVG's 8 px tiles); point type markers, error bar caps and
 arrowheads at their pixel size; images as 8-bit RGB with an alpha mask; readouts; texts with gnuplot's enhanced markup.
@@ -135,7 +135,7 @@ the PDF would draw it and includes the drawing. LaTeX sets the texts in the docu
   default), `blacktext` (the default) or `colortext`, `header "..."` (LaTeX code: the preamble's end of a standalone
   document, else the picture's start), `font "name,size"` (a LaTeX font name such as `cmss`, and the size the layout
   and a standalone document use: 11 by default, laid out at `fontscale` 0.6), and pdfcairo's `size`, `fontscale`,
-  `linewidth`, `dashlength`, `rounded`, `mono`; see [path C](/manual/paths/c-paper/06-labels-set-by-latex).
+  `linewidth`, `dashlength`, `rounded`, `mono`; see [path C](/tutorial/03-papers-and-reports/06-labels-set-by-latex).
 - `scripts/check_cairolatex.py` checks the test suite's LaTeX pictures: every `\put` at the center of the same text
   of the SVG of the figure, within 0.1 bp. `scripts/fidelity/cairolatex.py` compiles 16 gnuplot demo pages from
   gnuplot's cairolatex and from foresight's with LuaLaTeX and compares them (rasterized, each within 0.03 of the

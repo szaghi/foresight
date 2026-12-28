@@ -213,8 +213,8 @@ line ends the table. A plot's table (`set table` with another style) is a table 
 columns of gnuplot's text table without `type`, numbers in the axis formats (`set format y '%.3f'`), the breaks of a
 curve left out. Both write their cells, column names, titles and label texts as text through BARUCH, foresight's
 Markdown library, which escapes what Markdown would read otherwise: a title `*fast* run` reads back as those
-characters, `1. coarse` stays a paragraph, not a list, and a `|` in a cell does not split it. `splot` tables stay text: `markdown` refuses them. [F2. Tables](../../manual/paths/f-reports/02-tables)
-and [F3. The report](../../manual/paths/f-reports/03-the-report) use them in a report.
+characters, `1. coarse` stays a paragraph, not a list, and a `|` in a cell does not split it. `splot` tables stay text: `markdown` refuses them. [F2. Tables](/tutorial/03-papers-and-reports/09-tables)
+and [F3. The report](/tutorial/03-papers-and-reports/10-the-report) use them in a report.
 
 ### Reading Markdown tables
 
@@ -309,7 +309,7 @@ plot 'run.dat' u (floor($5/0.02)*0.02):(1) smooth frequency     # histogram of c
 plot 'run.dat' u 5:(1) smooth cnormal                           # its empirical distribution
 ```
 
-The [cookbook](/manual/cookbook#histogram-and-distribution) draws the last two.
+The [cookbook](/tutorial/cookbook#histogram-and-distribution) draws the last two.
 
 The curve filters replace each run by `set samples` points (100 by default), as gnuplot 6.0 computes them:
 
@@ -365,7 +365,7 @@ plot 'steptimes.dat' u 2 bins binwidth=0.02 with boxes        # wall times per s
 plot 'run.dat' u 5:2 bins=20 binvalue=avg with histeps        # the mean residual per drag coefficient bin
 ```
 
-The [cookbook](/manual/cookbook#a-histogram-of-a-sample) overlays the density of the same sample.
+The [cookbook](/tutorial/cookbook#a-histogram-of-a-sample) overlays the density of the same sample.
 
 ## Column headers
 

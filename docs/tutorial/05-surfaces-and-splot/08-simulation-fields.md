@@ -50,5 +50,5 @@ The data are not in the repository: take a checkpoint of your own, written by a 
 - A 3D run needs a plane: `slice z 0.1`.
 
 Reference: [CFD Fields](/guide/mesh), [the options of `mesh`](/guide/gnuplot/data#fields-of-a-simulation). This is the
-end of path D: [path E](../e-gnuplot/01-running-a-script) is for gnuplot users, the
-[cookbook](../../cookbook#cfd-fields) has the same from a Fortran program.
+end of path D: [path E](../04-from-gnuplot/01-running-a-script) is for gnuplot users, the
+[cookbook](/tutorial/cookbook#cfd-fields) has the same from a Fortran program.

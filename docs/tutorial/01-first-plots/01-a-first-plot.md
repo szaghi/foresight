@@ -43,7 +43,7 @@ is that page: wheel to zoom about the pointer (shift: x only, ctrl: y only), dra
 
 - `call fig%save('-')`: the plot as text on the terminal, the quickest look over ssh.
 - Plot `log10(rho)` instead of `rho`, then go to [A3](./03-axes) for the right way, a log axis.
-- Save to `ch1.pdf` and open it: the figure a paper takes ([path C](../c-paper/01-a-first-pdf)).
+- Save to `ch1.pdf` and open it: the figure a paper takes ([path C](../03-papers-and-reports/01-a-first-pdf)).
 
 ## Pitfalls
 

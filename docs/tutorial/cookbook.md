@@ -5,7 +5,7 @@ title: Cookbook
 # Cookbook
 
 One task per recipe: the script (or program), and the plot it writes. The scripts read the logs of the
-[path A](./paths/a-first-steps/04-scripts) solver, `run.dat` and `run.csv`, and a few small files; run any of them with `foresight SCRIPT`.
+[path A](./01-first-plots/04-scripts) solver, `run.dat` and `run.csv`, and a few small files; run any of them with `foresight SCRIPT`.
 Every plot here is regenerated from its recipe by `scripts/docs_examples.sh` and checked by the CI.
 
 [[toc]]
@@ -2271,7 +2271,7 @@ its fonts embedded.
 
 A text's `$...$` runs are TeX math, set as LaTeX sets them in Latin Modern Math: Greek, scripts, `\frac`, `\sqrt`,
 `\mathrm`, operators with TeX's spacing, in every format (the PDF embeds the glyphs); see
-[C7. Math in labels](/manual/paths/c-paper/07-math-in-labels).
+[C7. Math in labels](/tutorial/03-papers-and-reports/07-math-in-labels).
 
 ### Labels set by LaTeX
 
@@ -2282,7 +2282,7 @@ A text's `$...$` runs are TeX math, set as LaTeX sets them in Latin Modern Math:
 `set terminal cairolatex` writes the drawing as a PDF without its texts (`cb_latex.pdf`) and a LaTeX picture
 (`cb_latex.tex`) that places every text, as gnuplot's cairolatex: a paper `\input`s it and LaTeX sets the labels in
 the paper's fonts, its math included. The texts are LaTeX source (`'$\zeta = 0.1$'`), the tick numbers math; see
-[C6. Labels set by LaTeX](/manual/paths/c-paper/06-labels-set-by-latex).
+[C6. Labels set by LaTeX](/tutorial/03-papers-and-reports/06-labels-set-by-latex).
 
 ## Reports
 
@@ -2294,7 +2294,7 @@ the paper's fonts, its math included. The texts are LaTeX source (`'$\zeta = 0.1
 
 `set table ... markdown` (or `with table markdown` for one item) writes Markdown pipe tables, the header from the
 column names, numbers right aligned: a report's table from the data of its figure. See
-[F2. Tables](/manual/paths/f-reports/02-tables).
+[F2. Tables](/tutorial/03-papers-and-reports/09-tables).
 
 ### A caption under the plot of an html page
 
@@ -2325,7 +2325,7 @@ datablock written by `set table $T markdown` is read back with `set datafile mar
 
 `save(file, info=meta)` returns what a report writes around the figure: its file, format, size in px and cm, an
 alternative text from its titles and labels, the caption `set_caption` gave it. See
-[F1. A figure in a report](/manual/paths/f-reports/01-a-figure-in-a-report) and [F3. The report](/manual/paths/f-reports/03-the-report).
+[F1. A figure in a report](/tutorial/03-papers-and-reports/08-a-figure-in-a-report) and [F3. The report](/tutorial/03-papers-and-reports/10-the-report).
 
 ## From Fortran
 

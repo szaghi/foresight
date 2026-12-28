@@ -34,5 +34,5 @@ value comes from shaded.
   so the reader can judge.
 
 Reference: [stats](/guide/gnuplot/commands#stats), [labels, arrows and objects](/guide/gnuplot/text#labels-arrows-and-objects).
-This is the end of path B: [path D](../d-fields-3d/01-a-field-as-an-image) for fields, [path F](../f-reports/01-a-figure-in-a-report)
+This is the end of path B: [path D](../05-surfaces-and-splot/01-a-field-as-an-image) for fields, [path F](../03-papers-and-reports/08-a-figure-in-a-report)
 for the report of the run.

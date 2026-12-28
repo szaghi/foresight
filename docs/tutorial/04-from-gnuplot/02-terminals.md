@@ -20,8 +20,8 @@ title: E2. Terminals and outputs
 |---|---|
 | `svg` | SVG, its texts by font name or drawn from the compiled-in glyphs (`fontglyphs`) |
 | `png`, `pngcairo` | standalone pure-Fortran raster PNG (anti-aliased lines, polygons, compiled-in fonts & TeX math, zero libcairo/libpng) |
-| `pdfcairo`, `pdf` | PDF with its fonts embedded ([path C](../c-paper/01-a-first-pdf)) |
-| `cairolatex` | a LaTeX picture and its PDF ([C6](../c-paper/06-labels-set-by-latex)) |
+| `pdfcairo`, `pdf` | PDF with its fonts embedded ([path C](../03-papers-and-reports/01-a-first-pdf)) |
+| `cairolatex` | a LaTeX picture and its PDF ([C6](../03-papers-and-reports/06-labels-set-by-latex)) |
 | `dumb`, `block` | text, with characters or Unicode blocks, in ANSI colors if asked |
 | `html` (foresight's) | an interactive page: zoom, pan, hover, hidden series, live reload |
 | `canvas`, `qt`, `wxt`, `x11`, `epslatex`, `postscript` | not available: an error naming the terminal |

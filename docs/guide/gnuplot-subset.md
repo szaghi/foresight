@@ -9,7 +9,7 @@ error naming the command and its line (`script.gp:12: unsupported command "histo
 that runs is a script that did what it says. The commands that act on gnuplot's interactive windows only (`bind`,
 `set mouse`, `vclear`, `set term push`) are accepted and do nothing, as with gnuplot's file terminals; `pause mouse`
 waits for nothing (`MOUSE_KEY` and `MOUSE_BUTTON` are -1).
-[Path E](/manual/paths/e-gnuplot/01-running-a-script) is the guide for gnuplot users.
+[Path E](/tutorial/04-from-gnuplot/01-running-a-script) is the guide for gnuplot users.
 
 ## Syntax
 

@@ -11,7 +11,7 @@
 #   docs/examples/anim/        animation scripts, run once per frame (see below)
 #   docs/examples/snippets/    generated: each source without the markers, and <source>-<region>.<ext>, dedented
 #   docs/examples/output/      generated: <ID>.txt, "$ COMMAND" then its output (standard output and error)
-#   docs/manual/paths/f-reports/report/
+#   docs/tutorial/03-papers-and-reports/report/
 #                              generated: the report pf_report.f90 writes (report/ of the run directory, washi pass), a
 #                              page of the site with its figures
 #   docs/public/examples/      generated: every plot the runs write (.svg, .html, .pdf, .tex), served as /examples/<file> and
@@ -45,7 +45,7 @@ mkdir -p "$root/build"
 rm -rf -- "$build"
 mkdir -p "$build/bin" "$run_dir" "$dark_dir" "$ex/snippets" "$ex/output" "$public"
 rm -f -- "$ex"/snippets/* "$ex"/output/*.txt "$public"/*.svg "$public"/*.html "$public"/*.txt "$public"/*.pdf "$public"/*.tex
-report=$root/docs/manual/paths/f-reports/report
+report=$root/docs/tutorial/03-papers-and-reports/report
 rm -rf -- "$report"
 
 # snippets: the whole source and each region, without the markers, dedented

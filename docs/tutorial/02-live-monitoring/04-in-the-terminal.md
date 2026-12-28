@@ -30,5 +30,5 @@ title: B4. In the terminal
   writes them): `set format y '%.0e'` as above.
 - A terminal narrower than the plot wraps its lines: give `size` the terminal's columns and rows.
 
-Reference: [text terminals](/guide/output-formats), [cookbook](../../cookbook#text-terminals). Next:
+Reference: [text terminals](/guide/output-formats), [cookbook](/tutorial/cookbook#text-terminals). Next:
 [B5. Numbers on the plot](./05-numbers-on-the-plot).

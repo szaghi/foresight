@@ -24,7 +24,7 @@ where foresight would have drawn it. A paper includes it with `\input`:
 ```
 
 [paper.pdf](/paper/paper.pdf) does, in its Figures 5 and 6 (this figure and the cookbook's
-[gain](/manual/cookbook#labels-set-by-latex)): the axis labels and the keys are the paper's Latin Modern, its math
+[gain](/tutorial/cookbook#labels-set-by-latex)): the axis labels and the keys are the paper's Latin Modern, its math
 italic and Greek.
 
 ## A standalone document

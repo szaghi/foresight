@@ -34,4 +34,4 @@ function over the data.
 - A function samples the x range of the data: alone (`plot sin(x)`) it uses `[-10:10]`, gnuplot's default.
 
 Reference: [second y axis](/guide/gnuplot/axes#second-y-axis), [functions](/guide/gnuplot/scripting#functions).
-Next: path B, [watching a simulation](../b-monitoring/01-a-dashboard).
+Next: path B, [watching a simulation](../02-live-monitoring/01-a-dashboard).
