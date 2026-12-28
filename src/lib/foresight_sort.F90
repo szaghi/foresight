@@ -34,7 +34,9 @@ contains
 
    n = size(values, kind=I4P)
    allocate(order(n), work(n))
-   order = [(k, k = 1_I4P, n)]
+   do k = 1_I4P, n
+      order(k) = k
+   enddo
    if (n <= 1_I4P) return
    handle_nan = .false.
    if (present(nan_last)) handle_nan = nan_last

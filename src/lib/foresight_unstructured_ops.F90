@@ -123,10 +123,10 @@ contains
    ! Pass 1: count cell-edge incidences per vertex
    do c = 1_I4P, nc
       s = mesh%cell_start(c)
-      call cell_edges(mesh%cell_types(c), mesh%conn(s:mesh%cell_start(c + 1_I4P) - 1_I4P), edges, ne)
+      call cell_edges(mesh%cell_types(c), mesh%conn, s, edges, ne)
       do eidx = 1_I4P, ne
          vi = edges(1, eidx) ; vj = edges(2, eidx)
-         if (vi == vj) cycle
+         if (vi == vj .or. vi < 1_I4P .or. vi > np .or. vj < 1_I4P .or. vj > np) cycle
          deg(vi) = deg(vi) + 1_I4P
          deg(vj) = deg(vj) + 1_I4P
       enddo
@@ -144,10 +144,10 @@ contains
    ! Pass 2: fill raw adjacency buckets
    do c = 1_I4P, nc
       s = mesh%cell_start(c)
-      call cell_edges(mesh%cell_types(c), mesh%conn(s:mesh%cell_start(c + 1_I4P) - 1_I4P), edges, ne)
+      call cell_edges(mesh%cell_types(c), mesh%conn, s, edges, ne)
       do eidx = 1_I4P, ne
          vi = edges(1, eidx) ; vj = edges(2, eidx)
-         if (vi == vj) cycle
+         if (vi == vj .or. vi < 1_I4P .or. vi > np .or. vj < 1_I4P .or. vj > np) cycle
          nbr(cur(vi)) = vj ; cur(vi) = cur(vi) + 1_I4P
          nbr(cur(vj)) = vi ; cur(vj) = cur(vj) + 1_I4P
       enddo
@@ -297,40 +297,61 @@ contains
    !$omp end parallel do
    endsubroutine nodal_gradient
 
-   pure subroutine cell_edges(ctype, v, edges, ne)
-   !< Return the canonical topological edges `edges(2, 1:ne)` of any supported VTK cell type.
+   pure subroutine cell_edges(ctype, conn, s, edges, ne)
+   !< Return the canonical topological edges `edges(2, 1:ne)` of any supported VTK cell type starting at `conn(s)`.
+   !< Uses static local-endpoint tables (avoids nvfortran 26.9 -O2 array-constructor miscompilation into 2D slices).
    use foresight_unstructured, only : VTK_HEXAHEDRON, VTK_PYRAMID, VTK_QUAD, VTK_TETRA, VTK_TRIANGLE, VTK_WEDGE
    integer(I4P), intent(in)  :: ctype       !< VTK cell type.
-   integer(I4P), intent(in)  :: v(:)        !< Cell global vertex IDs.
+   integer(I4P), intent(in)  :: conn(:)     !< Flat 1-based mesh connectivity array.
+   integer(I4P), intent(in)  :: s           !< First index of cell in `conn`.
    integer(I4P), intent(out) :: edges(2,12) !< Edge vertex pairs.
    integer(I4P), intent(out) :: ne          !< Number of edges.
+   integer(I4P)              :: k           !< Edge counter.
+   integer(I4P), parameter   :: E_TRI(2,  3) = reshape([1,2, 2,3, 3,1], [2, 3])
+   integer(I4P), parameter   :: E_QUD(2,  4) = reshape([1,2, 2,3, 3,4, 4,1], [2, 4])
+   integer(I4P), parameter   :: E_TET(2,  6) = reshape([1,2, 2,3, 3,1, 1,4, 2,4, 3,4], [2, 6])
+   integer(I4P), parameter   :: E_PYR(2,  8) = reshape([1,2, 2,3, 3,4, 4,1, 1,5, 2,5, 3,5, 4,5], [2, 8])
+   integer(I4P), parameter   :: E_WDG(2,  9) = reshape([1,2, 2,3, 3,1, 4,5, 5,6, 6,4, 1,4, 2,5, 3,6], [2, 9])
+   integer(I4P), parameter   :: E_HEX(2, 12) = reshape([1,2, 2,3, 3,4, 4,1, 5,6, 6,7, 7,8, 8,5, 1,5, 2,6, 3,7, 4,8], [2, 12])
 
    edges = 0_I4P
    select case (ctype)
    case (VTK_TRIANGLE)
       ne = 3_I4P
-      edges(:, 1) = [v(1), v(2)] ; edges(:, 2) = [v(2), v(3)] ; edges(:, 3) = [v(3), v(1)]
+      do k = 1_I4P, ne
+         edges(1, k) = conn(s + E_TRI(1, k) - 1_I4P)
+         edges(2, k) = conn(s + E_TRI(2, k) - 1_I4P)
+      enddo
    case (VTK_QUAD)
       ne = 4_I4P
-      edges(:, 1) = [v(1), v(2)] ; edges(:, 2) = [v(2), v(3)] ; edges(:, 3) = [v(3), v(4)] ; edges(:, 4) = [v(4), v(1)]
+      do k = 1_I4P, ne
+         edges(1, k) = conn(s + E_QUD(1, k) - 1_I4P)
+         edges(2, k) = conn(s + E_QUD(2, k) - 1_I4P)
+      enddo
    case (VTK_TETRA)
       ne = 6_I4P
-      edges(:, 1) = [v(1), v(2)] ; edges(:, 2) = [v(2), v(3)] ; edges(:, 3) = [v(3), v(1)]
-      edges(:, 4) = [v(1), v(4)] ; edges(:, 5) = [v(2), v(4)] ; edges(:, 6) = [v(3), v(4)]
+      do k = 1_I4P, ne
+         edges(1, k) = conn(s + E_TET(1, k) - 1_I4P)
+         edges(2, k) = conn(s + E_TET(2, k) - 1_I4P)
+      enddo
    case (VTK_PYRAMID)
       ne = 8_I4P
-      edges(:, 1) = [v(1), v(2)] ; edges(:, 2) = [v(2), v(3)] ; edges(:, 3) = [v(3), v(4)] ; edges(:, 4) = [v(4), v(1)]
-      edges(:, 5) = [v(1), v(5)] ; edges(:, 6) = [v(2), v(5)] ; edges(:, 7) = [v(3), v(5)] ; edges(:, 8) = [v(4), v(5)]
+      do k = 1_I4P, ne
+         edges(1, k) = conn(s + E_PYR(1, k) - 1_I4P)
+         edges(2, k) = conn(s + E_PYR(2, k) - 1_I4P)
+      enddo
    case (VTK_WEDGE)
       ne = 9_I4P
-      edges(:, 1) = [v(1), v(2)] ; edges(:, 2) = [v(2), v(3)] ; edges(:, 3) = [v(3), v(1)]
-      edges(:, 4) = [v(4), v(5)] ; edges(:, 5) = [v(5), v(6)] ; edges(:, 6) = [v(6), v(4)]
-      edges(:, 7) = [v(1), v(4)] ; edges(:, 8) = [v(2), v(5)] ; edges(:, 9) = [v(3), v(6)]
+      do k = 1_I4P, ne
+         edges(1, k) = conn(s + E_WDG(1, k) - 1_I4P)
+         edges(2, k) = conn(s + E_WDG(2, k) - 1_I4P)
+      enddo
    case (VTK_HEXAHEDRON)
       ne = 12_I4P
-      edges(:,  1) = [v(1), v(2)] ; edges(:,  2) = [v(2), v(3)] ; edges(:,  3) = [v(3), v(4)] ; edges(:,  4) = [v(4), v(1)]
-      edges(:,  5) = [v(5), v(6)] ; edges(:,  6) = [v(6), v(7)] ; edges(:,  7) = [v(7), v(8)] ; edges(:,  8) = [v(8), v(5)]
-      edges(:,  9) = [v(1), v(5)] ; edges(:, 10) = [v(2), v(6)] ; edges(:, 11) = [v(3), v(7)] ; edges(:, 12) = [v(4), v(8)]
+      do k = 1_I4P, ne
+         edges(1, k) = conn(s + E_HEX(1, k) - 1_I4P)
+         edges(2, k) = conn(s + E_HEX(2, k) - 1_I4P)
+      enddo
    case default
       ne = 0_I4P
    endselect

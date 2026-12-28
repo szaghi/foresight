@@ -970,11 +970,38 @@ contains
       named = present(factors) .and. self%boxplot%labels /= 'off'
       allocate(boxes(0))
       do k = 1_I4P, nb
-         if (present(factors)) then
-            v = pack(y, factors == names(k) .and. ieee_is_finite(y))
-         else
-            v = pack(y, ieee_is_finite(y))
-         endif
+         ! explicit two-pass heap pack: avoids stack-allocated array temporaries on Intel ifx for large N
+         block
+            integer(I4P) :: nv, at
+            nv = 0_I4P
+            if (present(factors)) then
+               do i = 1_I4P, size(y, kind=I4P)
+                  if (factors(i) == names(k) .and. ieee_is_finite(y(i))) nv = nv + 1_I4P
+               enddo
+            else
+               do i = 1_I4P, size(y, kind=I4P)
+                  if (ieee_is_finite(y(i))) nv = nv + 1_I4P
+               enddo
+            endif
+            if (allocated(v)) deallocate(v)
+            allocate(v(nv))
+            at = 0_I4P
+            if (present(factors)) then
+               do i = 1_I4P, size(y, kind=I4P)
+                  if (factors(i) == names(k) .and. ieee_is_finite(y(i))) then
+                     at = at + 1_I4P
+                     v(at) = y(i)
+                  endif
+               enddo
+            else
+               do i = 1_I4P, size(y, kind=I4P)
+                  if (ieee_is_finite(y(i))) then
+                     at = at + 1_I4P
+                     v(at) = y(i)
+                  endif
+               enddo
+            endif
+         endblock
          if (size(v) < 4) cycle
          call sort_r8(v)
          q = [quantile(v, 0.25_R8P), quantile(v, 0.5_R8P), quantile(v, 0.75_R8P)]
@@ -985,9 +1012,26 @@ contains
          else
             lo = q(1) - self%boxplot%range * (q(3) - q(1))
             hi = q(3) + self%boxplot%range * (q(3) - q(1))
-            ! the whiskers end at data values
-            lo = minval(v, mask=v >= lo)
-            hi = maxval(v, mask=v <= hi)
+            ! the whiskers end at data values (v is already sorted ascending: avoid mask stack temporaries)
+            block
+               real(R8P) :: lo_val, hi_val
+               lo_val = v(size(v))
+               hi_val = v(1)
+               do i = 1_I4P, size(v, kind=I4P)
+                  if (v(i) >= lo) then
+                     lo_val = v(i)
+                     exit
+                  endif
+               enddo
+               do i = size(v, kind=I4P), 1_I4P, -1_I4P
+                  if (v(i) <= hi) then
+                     hi_val = v(i)
+                     exit
+                  endif
+               enddo
+               lo = lo_val
+               hi = hi_val
+            endblock
          endif
          cx = [cx, x(1) + real(k - 1_I4P, R8P) * self%boxplot%separation]
          series%x = [series%x, cx(size(cx))]
@@ -1008,7 +1052,10 @@ contains
                integer(I4P)           :: nadd           !< Outliers in this box.
                integer(I4P)           :: at             !< Output outlier cursor.
 
-               nadd = count(v < lo .or. v > hi, kind=I4P)
+               nadd = 0_I4P
+               do i = 1_I4P, size(v, kind=I4P)
+                  if (v(i) < lo .or. v(i) > hi) nadd = nadd + 1_I4P
+               enddo
                if (nadd > 0_I4P) then
                   nold = size(series%outliers, 2, kind=I4P)
                   allocate(out_grown(2, nold + nadd))
