@@ -1221,6 +1221,7 @@ contains
    character(len=*),   intent(in)    :: suffix !< Text after each pair.
    integer(I4P)                      :: i      !< Counter.
 
+   if (self%discard) return ! a page drawn for its layout alone (`measure`): no text, so no number formatted
    do i = 1_I4P, size(x, kind=I4P)
       if (i > 1_I4P) then
          if (modulo(i - 1_I4P, PAIRS_PER_LINE) == 0_I4P) then

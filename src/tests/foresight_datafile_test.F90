@@ -6,7 +6,8 @@ program foresight_datafile_test
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_is_nan, ieee_positive_inf, ieee_quiet_nan, ieee_value
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight_datafile, only : datafile_object
-use penf, only : I4P, R8P
+use foresight_format, only : real_from_decimal
+use penf, only : I4P, I8P, R8P
 
 implicit none
 character(len=*), parameter   :: file = 'foresight_datafile_test.dat' !< Test data file.
@@ -23,7 +24,14 @@ character(len=8), parameter   :: cells(25) = [character(len=8) :: '3abc', '1e', 
                                               '-.5', 'e3', '1.e2', '1e999', '0x1.8p1', '-0X10', '1e-999', '0x', '0xg']
                                                                       !< Cells probed on gnuplot 6.0.
 real(R8P)                     :: expected(25)                         !< Their values, NaN for gaps.
-logical                       :: test_passed(16)                      !< Per-check outcome.
+logical                       :: test_passed(17)                      !< Per-check outcome.
+integer(I4P), parameter       :: NRAND = 30000_I4P                    !< Random numbers read (check 17).
+character(len=40)             :: token                                !< One of them as text.
+real(R8P)                     :: r(3)                                 !< Random draws.
+real(R8P)                     :: ref                                  !< Its value by real_from_decimal.
+logical                       :: ok                                   !< real_from_decimal converted it.
+integer(I4P)                  :: misread                              !< Values differing in a bit.
+integer, allocatable          :: seed(:)                              !< The generator's seed.
 integer(I4P)                  :: k                                    !< Counter.
 
 ! dataset 0: blocks {0,1,2} and {3,4}; dataset 1: {0,1}; a comment line and a missing cell
@@ -151,14 +159,68 @@ endif
 ! plotted: the cells with no number (-, +., .e1, e3) skipped, inf, nan, -inf and 1e999 gaps (not finite), as gnuplot
 call data%columns(1_I4P, 2_I4P, -1_I4P, 1_I4P, x, y)
 test_passed(16) = size(y) == size(cells) - 4 .and. count(.not. ieee_is_finite(y)) == 4
+
+! decimal cells read to the bit as real_from_decimal reads them (the fast path of short decimals, Clinger's, and the
+! READ of the others): random values written with 1 to 17 significant digits, as ES, F and integers, exponents to 40
+call random_seed(size=k)
+allocate(seed(k))
+seed = 20261227
+call random_seed(put=seed)
+open(newunit=unit, file=file, action='write', status='replace')
+do k = 1, NRAND
+   call random_number(r)
+   write(unit, '(I0,1X,A)') k, trim(random_token(r))
+enddo
+close(unit)
+call data%load(file, iostat, iomsg)
+test_passed(17) = iostat == 0_I4P .and. data%nrows == NRAND
+misread = 0_I4P
+if (test_passed(17)) then
+   call random_seed(put=seed)
+   do k = 1, NRAND
+      call random_number(r)
+      token = random_token(r)
+      call real_from_decimal(trim(token), ref, ok)
+      if (.not. ok) cycle
+      if (transfer(data%values(data%first(k) + 1), 1_I8P) /= transfer(ref, 1_I8P)) then
+         if (misread == 0_I4P) write(output_unit, '(A)') 'cell "'//trim(token)//'" misread'
+         misread = misread + 1_I4P
+      endif
+   enddo
+   test_passed(17) = misread == 0_I4P
+endif
 open(newunit=unit, file=file)
 close(unit, status='delete')
 
-write(output_unit, '(A,16L2)') 'foresight_datafile checks:', test_passed
+write(output_unit, '(A,17L2)') 'foresight_datafile checks:', test_passed
 write(output_unit, '(A,L1)') 'Are all tests passed? ', all(test_passed)
 if (.not. all(test_passed)) error stop 1
 
 contains
+   function random_token(r) result(token)
+   !< A decimal number as text from three draws in [0, 1): its magnitude 10**(-40..40), its digits (1 to 17) and form
+   !< (ES, F, an integer), its sign.
+   real(R8P), intent(in) :: r(3)  !< Draws.
+   character(len=40)     :: token !< Text.
+   real(R8P)             :: v     !< Value.
+   integer(I4P)          :: d     !< Digits.
+   character(len=16)     :: fmt   !< Its format.
+
+   v = 10.0_R8P**(80.0_R8P * r(1) - 40.0_R8P) * (1.0_R8P + r(2))
+   if (r(3) < 0.3_R8P) v = -v
+   d = 1_I4P + int(17.0_R8P * r(2), I4P)
+   if (r(3) < 0.6_R8P) then
+      write(fmt, '(A,I0,A,I0,A)') '(ES', d + 8, '.', d - 1, 'E3)'
+   elseif (r(3) < 0.85_R8P .and. abs(v) < 1.0e12_R8P) then
+      write(fmt, '(A,I0,A,I0,A)') '(F', 40, '.', min(d, 20), ')'
+   else
+      v = anint(v * 1.0e-30_R8P * 1.0e12_R8P)
+      fmt = '(F40.0)'
+   endif
+   write(token, fmt) v
+   token = adjustl(token)
+   endfunction random_token
+
    function inf(sgn) result(v)
    !< An infinity of the sign of `sgn` (strtod's `inf`, `-inf`).
    real(R8P), intent(in) :: sgn !< Sign.

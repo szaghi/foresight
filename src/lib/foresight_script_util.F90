@@ -7,6 +7,7 @@ use foresight_axes, only : axes_names, axes_object, contour_label, surface_conto
                            MAX_LINETYPES, boxplot_style, boxplot_words, polar_series, &
                            spider_words, POLAR_STYLES, colormap_object
 use foresight_datafile, only : datafile_object
+use foresight_fingerprint, only : file_fingerprint
 use foresight_voxel, only : vgrid_object
 use foresight_mesh_source, only : mesh_item
 use foresight_mesh_xh5f, only : STEP_LAST
@@ -174,6 +175,25 @@ public :: vgrid_index
 public :: vgrid_ranges
 public :: split_top
 public :: voxel_word
+
+integer, parameter :: DATA_CACHE_SIZE = 8 !< Data files kept parsed (`cached_load`).
+type :: data_cache_entry
+   !< A data file as `load_data` parsed it: the file, the options of the read, the file's fingerprint then, the data.
+   character(len=:), allocatable :: file          !< File name.
+   character(len=:), allocatable :: separator     !< `set datafile separator`.
+   character(len=:), allocatable :: missing       !< `set datafile missing`.
+   character(len=:), allocatable :: comments      !< `set datafile commentschars`.
+   logical                       :: keep_text = .false. !< Cell texts kept.
+   logical                       :: markdown = .false.  !< Read as Markdown tables.
+   integer(I4P)                  :: skip = -1_I4P !< First lines not read (-1: absent).
+   integer(I8P)                  :: fp(2) = [-1_I8P, 0_I8P] !< The file's size and content hash when parsed.
+   integer(I8P)                  :: used = 0_I8P  !< When it was last used (`data_cache_clock`).
+   type(datafile_object)         :: data          !< The data parsed.
+endtype data_cache_entry
+type(data_cache_entry), save :: data_cache(DATA_CACHE_SIZE) !< Data files parsed, reused while unchanged: a plot of six
+                                                            !< columns of one file reads it once, and a script run again
+                                                            !< on unchanged files reads none (szaghi/figure#17 G2).
+integer(I8P), save           :: data_cache_clock = 0_I8P   !< Uses counted, for the least recently used entry.
 
 contains
    subroutine gnuplot_values(self)
@@ -866,10 +886,82 @@ contains
       md = self%datafile_markdown
       if (len(file) > 3) md = md .or. file(len(file) - 2:) == '.md' .or. file(len(file) - 2:) == '.MD'
       if (len(file) > 9) md = md .or. file(len(file) - 8:) == '.markdown'
-      call data%load(file, iostat, iomsg, separator=self%separator, missing=self%missing, comments=self%comments, &
-                     keep_text=keep_text, skip=skip, markdown=md)
+      call cached_load(data, file, iostat, iomsg, self%separator, self%missing, self%comments, keep_text, skip, md)
    endif
    endsubroutine load_data
+
+   subroutine cached_load(data, file, iostat, iomsg, separator, missing, comments, keep_text, skip, markdown)
+   !< A data file loaded as `datafile_object%load` loads it, from `data_cache` when it was parsed with the same options
+   !< and its fingerprint (size and content hash, foresight_fingerprint) is unchanged; parsed and kept otherwise (the
+   !< least recently used entry replaced). A file changed between two reads is read again: what is reused is what the
+   !< file holds.
+   type(datafile_object),         intent(inout)        :: data      !< Data.
+   character(len=*),              intent(in)           :: file      !< File name.
+   integer(I4P),                  intent(out)          :: iostat    !< 0 on success.
+   character(len=:), allocatable, intent(out)          :: iomsg     !< Error message.
+   character(len=*),              intent(in)           :: separator !< Cell separator characters.
+   character(len=*),              intent(in)           :: missing   !< Missing data string.
+   character(len=*),              intent(in)           :: comments  !< Comment characters.
+   logical,                       intent(in), optional :: keep_text !< Keep the cell texts.
+   integer(I4P),                  intent(in), optional :: skip      !< First lines not read.
+   logical,                       intent(in)           :: markdown  !< Read as Markdown tables.
+   integer(I8P)                                        :: fp(2)     !< The file's fingerprint now.
+   integer(I4P)                                        :: sk        !< `skip` (-1: absent).
+   logical                                             :: kt        !< `keep_text`.
+   integer(I4P)                                        :: k, slot   !< Entry, the one used.
+
+   kt = .false.
+   if (present(keep_text)) kt = keep_text
+   sk = -1_I4P
+   if (present(skip)) sk = skip
+   fp = file_fingerprint(file)
+   data_cache_clock = data_cache_clock + 1_I8P
+   if (fp(1) >= 0_I8P) then
+      do k = 1_I4P, DATA_CACHE_SIZE
+         associate(e => data_cache(k))
+            if (.not. allocated(e%file)) cycle
+            if (e%file /= file .or. e%separator /= separator .or. e%missing /= missing .or. e%comments /= comments) cycle
+            if (e%keep_text .neqv. kt .or. e%markdown .neqv. markdown .or. e%skip /= sk) cycle
+            if (any(e%fp /= fp)) cycle
+            data = e%data
+            e%used = data_cache_clock
+            iostat = 0_I4P
+            iomsg = ''
+            return
+         endassociate
+      enddo
+   endif
+   call data%load(file, iostat, iomsg, separator=separator, missing=missing, comments=comments, keep_text=keep_text, &
+                  skip=skip, markdown=markdown)
+   if (iostat /= 0_I4P .or. fp(1) < 0_I8P) return
+   slot = 1_I4P
+   do k = 1_I4P, DATA_CACHE_SIZE ! the same file and options parsed before, else a free entry, else the oldest
+      if (.not. allocated(data_cache(k)%file)) then
+         slot = k
+         exit
+      endif
+      if (data_cache(k)%used < data_cache(slot)%used) slot = k
+   enddo
+   do k = 1_I4P, DATA_CACHE_SIZE
+      if (.not. allocated(data_cache(k)%file)) cycle
+      if (data_cache(k)%file == file .and. data_cache(k)%separator == separator .and. &
+          data_cache(k)%missing == missing .and. data_cache(k)%comments == comments .and. &
+          (data_cache(k)%keep_text .eqv. kt) .and. (data_cache(k)%markdown .eqv. markdown) .and. &
+          data_cache(k)%skip == sk) slot = k
+   enddo
+   associate(e => data_cache(slot))
+      e%file = file
+      e%separator = separator
+      e%missing = missing
+      e%comments = comments
+      e%keep_text = kt
+      e%markdown = markdown
+      e%skip = sk
+      e%fp = fp
+      e%used = data_cache_clock
+      e%data = data
+   endassociate
+   endsubroutine cached_load
 
 
    subroutine register_file(self, file)

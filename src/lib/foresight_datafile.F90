@@ -29,7 +29,7 @@ use, intrinsic :: iso_fortran_env, only : iostat_end, iostat_eor
 use foresight_expression, only : expression_host, expression_object, text_object => name_object
 use foresight_format, only : real_from_decimal
 use foresight_markdown, only : markdown_builder, markdown_rows
-use penf, only : I4P, R8P
+use penf, only : I4P, I8P, R8P
 
 implicit none
 private
@@ -1317,6 +1317,10 @@ contains
          endif
       endif
    endif
+   if (fast_decimal(token(body:last), v)) then
+      if (token(1:1) == '-') v = -v
+      return
+   endif
    call real_from_decimal(token(1:last), v, ok)
    if (.not. ok) v = ieee_value(1.0_R8P, ieee_quiet_nan)
    contains
@@ -1328,11 +1332,87 @@ contains
 
       next = from
       do while (next <= len(text))
-         if (scan(text(next:next), '0123456789') == 0) exit
+         if (llt(text(next:next), '0') .or. lgt(text(next:next), '9')) exit ! not a digit: two comparisons, not scan
          next = next + 1_I4P
       enddo
       endfunction skip_digits
    endfunction to_real
+
+   function fast_decimal(text, v) result(done)
+   !< The value of an unsigned decimal `D[.D][e[+-]D]`, exactly rounded, when it takes one exact operation (Clinger's
+   !< fast path): at most 15 significant digits (an integer M below 2**53, a double exactly) and a power of ten 10**k,
+   !< |k| <= 22 (a double exactly), so M * 10**k or M / 10**-k is a single rounding of exact operands, the value a
+   !< correctly rounding conversion (`real_from_decimal`'s READ) gives. False otherwise: the caller converts it.
+   character(len=*), intent(in)  :: text !< The number, without its sign.
+   real(R8P),        intent(out) :: v    !< Value.
+   logical                       :: done !< Converted here.
+   real(R8P), parameter :: POW10(0:22) = [1.0e0_R8P, 1.0e1_R8P, 1.0e2_R8P, 1.0e3_R8P, 1.0e4_R8P, 1.0e5_R8P, 1.0e6_R8P, &
+                                          1.0e7_R8P, 1.0e8_R8P, 1.0e9_R8P, 1.0e10_R8P, 1.0e11_R8P, 1.0e12_R8P, &
+                                          1.0e13_R8P, 1.0e14_R8P, 1.0e15_R8P, 1.0e16_R8P, 1.0e17_R8P, 1.0e18_R8P, &
+                                          1.0e19_R8P, 1.0e20_R8P, 1.0e21_R8P, 1.0e22_R8P] !< The exact powers of ten.
+   integer(I8P)                  :: m    !< Mantissa digits as an integer.
+   integer(I4P)                  :: nsig !< Its significant digits.
+   integer(I4P)                  :: frac !< Digits after the point.
+   integer(I4P)                  :: e    !< Exponent.
+   integer(I4P)                  :: esgn !< Its sign.
+   integer(I4P)                  :: k    !< Power of ten applied.
+   integer(I4P)                  :: i, d !< Character, digit.
+   logical                       :: point !< After the point.
+
+   done = .false.
+   v = 0.0_R8P
+   m = 0_I8P
+   nsig = 0_I4P
+   frac = 0_I4P
+   point = .false.
+   i = 1_I4P
+   do while (i <= len(text))
+      if (text(i:i) == '.') then
+         if (point) return
+         point = .true.
+      else
+         d = iachar(text(i:i)) - iachar('0')
+         if (d < 0_I4P .or. d > 9_I4P) exit
+         if (m > 0_I8P .or. d > 0_I4P) nsig = nsig + 1_I4P
+         if (nsig > 15_I4P) return
+         m = 10_I8P * m + int(d, I8P)
+         if (point) frac = frac + 1_I4P
+      endif
+      i = i + 1_I4P
+   enddo
+   e = 0_I4P
+   if (i <= len(text)) then ! the exponent: e or E, a sign, at most 4 digits
+      if (text(i:i) /= 'e' .and. text(i:i) /= 'E') return
+      i = i + 1_I4P
+      esgn = 1_I4P
+      if (i <= len(text)) then
+         if (text(i:i) == '+' .or. text(i:i) == '-') then
+            if (text(i:i) == '-') esgn = -1_I4P
+            i = i + 1_I4P
+         endif
+      endif
+      if (i > len(text) .or. len(text) - i + 1 > 4) return
+      do while (i <= len(text))
+         d = iachar(text(i:i)) - iachar('0')
+         if (d < 0_I4P .or. d > 9_I4P) return
+         e = 10_I4P * e + d
+         i = i + 1_I4P
+      enddo
+      e = esgn * e
+   endif
+   if (m == 0_I8P) then
+      done = .true.
+      return
+   endif
+   k = e - frac
+   if (abs(k) > 22_I4P) return
+   if (k >= 0_I4P) then
+      v = real(m, R8P) * POW10(k)
+   else
+      v = real(m, R8P) / POW10(-k)
+   endif
+   done = .true.
+   endfunction fast_decimal
 
    function hexadecimal(text, v) result(found)
    !< Value of the hexadecimal number at the start of `text` (after `0x`): digits, an optional point and digits, an
