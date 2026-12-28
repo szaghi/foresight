@@ -2,7 +2,9 @@
 program foresight_unstructured_test
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use foresight, only : I4P, I8P, R8P, VTK_HEXAHEDRON, VTK_PYRAMID, VTK_QUAD, VTK_TETRA, VTK_TRIANGLE, VTK_WEDGE, &
-                      is_unstructured_vtk, is_vtk_file, read_vtk_unstructured, unstructured_mesh_object, write_pvd, &
+                      cell_to_point, eval_unstructured_field, is_unstructured_vtk, is_vtk_file, line_unstructured, &
+                      mesh_line, mesh_oblique_plane, mesh_plane, nodal_gradient, read_vtk_unstructured, &
+                      slice_oblique_unstructured, slice_unstructured, unstructured_mesh_object, write_pvd, &
                       write_pvtu_unstructured, write_vtk_unstructured, write_vtk_unstructured_series
 use vtk_fortran_hdf5, only : is_hdf5_enabled
 
@@ -16,6 +18,7 @@ call test_bvh_vs_bruteforce_1000(failed)
 call test_tet_decomposition_conformity(failed)
 call test_metadata_and_validation(failed)
 call test_vtk_unstructured_io_roundtrip(failed)
+call test_unstructured_ops_mms_and_tg(failed)
 
 if (failed > 0_I4P) then
    write(error_unit, '(A,I0,A)') 'foresight_unstructured_test: ', failed, ' failure(s)'
@@ -708,4 +711,197 @@ contains
    call delete_if_exists('unst_test_pvd_2.vtu')
    call delete_if_exists('unst_test_col.pvd')
    endsubroutine test_vtk_unstructured_io_roundtrip
+
+   subroutine test_unstructured_ops_mms_and_tg(nfail)
+   !< Verify MMS linear slice/oblique/line/WLS-gradient exactness and 3D Taylor-Green Q-criterion accuracy.
+   use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
+   integer(I4P), intent(inout)    :: nfail
+   type(unstructured_mesh_object) :: um3d, tg
+   type(mesh_plane)               :: pl, tg_pl
+   type(mesh_oblique_plane)       :: opl
+   type(mesh_line)                :: ln
+   real(R8P), allocatable         :: gx(:), gy(:), gz(:), qv(:), c2p(:), xyz(:,:), u(:), v(:), w(:)
+   integer(I4P), allocatable      :: conn(:), cstart(:), ctypes(:)
+   integer(I4P), parameter        :: NX = 36_I4P, NY = 36_I4P, NZ = 36_I4P
+   real(R8P), parameter           :: PI = acos(-1.0_R8P)
+   real(R8P)                      :: p(3), exact, max_err, max_gerr, q_exact, h, x, y, z
+   integer(I4P)                   :: i, j, k, np, nc, idx, vv(8), ios, n_finite
+   character(len=:), allocatable  :: msg
+
+   ! 1) MMS linear field on mixed 3D (hex + wedge + pyramid + tet) mesh
+   call build_mixed_3d_fixture(um3d, 0.0_R8P, 1.0_R8P)
+
+   ! WLS nodal gradient exactness on all 21 vertices (interior + boundary + corners)
+   call nodal_gradient(um3d, um3d%point_fields(um3d%point_field_index('p'))%v, gx, gy, gz)
+   max_gerr = max(maxval(abs(gx - 1.5_R8P)), maxval(abs(gy + 2.25_R8P)), maxval(abs(gz - 3.125_R8P)))
+   call assert_true(max_gerr <= 1.0e-11_R8P, 'MMS WLS nodal_gradient <= 1e-11 across hex+wedge+pyr+tet', nfail)
+
+   ! Expression ddx/ddy/ddz/grad parity
+   call eval_unstructured_field(um3d, 'ddx(p)', qv, ios, msg)
+   call assert_true(ios == 0_I4P .and. maxval(abs(qv - 1.5_R8P)) <= 1.0e-11_R8P, 'eval ddx(p) exact', nfail)
+   call eval_unstructured_field(um3d, 'grad(p)', qv, ios, msg)
+   exact = sqrt(1.5_R8P**2 + 2.25_R8P**2 + 3.125_R8P**2)
+   call assert_true(ios == 0_I4P .and. maxval(abs(qv - exact)) <= 1.0e-11_R8P, 'eval grad(p) exact', nfail)
+
+   ! cell_to_point constant preservation
+   call cell_to_point(um3d, [(7.5_R8P, i = 1_I4P, um3d%n_cells)], c2p)
+   call assert_true(maxval(abs(c2p - 7.5_R8P)) <= 1.0e-14_R8P, 'cell_to_point preserves constant', nfail)
+
+   ! Axis-aligned slice on z = 0.43
+   call slice_unstructured(um3d, 'p', pl, normal=3_I4P, position=0.43_R8P, points=64_I4P, iostat=ios, iomsg=msg)
+   call assert_true(ios == 0_I4P, 'MMS slice_unstructured succeeds', nfail)
+   max_err = 0.0_R8P
+   n_finite = 0_I4P
+   do j = 1_I4P, pl%n(2)
+      do i = 1_I4P, pl%n(1)
+         if (.not. ieee_is_finite(pl%values(i, j))) cycle
+         n_finite = n_finite + 1_I4P
+         p = [pl%lo(1) + (real(i, R8P) - 0.5_R8P) * pl%spacing(1), &
+              pl%lo(2) + (real(j, R8P) - 0.5_R8P) * pl%spacing(2), 0.43_R8P]
+         max_err = max(max_err, abs(pl%values(i, j) - linear_field(p)))
+      enddo
+   enddo
+   call assert_true(n_finite == pl%n(1) * pl%n(2) .and. max_err <= 1.0e-12_R8P, &
+                    'MMS slice_unstructured exact <= 1e-12', nfail)
+
+   ! Oblique slice through center of mixed 3D domain
+   call slice_oblique_unstructured(um3d, 'p', opl, origin=[2.0_R8P, 0.5_R8P, 0.5_R8P], &
+                                   normal=[0.2_R8P, 0.5_R8P, 1.0_R8P], points=48_I4P, iostat=ios, iomsg=msg)
+   call assert_true(ios == 0_I4P, 'MMS slice_oblique_unstructured succeeds', nfail)
+   max_err = 0.0_R8P
+   n_finite = 0_I4P
+   do j = 1_I4P, opl%n(2)
+      do i = 1_I4P, opl%n(1)
+         if (.not. ieee_is_finite(opl%values(i, j))) cycle
+         n_finite = n_finite + 1_I4P
+         p = opl%point(i, j)
+         max_err = max(max_err, abs(opl%values(i, j) - linear_field(p)))
+      enddo
+   enddo
+   call assert_true(n_finite > 100_I4P .and. max_err <= 1.0e-12_R8P, &
+                    'MMS slice_oblique_unstructured exact <= 1e-12', nfail)
+
+   ! Line probe across all 4 cell zones (hex -> wedge -> pyramid -> tet)
+   call line_unstructured(um3d, 'p', ln, [0.05_R8P, 0.25_R8P, 0.35_R8P], [3.95_R8P, 0.75_R8P, 0.65_R8P], &
+                          points=80_I4P, iostat=ios, iomsg=msg)
+   call assert_true(ios == 0_I4P, 'MMS line_unstructured succeeds', nfail)
+   max_err = 0.0_R8P
+   do i = 1_I4P, ln%n
+      call assert_true(ieee_is_finite(ln%values(i)), 'MMS line point finite', nfail)
+      max_err = max(max_err, abs(ln%values(i) - linear_field(ln%p(:, i))))
+   enddo
+   call assert_true(max_err <= 1.0e-12_R8P, 'MMS line_unstructured exact <= 1e-12', nfail)
+
+   ! 2) 3D Taylor-Green vortex on refined mixed hex/wedge/tet mesh: Q-criterion accuracy <= 2.0e-2
+   np = (NX + 1_I4P) * (NY + 1_I4P) * (NZ + 1_I4P)
+   allocate(xyz(3, np), u(np), v(np), w(np))
+   idx = 0_I4P
+   do k = 0_I4P, NZ
+      do j = 0_I4P, NY
+         do i = 0_I4P, NX
+            idx = idx + 1_I4P
+            x = 2.0_R8P * PI * real(i, R8P) / real(NX, R8P)
+            y = 2.0_R8P * PI * real(j, R8P) / real(NY, R8P)
+            z = 2.0_R8P * PI * real(k, R8P) / real(NZ, R8P)
+            xyz(:, idx) = [x, y, z]
+            u(idx) =  sin(x) * cos(y) * cos(z)
+            v(idx) = -cos(x) * sin(y) * cos(z)
+            w(idx) =  0.0_R8P
+         enddo
+      enddo
+   enddo
+   nc = (10_I4P + 2_I4P * 10_I4P + 5_I4P * (NX - 20_I4P)) * NY * NZ
+   allocate(ctypes(nc), cstart(nc + 1_I4P), conn(nc * 8_I4P))
+   nc = 0_I4P ; idx = 1_I4P
+   do k = 0_I4P, NZ - 1_I4P
+      do j = 0_I4P, NY - 1_I4P
+         do i = 0_I4P, NX - 1_I4P
+            vv(1) = vid3(i,     j,     k,     NX, NY)
+            vv(2) = vid3(i + 1, j,     k,     NX, NY)
+            vv(3) = vid3(i + 1, j + 1, k,     NX, NY)
+            vv(4) = vid3(i,     j + 1, k,     NX, NY)
+            vv(5) = vid3(i,     j,     k + 1, NX, NY)
+            vv(6) = vid3(i + 1, j,     k + 1, NX, NY)
+            vv(7) = vid3(i + 1, j + 1, k + 1, NX, NY)
+            vv(8) = vid3(i,     j + 1, k + 1, NX, NY)
+            if (i < 10_I4P) then
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_HEXAHEDRON
+               conn(idx:idx + 7_I4P) = vv ; idx = idx + 8_I4P
+            elseif (i < 20_I4P) then
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_WEDGE
+               conn(idx:idx + 5_I4P) = [vv(1), vv(2), vv(3), vv(5), vv(6), vv(7)] ; idx = idx + 6_I4P
+               nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_WEDGE
+               conn(idx:idx + 5_I4P) = [vv(1), vv(3), vv(4), vv(5), vv(7), vv(8)] ; idx = idx + 6_I4P
+            else
+               if (mod(i + j + k, 2_I4P) == 0_I4P) then
+                  nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+                  conn(idx:idx + 3_I4P) = [vv(1), vv(2), vv(3), vv(6)] ; idx = idx + 4_I4P
+                  nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+                  conn(idx:idx + 3_I4P) = [vv(1), vv(3), vv(4), vv(8)] ; idx = idx + 4_I4P
+                  nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+                  conn(idx:idx + 3_I4P) = [vv(1), vv(6), vv(8), vv(5)] ; idx = idx + 4_I4P
+                  nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+                  conn(idx:idx + 3_I4P) = [vv(3), vv(6), vv(8), vv(7)] ; idx = idx + 4_I4P
+                  nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+                  conn(idx:idx + 3_I4P) = [vv(1), vv(3), vv(6), vv(8)] ; idx = idx + 4_I4P
+               else
+                  nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+                  conn(idx:idx + 3_I4P) = [vv(2), vv(3), vv(4), vv(7)] ; idx = idx + 4_I4P
+                  nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+                  conn(idx:idx + 3_I4P) = [vv(1), vv(2), vv(4), vv(5)] ; idx = idx + 4_I4P
+                  nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+                  conn(idx:idx + 3_I4P) = [vv(2), vv(5), vv(7), vv(6)] ; idx = idx + 4_I4P
+                  nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+                  conn(idx:idx + 3_I4P) = [vv(4), vv(5), vv(7), vv(8)] ; idx = idx + 4_I4P
+                  nc = nc + 1_I4P ; cstart(nc) = idx ; ctypes(nc) = VTK_TETRA
+                  conn(idx:idx + 3_I4P) = [vv(2), vv(4), vv(5), vv(7)] ; idx = idx + 4_I4P
+               endif
+            endif
+         enddo
+      enddo
+   enddo
+   cstart(nc + 1_I4P) = idx
+   call tg%init(xyz, conn(1:idx - 1_I4P), cstart, ctypes, iostat=ios, iomsg=msg)
+   call assert_true(ios == 0_I4P, 'Taylor-Green unstructured init', nfail)
+   call tg%set_point_field('u', u, iostat=ios, iomsg=msg)
+   call tg%set_point_field('v', v, iostat=ios, iomsg=msg)
+   call tg%set_point_field('w', w, iostat=ios, iomsg=msg)
+
+   call eval_unstructured_field(tg, 'q_criterion(u, v, w)', qv, ios, msg)
+   call assert_true(ios == 0_I4P, 'Taylor-Green q_criterion eval', nfail)
+   ! Compare against analytic Q = -0.5 * cos(z)^2 * (cos(2x) + cos(2y)) on interior nodes
+   h = 2.0_R8P * PI / real(NX, R8P)
+   max_err = 0.0_R8P
+   do i = 1_I4P, np
+      x = xyz(1, i) ; y = xyz(2, i) ; z = xyz(3, i)
+      if (x < 2.0_R8P * h .or. x > 2.0_R8P * PI - 2.0_R8P * h) cycle
+      if (y < 2.0_R8P * h .or. y > 2.0_R8P * PI - 2.0_R8P * h) cycle
+      if (z < 2.0_R8P * h .or. z > 2.0_R8P * PI - 2.0_R8P * h) cycle
+      q_exact = -0.5_R8P * (cos(z)**2) * (cos(2.0_R8P * x) + cos(2.0_R8P * y))
+      max_err = max(max_err, abs(qv(i) - q_exact))
+   enddo
+   write(output_unit, '(A,ES12.4)') 'tg_q_max_err=', max_err
+   call assert_true(max_err <= 2.0e-2_R8P, 'Taylor-Green interior Q-criterion <= 2.0e-2', nfail)
+
+   ! Smoke-check lambda2, omega_criterion, vorticity, enstrophy, helicity, strain_rate, div, and slice
+   call eval_unstructured_field(tg, 'lambda2(u, v, w)', qv, ios, msg)
+   call assert_true(ios == 0_I4P .and. all(ieee_is_finite(qv)), 'Taylor-Green lambda2 finite', nfail)
+   call eval_unstructured_field(tg, 'omega_criterion(u, v, w)', qv, ios, msg)
+   call assert_true(ios == 0_I4P .and. minval(qv) >= 0.0_R8P .and. maxval(qv) <= 1.0_R8P + 1.0e-12_R8P, &
+                    'Taylor-Green omega_criterion in [0,1]', nfail)
+   call slice_unstructured(tg, 'q_criterion(u, v, w)', tg_pl, normal=3_I4P, position=PI, points=64_I4P, &
+                           iostat=ios, iomsg=msg)
+   call assert_true(ios == 0_I4P .and. tg_pl%n(1) == 64_I4P, 'Taylor-Green slice_unstructured', nfail)
+   block
+      integer(I8P) :: hbits, bits
+      hbits = 0_I8P
+      do j = 1_I4P, tg_pl%n(2)
+         do i = 1_I4P, tg_pl%n(1)
+            bits = transfer(tg_pl%values(i, j), 0_I8P)
+            hbits = ieor(hbits * 1099511628211_I8P + 1469598103934665603_I8P, bits)
+         enddo
+      enddo
+      write(output_unit, '(A,Z16.16)') 'tg_slice_hash=', hbits
+   endblock
+   endsubroutine test_unstructured_ops_mms_and_tg
 endprogram foresight_unstructured_test

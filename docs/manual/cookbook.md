@@ -2558,3 +2558,13 @@ Auto-discover a VTK checkpoint series with `discover_checkpoints`, evaluate a sc
 <<< @/examples/snippets/cb_transient.f90{fortran}
 
 <Plot name="cb_transient" gif :width="480" :height="270" caption="20-checkpoint von Karman wake transient sequence" />
+
+### Unstructured mixed-cell Q-criterion slice and line probe
+
+Assemble a 3D unstructured mesh mixing hexahedra, triangular wedges, and tetrahedra, evaluate `q_criterion(u, v, w)`
+via weighted least-squares nodal gradients, and plot both an axis-aligned BVH slice and a centerline probe. See
+[Unstructured meshes](/guide/mesh#unstructured-meshes-slicing-line-probes-and-nodal-vortex-criteria).
+
+<<< @/examples/snippets/cb_unstructured_slice-unst_slice.f90{fortran}
+
+<Plot name="cb_unstructured_slice" svg :width="820" :height="400" caption="Mixed-cell unstructured Taylor-Green vortex (hex | wedge | tet): Q-criterion slice and centerline probe" />

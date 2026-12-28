@@ -33,6 +33,8 @@ use foresight_surface, only : surface_object
 use foresight_unstructured, only : VTK_HEXAHEDRON, VTK_PYRAMID, VTK_QUAD, VTK_TETRA, VTK_TRIANGLE, VTK_WEDGE, &
                                    cell_type_is_2d, cell_type_nverts, unst_bvh_node, unst_field, &
                                    unstructured_mesh_object
+use foresight_unstructured_ops, only : cell_to_point, eval_unstructured_field, line_unstructured, nodal_gradient, &
+                                       slice_oblique_unstructured, slice_unstructured
 use foresight_volume, only : oblique_to_mesh, plane_to_mesh, volume_object
 use foresight_sys, only : rename_file, sleep_ms
 use foresight_theme, only : THEMES
@@ -105,6 +107,13 @@ public :: cell_type_nverts
 public :: unst_bvh_node
 public :: unst_field
 public :: unstructured_mesh_object
+! expose unstructured slicing, oblique cuts, line probes, nodal gradients, and vortex criteria
+public :: cell_to_point
+public :: eval_unstructured_field
+public :: line_unstructured
+public :: nodal_gradient
+public :: slice_oblique_unstructured
+public :: slice_unstructured
 ! expose 2D/3D RK4 streamline integration and Bishop-frame streamtubes
 public :: mesh_streamlines
 public :: mesh_streamlines_3d

@@ -265,6 +265,33 @@ call read_vtk_unstructured('mesh.vtkhdf', uloaded, step=3_I4P, iostat=iostat, io
 
 The full example is in the [cookbook](/manual/cookbook#vtk-xml-and-vtkhdf-amr-round-trip).
 
+## Unstructured meshes: slicing, line probes, and nodal vortex criteria
+
+`unstructured_mesh_object` (`foresight_unstructured` + `foresight_unstructured_ops`) brings the same slicing, probing,
+derived-expression, and vortex-identification pipeline to 2D (`VTK_TRIANGLE`, `VTK_QUAD`) and 3D (`VTK_TETRA`,
+`VTK_HEXAHEDRON`, `VTK_WEDGE`, `VTK_PYRAMID`) unstructured grids loaded from `.vtu`, `.pvtu`, or `.vtkhdf`:
+
+- **BVH-accelerated slicing & probes**: `slice_unstructured`, `slice_oblique_unstructured`, and `line_unstructured`
+  return the exact same `mesh_plane`, `mesh_oblique_plane`, and `mesh_line` containers as structured meshes, evaluated
+  in parallel with OpenMP (`0` bit diffs across thread counts).
+- **Weighted least-squares nodal gradients & operators**: `cell_to_point`, `nodal_gradient` ($1/r^2$ WLS, exact on
+  linear fields across mixed cells), and `eval_unstructured_field` support all 17 differential and single-pass
+  velocity-gradient operators (`ddx`/`ddy`/`ddz`, `grad`, `laplacian`, `div`, `curl_*`, `vorticity`, `enstrophy`,
+  `helicity`, `strain_rate`, `q_criterion`, `lambda2`, `omega_criterion`).
+
+```fortran
+use foresight, only : line_unstructured, mesh_line, mesh_plane, read_vtk_unstructured, &
+                      slice_unstructured, unstructured_mesh_object
+call read_vtk_unstructured('case.vtu', um, iostat, iomsg)
+call slice_unstructured(um, 'q_criterion(u, v, w)', plane, normal=3_I4P, position=0.1_R8P, iostat=iostat, iomsg=iomsg)
+call line_unstructured(um, 'q_criterion(u, v, w)', ln, [0.0_R8P, 1.5_R8P, 0.1_R8P], [6.0_R8P, 1.5_R8P, 0.1_R8P], &
+                       iostat=iostat, iomsg=iomsg)
+```
+
+<Plot name="cb_unstructured_slice" svg :width="820" :height="400" />
+
+The mixed-cell unstructured Taylor–Green example is in the [cookbook](/manual/cookbook#unstructured-mixed-cell-q-criterion-slice-and-line-probe).
+
 ## Immersed bodies: STL and `.loop` surfaces
 
 `surface_object` loads ASCII or binary `.stl` triangulated surfaces and 2D `.loop` polygon files (pure Fortran, no
