@@ -17,6 +17,8 @@ in CI.
 | **3** | [Papers and reports](./03-papers-and-reports/01-a-first-pdf) | Journal-ready PDFs with embedded fonts, LaTeX (`cairolatex`) and TeX math labels, and automated Markdown/LaTeX reports |
 | **4** | [From gnuplot](./04-from-gnuplot/01-running-a-script) | Running existing gnuplot 6.0 scripts, terminal differences, foresight extensions, and checking parity |
 | **5** | [Surfaces and splot](./05-surfaces-and-splot/01-a-field-as-an-image) | Heatmaps, contours, 3D surfaces, `pm3d` lighting, vector fields, voxels, and simulation mesh fields |
+| **6** | [2D CFD & optical flow](./06-cfd-2d-optical/01-loading-meshes) | Loading AMR/VTK/curvilinear meshes, vortex criteria, 3D LOS integration, knife-edge/dark-field/rainbow schlieren, shadowgraphs, interferograms, streamlines, and publication plates |
+| **7** | [Unstructured meshes](./07-unstructured-meshes/01-reading-vtu-vtkhdf) | Reading `.vtu`/`.pvtu`/`.vtkhdf`, BVH slicing & line probes, WLS nodal gradients, watertight Marching Tetrahedra, exterior boundaries, and 3D streamtubes |
 
 Tutorial 1 is the recommended starting point if you are new to `foresight`: its first three chapters use the Fortran
 library and the next three use the command-line interpreter (both drive the exact same plotting engine). Every other

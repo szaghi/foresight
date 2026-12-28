@@ -93,6 +93,25 @@ const docs = [
     ],
   },
   {
+    text: '6. 2D CFD & optical flow',
+    collapsed: true,
+    items: [
+      { text: 'Loading AMR, VTK & curvilinear meshes', link: '/tutorial/06-cfd-2d-optical/01-loading-meshes' },
+      { text: 'Derived fields & vortex criteria',      link: '/tutorial/06-cfd-2d-optical/02-derived-fields-and-vortices' },
+      { text: 'Optical flow diagnostics',              link: '/tutorial/06-cfd-2d-optical/03-optical-flow' },
+      { text: 'Streamlines & publication plates',      link: '/tutorial/06-cfd-2d-optical/04-streamlines-and-plates' },
+    ],
+  },
+  {
+    text: '7. Unstructured meshes',
+    collapsed: true,
+    items: [
+      { text: 'Reading .vtu, .pvtu & .vtkhdf',         link: '/tutorial/07-unstructured-meshes/01-reading-vtu-vtkhdf' },
+      { text: 'Slicing, probes & nodal gradients',     link: '/tutorial/07-unstructured-meshes/02-slicing-and-gradients' },
+      { text: 'Marching Tetrahedra & 3D rendering',    link: '/tutorial/07-unstructured-meshes/03-isosurfaces-and-3d' },
+    ],
+  },
+  {
     text: 'Recipes',
     items: [
       { text: 'Cookbook', link: '/tutorial/cookbook' },
