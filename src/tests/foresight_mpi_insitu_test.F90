@@ -6,14 +6,20 @@ program foresight_mpi_insitu_test
 !< 3. Distributed `mpi_insitu_oblique` across ranks matches serial `slice_oblique_field` <= 1e-12.
 !< 4. Distributed `mpi_insitu_optical` (3D LOS integral) matches serial `los_field` <= 1e-12.
 !< 5. Distributed ADAM-layout `mpi_insitu_slice_adam_device` (raw var + schlieren `|grad|`) matches exact analytic values.
+!< 6. Sort-last opaque 3D compositing (`mpi_insitu_render3d`) across ranks matches serial `scene%render` with 0 byte diffs.
+!< 7. Visibility-ordered sort-last 3D volume compositing matches serial `<= 1/255` + synthetic ADAM-FNL cadence loop.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
+use foresight_isosurface, only : isosurface_object
 use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : los_field, slice_field, slice_oblique_field
 use foresight_mesh_slice, only : mesh_oblique_plane, mesh_plane
 use foresight_mpi_insitu, only : INSITU_OP_GRAD, INSITU_OP_VAR, insitu_bridge_object, mpi_insitu_oblique, &
-                                 mpi_insitu_optical, mpi_insitu_slice, mpi_insitu_slice_adam_device
+                                 mpi_insitu_optical, mpi_insitu_render3d, mpi_insitu_slice, &
+                                 mpi_insitu_slice_adam_device, mpi_insitu_step_3d
+use foresight_render3d, only : scene3d_object, transfer_function_object
+use foresight_volume, only : volume_object
 use mpi_f08
-use penf, only : I4P, I8P, R8P
+use penf, only : I1P, I4P, I8P, R4P, R8P
 
 implicit none
 integer :: ierr, me, nprocs
@@ -34,6 +40,8 @@ endif
 call check_zero_copy_view(me, nfail)
 call check_mpi_slice_and_optical(bridge, nfail)
 call check_mpi_adam_device_slice(bridge, nfail)
+call check_mpi_sort_last_opaque(bridge, nfail)
+call check_mpi_sort_last_volume_and_cadence(bridge, nfail)
 
 call bridge%free()
 call MPI_Allreduce(nfail, gfail, 1, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
@@ -41,7 +49,7 @@ if (me == 0) then
    if (gfail /= 0_I4P) then
       print '(A,I0,A)', 'foresight_mpi_insitu_test: FAILED (', gfail, ' failures)'
    else
-      print '(A,I0,A)', 'foresight_mpi_insitu_test (np=', nprocs, '): all 4 checks passed.'
+      print '(A,I0,A)', 'foresight_mpi_insitu_test (np=', nprocs, '): all 6 checks passed.'
    endif
 endif
 call MPI_Finalize(ierr)
@@ -256,6 +264,195 @@ contains
       endif
    endif
    endsubroutine check_mpi_adam_device_slice
+
+   subroutine check_mpi_sort_last_opaque(bridge, nfail)
+   !< Verify sort-last 3D opaque compositing (`mpi_insitu_render3d`) over 4 partitioned spheres produces 0 byte diffs
+   !< vs. single-rank serial `scene%render` on `-np 1, 2, 4`.
+   type(insitu_bridge_object), intent(in)    :: bridge
+   integer(I4P),               intent(inout) :: nfail
+   integer(I4P), parameter :: NS = 4_I4P, W = 160_I4P, H = 120_I4P, NG = 20_I4P
+   real(R8P),    parameter :: CTR(3, 4) = reshape([-0.75_R8P, -0.55_R8P, -0.20_R8P, &
+                                                    0.70_R8P, -0.45_R8P,  0.15_R8P, &
+                                                   -0.45_R8P,  0.65_R8P,  0.30_R8P, &
+                                                    0.60_R8P,  0.55_R8P, -0.25_R8P], [3, 4])
+   character(len=7), parameter :: COL(4) = ['#2a9d8f', '#e76f51', '#457b9d', '#e9c46a']
+   type(scene3d_object)    :: sc_loc, sc_ser
+   type(isosurface_object) :: iso
+   real(R8P),    allocatable :: f(:,:,:)
+   integer(I4P), allocatable :: rgba_mpi(:,:,:), rgba_ser(:,:,:)
+   integer(I4P)              :: s, i, j, k, ios, max_diff, non_bg
+   real(R8P)                 :: dx, x, y, z, lo(3)
+   character(len=:), allocatable :: msg
+
+   call sc_loc%init(width=W, height=H, background='#141820', ssao=.false., shadows=.false.)
+   call sc_loc%set_camera(position=[2.6_R8P, -3.2_R8P, 1.8_R8P], focal=[0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc_loc%set_axes_box(on=.true.)
+   call sc_loc%set_triad(on=.true.)
+   if (bridge%is_root()) then
+      call sc_ser%init(width=W, height=H, background='#141820', ssao=.false., shadows=.false.)
+      call sc_ser%set_camera(position=[2.6_R8P, -3.2_R8P, 1.8_R8P], focal=[0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+      call sc_ser%set_axes_box(on=.true.)
+      call sc_ser%set_triad(on=.true.)
+   endif
+
+   allocate(f(NG, NG, NG))
+   dx = 1.2_R8P / real(NG - 1_I4P, R8P)
+   do s = 1_I4P, NS
+      lo = CTR(:, s) - 0.6_R8P
+      do k = 1_I4P, NG
+         z = lo(3) + real(k - 1_I4P, R8P) * dx - CTR(3, s)
+         do j = 1_I4P, NG
+            y = lo(2) + real(j - 1_I4P, R8P) * dx - CTR(2, s)
+            do i = 1_I4P, NG
+               x = lo(1) + real(i - 1_I4P, R8P) * dx - CTR(1, s)
+               f(i, j, k) = sqrt(x * x + y * y + z * z)
+            enddo
+         enddo
+      enddo
+      call iso%extract_grid(f, lo, [dx, dx, dx], 0.42_R8P)
+      if (mod(s - 1_I4P, int(bridge%nprocs, I4P)) == int(bridge%rank, I4P)) then
+         call sc_loc%add_isosurface(iso, color=COL(s))
+      endif
+      if (bridge%is_root()) then
+         call sc_ser%add_isosurface(iso, color=COL(s))
+      endif
+   enddo
+
+   call mpi_insitu_render3d(bridge, sc_loc, rgba_mpi, ios, msg)
+   if (bridge%is_root()) then
+      call sc_ser%render(rgba_ser, ios, msg)
+      max_diff = maxval(abs(rgba_mpi - rgba_ser))
+      non_bg = count(rgba_mpi(1, :, :) /= 20_I4P .or. rgba_mpi(2, :, :) /= 24_I4P .or. rgba_mpi(3, :, :) /= 32_I4P)
+      if (ios /= 0_I4P .or. max_diff /= 0_I4P .or. non_bg < 1000_I4P) then
+         print '(A,3I6)', 'FAIL check_mpi_sort_last_opaque:', ios, max_diff, non_bg
+         nfail = nfail + 1_I4P
+      else
+         print '(A,I0,A,I0)', '  ok MPI sort-last 3D opaque compositing: max_diff=', max_diff, ' lit_px=', non_bg
+      endif
+      call sc_ser%free()
+   endif
+   call sc_loc%free()
+   endsubroutine check_mpi_sort_last_opaque
+
+   subroutine check_mpi_sort_last_volume_and_cadence(bridge, nfail)
+   !< Verify visibility-ordered sort-last 3D volume compositing across depth slabs (`<= 1/255` vs serial on uniform slab)
+   !< and a synthetic 10-step ADAM-FNL cadence loop (`cadence=5` renders steps 0, 5, 10 with zero checkpoints).
+   type(insitu_bridge_object), intent(in)    :: bridge
+   integer(I4P),               intent(inout) :: nfail
+   integer(I4P), parameter :: W = 128_I4P, H = 96_I4P, NXY = 24_I4P, NZ_TOT = 32_I4P
+   type(scene3d_object)           :: sc_loc, sc_ser
+   type(volume_object)            :: v_loc, v_ser
+   type(transfer_function_object) :: tf
+   integer(I4P), allocatable      :: rgba_mpi(:,:,:), rgba_ser(:,:,:)
+   real(R8P)                      :: dx, dz, z0_loc, z1_loc, x, y, z, r2
+   integer(I4P)                   :: i, j, k, k_lo, k_hi, nz_loc, ios, max_err, n_ok, n_tot, n_rendered
+   integer(I8P)                   :: st
+   logical                        :: did_render, ex_f
+   character(len=:), allocatable  :: msg
+   character(len=256)             :: fn
+   integer                        :: u_rm
+
+   dx = 2.0_R8P / real(NXY, R8P)
+   dz = 2.0_R8P / real(NZ_TOT, R8P)
+   call tf%set_extinction(1.8_R8P, palette='plasma')
+
+   ! Partition Z slabs across ranks: rank r owns k in [k_lo, k_hi]
+   k_lo = (int(bridge%rank, I4P) * NZ_TOT) / int(bridge%nprocs, I4P) + 1_I4P
+   k_hi = ((int(bridge%rank, I4P) + 1_I4P) * NZ_TOT) / int(bridge%nprocs, I4P)
+   nz_loc = max(k_hi - k_lo + 1_I4P, 1_I4P)
+   z0_loc = -1.0_R8P + real(k_lo - 1_I4P, R8P) * dz
+   z1_loc = -1.0_R8P + real(k_hi, R8P) * dz
+
+   ! Build local sub-volume with exact analytic u8 values (0..255)
+   call v_loc%init(NXY, NXY, nz_loc, [-1.0_R8P, -1.0_R8P, z0_loc], [dx, dx, dz])
+   allocate(v_loc%u8(NXY, NXY, nz_loc))
+   do k = 1_I4P, nz_loc
+      z = z0_loc + (real(k, R8P) - 0.5_R8P) * dz
+      do j = 1_I4P, NXY
+         y = -1.0_R8P + (real(j, R8P) - 0.5_R8P) * dx
+         do i = 1_I4P, NXY
+            x = -1.0_R8P + (real(i, R8P) - 0.5_R8P) * dx
+            r2 = x * x + y * y
+            v_loc%v(i, j, k) = real(255.0_R8P * exp(-3.0_R8P * r2) * (0.45_R8P + 0.35_R8P * (0.5_R8P * (z + 1.0_R8P))), R4P)
+            v_loc%u8(i, j, k) = int(min(255_I4P, max(0_I4P, nint(v_loc%v(i, j, k), I4P))), I1P)
+         enddo
+      enddo
+   enddo
+
+   call sc_loc%init(width=W, height=H, background='#0d1117', ssao=.false., shadows=.false.)
+   call sc_loc%set_camera(position=[0.0_R8P, 0.0_R8P, 3.6_R8P], focal=[0.0_R8P, 0.0_R8P, 0.0_R8P], &
+                          up=[0.0_R8P, 1.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+   call sc_loc%add_volume(v_loc, tf, sample_step=0.5_R8P, shade=.false., jitter=.false.)
+
+   if (bridge%is_root()) then
+      call v_ser%init(NXY, NXY, NZ_TOT, [-1.0_R8P, -1.0_R8P, -1.0_R8P], [dx, dx, dz])
+      allocate(v_ser%u8(NXY, NXY, NZ_TOT))
+      do k = 1_I4P, NZ_TOT
+         z = -1.0_R8P + (real(k, R8P) - 0.5_R8P) * dz
+         do j = 1_I4P, NXY
+            y = -1.0_R8P + (real(j, R8P) - 0.5_R8P) * dx
+            do i = 1_I4P, NXY
+               x = -1.0_R8P + (real(i, R8P) - 0.5_R8P) * dx
+               r2 = x * x + y * y
+               v_ser%v(i, j, k) = real(255.0_R8P * exp(-3.0_R8P * r2) * (0.45_R8P + 0.35_R8P * (0.5_R8P * (z + 1.0_R8P))), R4P)
+               v_ser%u8(i, j, k) = int(min(255_I4P, max(0_I4P, nint(v_ser%v(i, j, k), I4P))), I1P)
+            enddo
+         enddo
+      enddo
+      call sc_ser%init(width=W, height=H, background='#0d1117', ssao=.false., shadows=.false.)
+      call sc_ser%set_camera(position=[0.0_R8P, 0.0_R8P, 3.6_R8P], focal=[0.0_R8P, 0.0_R8P, 0.0_R8P], &
+                             up=[0.0_R8P, 1.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+      call sc_ser%add_volume(v_ser, tf, sample_step=0.5_R8P, shade=.false., jitter=.false.)
+   endif
+
+   call mpi_insitu_render3d(bridge, sc_loc, rgba_mpi, ios, msg)
+   if (bridge%is_root()) then
+      call sc_ser%render(rgba_ser, ios, msg)
+      max_err = maxval(abs(rgba_mpi(1:3, :, :) - rgba_ser(1:3, :, :)))
+      n_tot = W * H
+      n_ok = count(maxval(abs(rgba_mpi(1:3, :, :) - rgba_ser(1:3, :, :)), dim=1) <= 1_I4P)
+      if (ios /= 0_I4P .or. max_err > 1_I4P) then
+         print '(A,3I6)', 'FAIL check_mpi_sort_last_volume:', ios, max_err, n_ok
+         nfail = nfail + 1_I4P
+      else
+         print '(A,F7.3,A,I0)', '  ok MPI sort-last 3D volume compositing: <=1/255=', &
+               100.0_R8P * real(n_ok, R8P) / real(n_tot, R8P), '% max_err=', max_err
+      endif
+      call sc_ser%free()
+   endif
+
+   ! Synthetic 10-step ADAM-FNL cadence loop (`cadence=5` renders steps 0, 5, 10 with zero checkpoints)
+   n_rendered = 0_I4P
+   do st = 0_I8P, 10_I8P
+      call mpi_insitu_step_3d(bridge, st, sc_loc, 'tmp_insitu_test', did_render, ios, msg, out_dir='/tmp')
+      if (ios /= 0_I4P) then
+         if (bridge%is_root()) print '(A,I4,A)', 'FAIL mpi_insitu_step_3d: ', ios, trim(msg)
+         nfail = nfail + 1_I4P
+         exit
+      endif
+      if (did_render) n_rendered = n_rendered + 1_I4P
+   enddo
+   if (bridge%is_root()) then
+      if (n_rendered /= 3_I4P) then
+         print '(A,I0)', 'FAIL synthetic cadence loop count: ', n_rendered
+         nfail = nfail + 1_I4P
+      else
+         do st = 0_I8P, 10_I8P, 5_I8P
+            write(fn, '(A,I6.6,A)') '/tmp/tmp_insitu_test_', int(st, I4P), '.png'
+            inquire(file=trim(fn), exist=ex_f)
+            if (.not. ex_f) then
+               print '(A,A)', 'FAIL missing cadence PNG: ', trim(fn)
+               nfail = nfail + 1_I4P
+            else
+               open(newunit=u_rm, file=trim(fn), status='old')
+               close(u_rm, status='delete')
+            endif
+         enddo
+         print '(A,I0,A)', '  ok synthetic ADAM-FNL cadence loop: ', n_rendered, ' frames rendered (steps 0, 5, 10), 0 checkpoints'
+      endif
+   endif
+   call sc_loc%free()
+   endsubroutine check_mpi_sort_last_volume_and_cadence
 
    pure subroutine fill_analytic_rho(lo, dx, nc, ng, fld)
    real(R8P),    intent(in)  :: lo(3), dx

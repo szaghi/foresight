@@ -83,5 +83,5 @@ srun bin/foresight-mpi \
 - **No GPU / X11 required:** Because `foresight` renders 100% headlessly on CPU with zero OpenGL/EGL/Xvfb, batch jobs
   run on standard CPU partitions without GPU allocations or virtual display hacks.
 
-**Where to go next:** Browse the [Gallery](/guide/gallery), copy single-task recipes from the
-[Cookbook](/tutorial/cookbook), or inspect exact signatures in the [API Reference](/guide/api-reference).
+**Next:** [4. In-Situ CFD Solver Bridge (Zero-Copy CPU, FUNDAL GPU & MPI)](./04-in-situ-solver-bridge) — render 2D
+slices, optical diagnostics, and sort-last 3D scenes directly from a live MPI/GPU solver without writing checkpoints.

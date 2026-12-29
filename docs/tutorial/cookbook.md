@@ -2640,3 +2640,13 @@ against 1-thread and 16-thread CPU timings from `foresight_gpu_bench`. See
 <<< @/examples/snippets/cb_gpu_speedup.gp{gnuplot}
 
 <Plot name="cb_gpu_speedup" svg :width="740" :height="360" caption="FUNDAL GPU (RTX 4070 OpenACC & OpenMP-target) vs CPU wall-time benchmark" />
+
+### Zero-copy CPU views, ADAM device slicing, and sort-last 3D compositing
+
+Bind zero-copy `set_field_view` pointers directly into a solver's 5D block array `q(nb, ...)`, slice `|grad(rho)|` via
+`slice_adam_device_blocks`, and sort-last Z-buffer composite four rank-colored 3D partitions with global annotations.
+See [In-Situ Solver Bridge](./09-batch-hpc/04-in-situ-solver-bridge).
+
+<<< @/examples/snippets/cb_insitu_composite-insitu.f90{fortran}
+
+<Plot name="cb_insitu_composite" png :width="960" :height="640" caption="4-partition sort-last 3D Q-criterion composite over an ADAM-layout |grad(rho)| floor slice with global annotations" />

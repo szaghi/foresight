@@ -21,8 +21,12 @@ use foresight_mesh, only : BLOCK_UNSET, mesh_object
 use foresight_mesh_fields, only : field_expression
 use foresight_mesh_slice, only : mesh_oblique_plane, mesh_plane
 use foresight_optical, only : interferogram_filter, schlieren_filter, shadowgraph_filter
+use foresight_png, only : png_write
+use foresight_render3d, only : scene3d_object
+use foresight_render3d_annot, only : draw_scene3d_annotations
+use foresight_volume_render, only : raycast_volume_ray
 use mpi_f08
-use penf, only : I4P, I8P, R8P
+use penf, only : I4P, I8P, R4P, R8P
 
 implicit none
 private
@@ -33,8 +37,10 @@ public :: INSITU_OP_VMAG
 public :: insitu_bridge_object
 public :: mpi_insitu_oblique
 public :: mpi_insitu_optical
+public :: mpi_insitu_render3d
 public :: mpi_insitu_slice
 public :: mpi_insitu_slice_adam_device
+public :: mpi_insitu_step_3d
 
 type :: insitu_bridge_object
    !< MPI in-situ visualization bridge attached to a solver communicator.
@@ -542,6 +548,345 @@ contains
       enddo
    endif
    endsubroutine mpi_insitu_slice_adam_device
+
+   !--- Distributed Sort-Last 3D Scene Compositing ----------------------------------------------------------------------
+
+   subroutine mpi_insitu_render3d(bridge, local_scene, rgba_global, iostat, iomsg)
+   !< Render each rank's local 3D geometry and optional sub-volume, then sort-last composite across `bridge%comm` in
+   !< `O(log P)` binary-tree stages (`O(W*H)` memory and communication per rank) onto rank 0 into `rgba_global(4,W,H)`.
+   !< - Opaque pass: exact Z-buffer minimum reduction (`0` byte diffs vs serial when `ssao=.false.` and `shadows=.false.`).
+   !< - Volume pass: global opaque Z-buffer broadcast + front-to-back visibility-ordered Porter-Duff binary-tree merge.
+   !< - Annotations (`axes_box`, `triad`, `scalebar`): applied once on rank 0 using global reduced geometry bounds.
+   type(insitu_bridge_object),    intent(in)    :: bridge
+   type(scene3d_object),          intent(inout) :: local_scene
+   integer(I4P), allocatable,     intent(out)   :: rgba_global(:,:,:)
+   integer(I4P),                  intent(out)   :: iostat
+   character(len=:), allocatable, intent(out)   :: iomsg
+
+   real(R4P), parameter :: Z_INF = 1.0e30_R4P
+   real(R8P), parameter :: PI_R8 = acos(-1.0_R8P)
+   integer(I4P) :: w, h, rw, rh, px, py, qx, qy, m, iv, cut_a1, cut_a2
+   integer      :: mpi_err, step_p, peer, has_vol, any_vol, r, k, tmp_i, my_pos, front_rank
+   real(R4P), allocatable :: lrgb(:,:,:), lzbuf(:,:), rrgb(:,:,:), rzbuf(:,:)
+   real(R4P), allocatable :: vrgba(:,:,:), rvrgba(:,:,:)
+   real(R8P), allocatable :: depths(:)
+   integer,   allocatable :: order(:)
+   real(R8P) :: lbmin(3), lbmax(3), gbmin(3), gbmax(3), my_depth, vctr(3)
+   real(R4P) :: cpos(3), cr(3), cu(3), cf(3), zn, hw, hh, inv_fy, inv_so
+   real(R4P) :: lkey_w(3), cam_az(2), cos_cut, r_uv, sx, sy, ro(3), rd(3), cos_th, t_op
+   real(R4P) :: acc_r, acc_g, acc_b, acc_a, one_ma, r_a, g_a, b_a
+   logical   :: is_ortho, has_local_bnds
+   integer   :: has_bnds_i, any_bnds_i
+
+   iostat = 0_I4P ; iomsg = ''
+   if (.not. bridge%active) then
+      iostat = 1_I4P ; iomsg = 'mpi_insitu_render3d: bridge is not initialized' ; return
+   endif
+   w = local_scene%width ; h = local_scene%height
+   if (w < 1_I4P .or. h < 1_I4P) then
+      iostat = 1_I4P ; iomsg = 'mpi_insitu_render3d: invalid scene dimensions' ; return
+   endif
+   if (local_scene%ssaa) then
+      rw = 2_I4P * w ; rh = 2_I4P * h
+   else
+      rw = w ; rh = h
+   endif
+
+   ! 1. Local opaque rasterization (also calls camera%compute_basis)
+   call local_scene%render_opaque(rw, rh, lrgb, lzbuf)
+
+   ! 2. Sort-last O(log P) binary-tree Z-buffer opaque compositing onto rank 0
+   if (bridge%nprocs > 1) then
+      allocate(rzbuf(rw, rh), rrgb(3, rw, rh))
+      step_p = 1
+      do while (step_p < bridge%nprocs)
+         if (mod(bridge%rank, 2 * step_p) == 0) then
+            peer = bridge%rank + step_p
+            if (peer < bridge%nprocs) then
+               call MPI_Recv(rzbuf, int(rw * rh),     MPI_REAL, peer, 101, bridge%comm, MPI_STATUS_IGNORE, mpi_err)
+               call MPI_Recv(rrgb,  int(3 * rw * rh), MPI_REAL, peer, 102, bridge%comm, MPI_STATUS_IGNORE, mpi_err)
+               !$omp parallel do default(none) shared(rw, rh, lzbuf, lrgb, rzbuf, rrgb) private(px, py) schedule(static)
+               do py = 1_I4P, rh
+                  do px = 1_I4P, rw
+                     if (rzbuf(px, py) < lzbuf(px, py)) then
+                        lzbuf(px, py)  = rzbuf(px, py)
+                        lrgb(:, px, py) = rrgb(:, px, py)
+                     endif
+                  enddo
+               enddo
+               !$omp end parallel do
+            endif
+         else
+            peer = bridge%rank - step_p
+            call MPI_Send(lzbuf, int(rw * rh),     MPI_REAL, peer, 101, bridge%comm, mpi_err)
+            call MPI_Send(lrgb,  int(3 * rw * rh), MPI_REAL, peer, 102, bridge%comm, mpi_err)
+            exit
+         endif
+         step_p = step_p * 2
+      enddo
+      deallocate(rzbuf, rrgb)
+   endif
+
+   ! 3. Optional visibility-ordered sort-last 3D volume raycasting + Porter-Duff binary-tree compositing
+   has_vol = merge(1, 0, local_scene%vol_item%active)
+   call MPI_Allreduce(has_vol, any_vol, 1, MPI_INTEGER, MPI_MAX, bridge%comm, mpi_err)
+   if (any_vol > 0) then
+      ! Broadcast global opaque Z-buffer so every rank clips its volume rays against all ranks' opaque geometry
+      call MPI_Bcast(lzbuf, int(rw * rh), MPI_REAL, 0, bridge%comm, mpi_err)
+
+      allocate(vrgba(4, rw, rh))
+      vrgba = 0.0_R4P
+      if (local_scene%vol_item%active) then
+         vctr = 0.5_R8P * (real(local_scene%vol_item%lo, R8P) + real(local_scene%vol_item%hi, R8P))
+         my_depth = dot_product(vctr - local_scene%camera%position, local_scene%camera%forward)
+
+         cpos = real(local_scene%camera%position, R4P)
+         cr = real(local_scene%camera%right, R4P)
+         cu = real(local_scene%camera%cam_up, R4P)
+         cf = real(local_scene%camera%forward, R4P)
+         zn = real(local_scene%camera%eff_near, R4P)
+         is_ortho = local_scene%camera%orthographic
+         hw = 0.5_R4P * real(rw, R4P) ; hh = 0.5_R4P * real(rh, R4P)
+         inv_fy = real(tan(0.5_R8P * min(max(local_scene%camera%fov_deg, 1.0_R8P), 170.0_R8P) * PI_R8 / 180.0_R8P) / &
+                       (0.5_R8P * real(rh, R8P)), R4P)
+         inv_so = real(max(local_scene%camera%eff_ortho, 1.0e-12_R8P) / (0.5_R8P * real(rh, R8P)), R4P)
+         lkey_w = 0.42_R4P * cr + 0.55_R4P * cu - 0.72_R4P * cf
+         lkey_w = lkey_w / max(sqrt(sum(lkey_w * lkey_w)), 1.0e-20_R4P)
+         select case (local_scene%vol_item%cutaway_axis)
+         case (1_I4P) ; cut_a1 = 2_I4P ; cut_a2 = 3_I4P
+         case (2_I4P) ; cut_a1 = 1_I4P ; cut_a2 = 3_I4P
+         case default ; cut_a1 = 1_I4P ; cut_a2 = 2_I4P
+         endselect
+         cam_az = [cpos(cut_a1), cpos(cut_a2)]
+         r_uv = sqrt(cam_az(1) * cam_az(1) + cam_az(2) * cam_az(2))
+         if (r_uv > 1.0e-12_R4P) then ; cam_az = cam_az / r_uv ; else ; cam_az = [1.0_R4P, 0.0_R4P] ; endif
+         cos_cut = real(cos(0.5_R8P * real(local_scene%vol_item%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
+
+         !$omp parallel do default(none) &
+         !$omp shared(rw, rh, local_scene, lzbuf, vrgba, cpos, cr, cu, cf, zn, hw, hh, inv_fy, inv_so, is_ortho, &
+         !$omp        lkey_w, cam_az, cos_cut, cut_a1, cut_a2) &
+         !$omp private(px, py, sx, sy, ro, rd, cos_th, t_op, acc_r, acc_g, acc_b, acc_a) schedule(dynamic, 1)
+         do py = 1_I4P, rh
+            sy = hh - (real(py, R4P) - 0.5_R4P)
+            do px = 1_I4P, rw
+               sx = (real(px, R4P) - 0.5_R4P) - hw
+               if (is_ortho) then
+                  ro = cpos + (sx * inv_so) * cr + (sy * inv_so) * cu
+                  rd = cf ; cos_th = 1.0_R4P
+               else
+                  ro = cpos
+                  rd = (sx * inv_fy) * cr + (sy * inv_fy) * cu + cf
+                  cos_th = 1.0_R4P / sqrt(rd(1) * rd(1) + rd(2) * rd(2) + rd(3) * rd(3))
+                  rd = rd * cos_th
+               endif
+               if (lzbuf(px, py) < Z_INF * 0.5_R4P) then
+                  t_op = lzbuf(px, py) / cos_th
+               else
+                  t_op = Z_INF
+               endif
+               acc_r = 0.0_R4P ; acc_g = 0.0_R4P ; acc_b = 0.0_R4P ; acc_a = 0.0_R4P
+               call raycast_volume_ray(local_scene%vol_item, ro, rd, px, py, zn, t_op, lkey_w, cam_az, cos_cut, &
+                                       cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+               vrgba(1, px, py) = acc_r ; vrgba(2, px, py) = acc_g
+               vrgba(3, px, py) = acc_b ; vrgba(4, px, py) = acc_a
+            enddo
+         enddo
+         !$omp end parallel do
+      else
+         my_depth = huge(1.0_R8P)
+      endif
+
+      ! Determine front-to-back visibility order of ranks by sub-volume centroid depth
+      allocate(depths(0:bridge%nprocs - 1), order(0:bridge%nprocs - 1))
+      call MPI_Allgather(my_depth, 1, MPI_DOUBLE_PRECISION, depths, 1, MPI_DOUBLE_PRECISION, bridge%comm, mpi_err)
+      do r = 0, bridge%nprocs - 1
+         order(r) = r
+      enddo
+      ! Insertion sort by ascending depth (tie-break by ascending rank)
+      do r = 1, bridge%nprocs - 1
+         tmp_i = order(r)
+         k = r - 1
+         do while (k >= 0)
+            if (depths(order(k)) > depths(tmp_i) .or. &
+                (depths(order(k)) == depths(tmp_i) .and. order(k) > tmp_i)) then
+               order(k + 1) = order(k)
+               k = k - 1
+            else
+               exit
+            endif
+         enddo
+         order(k + 1) = tmp_i
+      enddo
+      my_pos = 0
+      do r = 0, bridge%nprocs - 1
+         if (order(r) == bridge%rank) then ; my_pos = r ; exit ; endif
+      enddo
+
+      ! O(log P) binary-tree front-to-back Porter-Duff OVER compositing in visibility order
+      if (bridge%nprocs > 1) then
+         allocate(rvrgba(4, rw, rh))
+         step_p = 1
+         do while (step_p < bridge%nprocs)
+            if (mod(my_pos, 2 * step_p) == 0) then
+               if (my_pos + step_p < bridge%nprocs) then
+                  peer = order(my_pos + step_p)
+                  call MPI_Recv(rvrgba, int(4 * rw * rh), MPI_REAL, peer, 201, bridge%comm, MPI_STATUS_IGNORE, mpi_err)
+                  !$omp parallel do default(none) shared(rw, rh, vrgba, rvrgba) private(px, py, one_ma) schedule(static)
+                  do py = 1_I4P, rh
+                     do px = 1_I4P, rw
+                        one_ma = 1.0_R4P - vrgba(4, px, py)
+                        vrgba(1, px, py) = vrgba(1, px, py) + one_ma * rvrgba(1, px, py)
+                        vrgba(2, px, py) = vrgba(2, px, py) + one_ma * rvrgba(2, px, py)
+                        vrgba(3, px, py) = vrgba(3, px, py) + one_ma * rvrgba(3, px, py)
+                        vrgba(4, px, py) = vrgba(4, px, py) + one_ma * rvrgba(4, px, py)
+                     enddo
+                  enddo
+                  !$omp end parallel do
+               endif
+            else
+               peer = order(my_pos - step_p)
+               call MPI_Send(vrgba, int(4 * rw * rh), MPI_REAL, peer, 201, bridge%comm, mpi_err)
+               exit
+            endif
+            step_p = step_p * 2
+         enddo
+         deallocate(rvrgba)
+
+         front_rank = order(0)
+         if (front_rank /= 0) then
+            if (bridge%rank == front_rank) then
+               call MPI_Send(vrgba, int(4 * rw * rh), MPI_REAL, 0, 202, bridge%comm, mpi_err)
+            elseif (bridge%is_root()) then
+               call MPI_Recv(vrgba, int(4 * rw * rh), MPI_REAL, front_rank, 202, bridge%comm, MPI_STATUS_IGNORE, mpi_err)
+            endif
+         endif
+      endif
+
+      ! Composite global volume over global opaque image on rank 0
+      if (bridge%is_root()) then
+         !$omp parallel do default(none) shared(rw, rh, lrgb, vrgba) private(px, py, one_ma) schedule(static)
+         do py = 1_I4P, rh
+            do px = 1_I4P, rw
+               if (vrgba(4, px, py) > 0.0_R4P) then
+                  one_ma = 1.0_R4P - vrgba(4, px, py)
+                  lrgb(1, px, py) = min(1.0_R4P, max(0.0_R4P, vrgba(1, px, py) + one_ma * lrgb(1, px, py)))
+                  lrgb(2, px, py) = min(1.0_R4P, max(0.0_R4P, vrgba(2, px, py) + one_ma * lrgb(2, px, py)))
+                  lrgb(3, px, py) = min(1.0_R4P, max(0.0_R4P, vrgba(3, px, py) + one_ma * lrgb(3, px, py)))
+               endif
+            enddo
+         enddo
+         !$omp end parallel do
+      endif
+      deallocate(vrgba, depths, order)
+   endif
+
+   ! 4. Global geometry bounds reduction for 3D annotations (if any enabled)
+   if (local_scene%axes_box%active .or. local_scene%triad%active .or. local_scene%scalebar%active) then
+      lbmin = huge(1.0_R8P) ; lbmax = -huge(1.0_R8P) ; has_local_bnds = .false.
+      do m = 1_I4P, local_scene%n_meshes
+         do iv = 1_I4P, local_scene%meshes(m)%n_vertices
+            lbmin(1) = min(lbmin(1), real(local_scene%meshes(m)%vertices(1, iv), R8P))
+            lbmin(2) = min(lbmin(2), real(local_scene%meshes(m)%vertices(2, iv), R8P))
+            lbmin(3) = min(lbmin(3), real(local_scene%meshes(m)%vertices(3, iv), R8P))
+            lbmax(1) = max(lbmax(1), real(local_scene%meshes(m)%vertices(1, iv), R8P))
+            lbmax(2) = max(lbmax(2), real(local_scene%meshes(m)%vertices(2, iv), R8P))
+            lbmax(3) = max(lbmax(3), real(local_scene%meshes(m)%vertices(3, iv), R8P))
+            has_local_bnds = .true.
+         enddo
+      enddo
+      if (local_scene%vol_item%active) then
+         lbmin = min(lbmin, real(local_scene%vol_item%lo, R8P))
+         lbmax = max(lbmax, real(local_scene%vol_item%hi, R8P))
+         has_local_bnds = .true.
+      endif
+      has_bnds_i = merge(1, 0, has_local_bnds)
+      call MPI_Reduce(lbmin,      gbmin,      3, MPI_DOUBLE_PRECISION, MPI_MIN, 0, bridge%comm, mpi_err)
+      call MPI_Reduce(lbmax,      gbmax,      3, MPI_DOUBLE_PRECISION, MPI_MAX, 0, bridge%comm, mpi_err)
+      call MPI_Reduce(has_bnds_i, any_bnds_i, 1, MPI_INTEGER,          MPI_MAX, 0, bridge%comm, mpi_err)
+   endif
+
+   ! 5. Quantize final RGBA (with optional 2x2 SSAA downsample) and draw annotations once on rank 0
+   if (bridge%is_root()) then
+      allocate(rgba_global(4, w, h))
+      if (local_scene%ssaa) then
+         !$omp parallel do default(none) shared(w, h, lrgb, rgba_global) private(px, py, qx, qy, r_a, g_a, b_a) schedule(static)
+         do py = 1_I4P, h
+            qy = 2_I4P * py - 1_I4P
+            do px = 1_I4P, w
+               qx = 2_I4P * px - 1_I4P
+               r_a = 0.25_R4P * (lrgb(1, qx, qy) + lrgb(1, qx+1_I4P, qy) + lrgb(1, qx, qy+1_I4P) + lrgb(1, qx+1_I4P, qy+1_I4P))
+               g_a = 0.25_R4P * (lrgb(2, qx, qy) + lrgb(2, qx+1_I4P, qy) + lrgb(2, qx, qy+1_I4P) + lrgb(2, qx+1_I4P, qy+1_I4P))
+               b_a = 0.25_R4P * (lrgb(3, qx, qy) + lrgb(3, qx+1_I4P, qy) + lrgb(3, qx, qy+1_I4P) + lrgb(3, qx+1_I4P, qy+1_I4P))
+               rgba_global(1, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * r_a, I4P)))
+               rgba_global(2, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * g_a, I4P)))
+               rgba_global(3, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * b_a, I4P)))
+               rgba_global(4, px, py) = 255_I4P
+            enddo
+         enddo
+         !$omp end parallel do
+      else
+         !$omp parallel do default(none) shared(w, h, lrgb, rgba_global) private(px, py) schedule(static)
+         do py = 1_I4P, h
+            do px = 1_I4P, w
+               rgba_global(1, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * lrgb(1, px, py), I4P)))
+               rgba_global(2, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * lrgb(2, px, py), I4P)))
+               rgba_global(3, px, py) = min(255_I4P, max(0_I4P, nint(255.0_R4P * lrgb(3, px, py), I4P)))
+               rgba_global(4, px, py) = 255_I4P
+            enddo
+         enddo
+         !$omp end parallel do
+      endif
+      if (local_scene%axes_box%active .or. local_scene%triad%active .or. local_scene%scalebar%active) then
+         if (any_bnds_i == 0) then ; gbmin = 0.0_R8P ; gbmax = 1.0_R8P ; endif
+         call draw_scene3d_annotations(rgba_global, w, h, local_scene%camera%position, local_scene%camera%focal, &
+                                       local_scene%camera%right, local_scene%camera%cam_up, local_scene%camera%forward, &
+                                       local_scene%camera%fov_deg, local_scene%camera%orthographic, &
+                                       local_scene%camera%eff_ortho, local_scene%camera%eff_near, &
+                                       local_scene%background, gbmin, gbmax, local_scene%axes_box, local_scene%triad, &
+                                       local_scene%scalebar)
+      endif
+   else
+      allocate(rgba_global(4, 0, 0))
+   endif
+   endsubroutine mpi_insitu_render3d
+
+   subroutine mpi_insitu_step_3d(bridge, step, local_scene, prefix, rendered, iostat, iomsg, out_dir)
+   !< Solver time-loop cadence helper: early-returns on non-trigger steps, otherwise composites `local_scene` via
+   !< `mpi_insitu_render3d` and saves `<out_dir>/<prefix>_<step:06d>.png` from rank 0 (zero checkpoint files written).
+   type(insitu_bridge_object),    intent(in)           :: bridge
+   integer(I8P),                  intent(in)           :: step
+   type(scene3d_object),          intent(inout)        :: local_scene
+   character(len=*),              intent(in)           :: prefix
+   logical,                       intent(out)          :: rendered
+   integer(I4P),                  intent(out)          :: iostat
+   character(len=:), allocatable, intent(out)          :: iomsg
+   character(len=*),              intent(in), optional :: out_dir
+
+   integer(I4P), allocatable :: rgba(:,:,:)
+   character(len=512)        :: fname
+   integer                   :: mpi_err, lstat, gstat
+
+   rendered = .false. ; iostat = 0_I4P ; iomsg = ''
+   if (.not. bridge%should_trigger(step)) return
+   call mpi_insitu_render3d(bridge, local_scene, rgba, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   if (bridge%is_root()) then
+      if (present(out_dir)) then
+         if (len_trim(out_dir) > 0) then
+            write(fname, '(A,A,A,A,I6.6,A)') trim(out_dir), '/', trim(prefix), '_', int(step, I4P), '.png'
+         else
+            write(fname, '(A,A,I6.6,A)') trim(prefix), '_', int(step, I4P), '.png'
+         endif
+      else
+         write(fname, '(A,A,I6.6,A)') trim(prefix), '_', int(step, I4P), '.png'
+      endif
+      call png_write(trim(fname), rgba, iostat=iostat, iomsg=iomsg)
+   endif
+   lstat = int(iostat)
+   call MPI_Bcast(lstat, 1, MPI_INTEGER, 0, bridge%comm, mpi_err)
+   if (lstat /= 0) then ; iostat = int(lstat, I4P) ; return ; endif
+   rendered = .true.
+   endsubroutine mpi_insitu_step_3d
 
    !--- Internal Helpers -----------------------------------------------------------------------------------------------
 

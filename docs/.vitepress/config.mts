@@ -128,6 +128,7 @@ const docs = [
       { text: '360° camera orbits & encoding',         link: '/tutorial/09-batch-hpc/01-camera-orbits' },
       { text: 'Transient checkpoints & SWMR',          link: '/tutorial/09-batch-hpc/02-transient-checkpoints' },
       { text: 'OpenMP & MPI cluster batch runs',       link: '/tutorial/09-batch-hpc/03-openmp-and-mpi' },
+      { text: 'In-situ solver bridge (GPU & MPI)',     link: '/tutorial/09-batch-hpc/04-in-situ-solver-bridge' },
     ],
   },
   {
