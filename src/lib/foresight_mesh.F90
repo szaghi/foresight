@@ -40,8 +40,11 @@ integer(I4P), parameter :: BLOCK_CURVILINEAR = 3_I4P   !< Coordinates of every n
 character(len=1), parameter :: AXIS_NAME(3) = ['x', 'y', 'z'] !< Axis names, for the messages.
 
 type :: mesh_field
-   !< The values of a field on a block.
-   real(R8P), allocatable :: v(:,:,:) !< Values at the cell centres, ghosts included; unallocated if not loaded.
+   !< The values of a field on a block (owning allocatable `v` or non-owning zero-copy pointer view `v_view`).
+   real(R8P), allocatable :: v(:,:,:)              !< Owning cell-centre values, ghosts included; unallocated if unloaded.
+   real(R8P), pointer     :: v_view(:,:,:) => null() !< Non-owning zero-copy pointer view (`set_field_view`).
+   contains
+      procedure, pass(self) :: is_loaded !< Whether either `v` is allocated or `v_view` is associated.
 endtype mesh_field
 
 type :: mesh_block
@@ -83,7 +86,8 @@ type :: mesh_object
       procedure, pass(self) :: set_block       !< Give a uniform block.
       procedure, pass(self) :: set_rectilinear !< Give a rectilinear block.
       procedure, pass(self) :: set_curvilinear !< Declare a curvilinear block.
-      procedure, pass(self) :: set_field       !< Give a field on a block.
+      procedure, pass(self) :: set_field       !< Give a field on a block (owning copy).
+      procedure, pass(self) :: set_field_view  !< Bind a zero-copy non-owning pointer view to a solver field array.
       procedure, pass(self) :: set_constant    !< Give a constant of the run.
       procedure, pass(self) :: set_macro       !< Define a reusable field macro expression.
       procedure, pass(self) :: check           !< What is wrong with the mesh.
@@ -93,6 +97,14 @@ type :: mesh_object
 endtype mesh_object
 
 contains
+   pure function is_loaded(self) result(yes)
+   !< Whether `self` holds field values (either owning `v` or zero-copy pointer view `v_view`).
+   class(mesh_field), intent(in) :: self !< Field.
+   logical                       :: yes  !< Loaded.
+
+   yes = allocated(self%v) .or. associated(self%v_view)
+   endfunction is_loaded
+
    pure function center(self, axis, i) result(x)
    !< The coordinate along `axis` of the centre of the stored cell `i` (1 the first one, ghosts included).
    class(mesh_block), intent(in) :: self !< Block.
@@ -390,9 +402,46 @@ contains
       return
    endif
    if (allocated(self%blocks(b)%fields(f)%v)) deallocate(self%blocks(b)%fields(f)%v)
+   nullify(self%blocks(b)%fields(f)%v_view)
    allocate(self%blocks(b)%fields(f)%v(n(1), n(2), n(3)))
    self%blocks(b)%fields(f)%v = values
    endsubroutine set_field
+
+   subroutine set_field_view(self, b, name, values, iostat, iomsg)
+   !< Bind a non-owning zero-copy pointer view to a solver-owned 3D field array `values(:,:,:)` (ghosts included).
+   !<
+   !< Declares `values(:,:,:)` without explicit lower bounds to avoid gfortran -O2 pointer-array descriptor bugs and
+   !< remaps bounds to `1:n(1), 1:n(2), 1:n(3)`. Caller must keep `values` alive while `self` references it.
+   class(mesh_object),            intent(inout) :: self          !< Mesh.
+   integer(I4P),                  intent(in)    :: b             !< Block index.
+   character(len=*),              intent(in)    :: name          !< Field name.
+   real(R8P),                     intent(in), target :: values(:,:,:) !< Contiguous solver array (no copy).
+   integer(I4P),                  intent(out)   :: iostat        !< 0 on success.
+   character(len=:), allocatable, intent(out)   :: iomsg         !< Error message.
+   integer(I4P)                                 :: f             !< Field index.
+   integer(I4P)                                 :: n(3), m(3)    !< Expected and actual shapes.
+
+   call in_mesh(self, b, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   if (self%blocks(b)%kind == BLOCK_UNSET) then
+      call fail('field '//trim(name)//': the block '//int_str(int(b, I8P))//' is not given yet', iostat, iomsg)
+      return
+   endif
+   f = self%field_index(name)
+   if (f == 0_I4P) then
+      call fail('no field '//trim(name)//' in the mesh: '//self%names_list(), iostat, iomsg)
+      return
+   endif
+   n = self%blocks(b)%stored()
+   m = shape(values, kind=I4P)
+   if (any(m /= n)) then
+      call fail('field '//trim(name)//' on the block '//trim(self%blocks(b)%name)//': shape '//shape_text(m)// &
+                ', '//shape_text(n)//' expected (ghosts included)', iostat, iomsg)
+      return
+   endif
+   if (allocated(self%blocks(b)%fields(f)%v)) deallocate(self%blocks(b)%fields(f)%v)
+   self%blocks(b)%fields(f)%v_view => values
+   endsubroutine set_field_view
 
    pure subroutine set_constant(self, name, value)
    !< Give the constant `name` of the run (`gamma`), which the expressions of derived fields read.
@@ -630,6 +679,7 @@ contains
    if (allocated(block%xyz)) deallocate(block%xyz)
    do f = 1_I4P, size(block%fields, kind=I4P)
       if (allocated(block%fields(f)%v)) deallocate(block%fields(f)%v)
+      nullify(block%fields(f)%v_view)
    enddo
    endsubroutine start_block
 

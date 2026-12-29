@@ -8,6 +8,8 @@ use foresight_figure, only : figure_info, figure_object
 use foresight_fit, only : fit, fit_report, fit_result, fit_settings, model_function
 use foresight_fingerprint, only : file_fingerprint
 use foresight_gpu, only : gpu_backend_name, gpu_init, gpu_is_available, gpu_set_enabled, gpu_sync
+use foresight_insitu_device_kernels, only : INSITU_OP_GRAD, INSITU_OP_LAPL, INSITU_OP_VAR, INSITU_OP_VMAG, &
+                                            slice_adam_device_blocks
 use foresight_io_vtk, only : is_unstructured_vtk, is_vtk_file, read_vtk, read_vtk_unstructured, write_pvd, &
                              write_pvtu_unstructured, write_vtk, write_vtk_unstructured, write_vtk_unstructured_series
 use foresight_isosurface, only : isosurface_object
@@ -193,12 +195,17 @@ public :: rename_file
 public :: sleep_ms
 ! expose the output theme names
 public :: THEMES
-! expose FUNDAL GPU runtime controls and synchronization
+! expose FUNDAL GPU runtime controls, synchronization, and ADAM-layout device slicing
+public :: INSITU_OP_GRAD
+public :: INSITU_OP_LAPL
+public :: INSITU_OP_VAR
+public :: INSITU_OP_VMAG
 public :: gpu_backend_name
 public :: gpu_init
 public :: gpu_is_available
 public :: gpu_set_enabled
 public :: gpu_sync
+public :: slice_adam_device_blocks
 ! expose PENF kinds
 public :: I4P, I8P, R4P, R8P
 endmodule foresight

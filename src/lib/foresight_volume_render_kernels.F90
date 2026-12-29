@@ -67,6 +67,15 @@ contains
    !$acc parallel loop independent gang vector collapse(2) &
    !$acc DEVICEVAR(u8_dev, brick_max_dev, bow_dev, lut_rgb_dev, lut_sigma_dev, rgb_dev, zbuf_dev)
    !$omp OMPLOOP collapse(2) &
+   !$omp private(i0, j0, k0, i1, j1, k1, bx, by, bz, lut_i, nsteps, st, &
+   !$omp         ic, jc, kc, im, ip, jm, jp, km, kp, hval, h64, &
+   !$omp         sx, sy, ro1, ro2, ro3, rd1, rd2, rd3, ird1, ird2, ird3, cos_th, t_op, &
+   !$omp         t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, t_st, t_ed, t, t_next, dt, t_skip, &
+   !$omp         acc_r, acc_g, acc_b, acc_a, one_ma, p1, p2, p3, fx, fy, fz, tx, ty, tz, &
+   !$omp         s000, s100, s010, s110, s001, s101, s011, s111, sval, sig, alpha_s, &
+   !$omp         cr_s, cg_s, cb_s, gx, gy, gz, g2, inv_g, ndl, hv1, hv2, hv3, inv_h, ndh, &
+   !$omp         shade_f, spec_f, jit_f, u_c, v_c, r_uv, b_ex_x, b_ex_y, b_ex_z, &
+   !$omp         blo1, blo2, blo3, bhi1, bhi2, bhi3) &
    !$omp DEVICEPTR(u8_dev, brick_max_dev, bow_dev, lut_rgb_dev, lut_sigma_dev, rgb_dev, zbuf_dev)
    do py = 1_I4P, h
       do px = 1_I4P, w

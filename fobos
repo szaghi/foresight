@@ -101,7 +101,7 @@ src          = src/lib/ src/tests/
 template  = template-static-lfortran
 build_dir = exe
 src       = src/lib/ src/tests/
-exclude   = src/tests/foresight_device_test.F90 src/tests/foresight_mpi_batch_test.F90 vtk_fortran_hdf5.F90
+exclude   = src/tests/foresight_device_test.F90 src/tests/foresight_mpi_batch_test.F90 src/tests/foresight_mpi_insitu_test.F90 vtk_fortran_hdf5.F90
 
 [tests-nvf]
 template  = template-static-nvf
@@ -152,8 +152,8 @@ template  = template-static-gnu
 build_dir = exe
 src       = src/lib/ src/tests/
 target    = src/tests/foresight_threads_test.F90
-cflags    = $CSTATIC_GNU $OPTIMIZE -fopenmp -DFORESIGHT_OMP_CFD_ONLY
-lflags    = $OPTIMIZE -fopenmp
+cflags    = $CSTATIC_GNU $OPTIMIZE -fopenmp -foffload=disable -DFORESIGHT_OMP_CFD_ONLY
+lflags    = $OPTIMIZE -fopenmp -foffload=disable
 
 [foresight-gnu]
 template  = template-static-gnu
@@ -166,8 +166,8 @@ template  = template-static-gnu
 build_dir = bin
 target    = src/app/foresight_cli.F90
 output    = foresight
-cflags    = $CSTATIC_GNU $OPTIMIZE -fopenmp
-lflags    = $OPTIMIZE -fopenmp
+cflags    = $CSTATIC_GNU $OPTIMIZE -fopenmp -foffload=disable
+lflags    = $OPTIMIZE -fopenmp -foffload=disable
 
 [foresight-intel]
 template  = template-static-intel
@@ -208,8 +208,8 @@ build_dir    = exe-mpi
 src          = src/lib/ src/mpi/ src/tests/
 target       = src/tests/foresight_mpi_batch_test.F90
 mpi          = True
-cflags       = $CSTATIC_GNU $OPTIMIZE -fopenmp -DHDFOR_MPI
-lflags       = $OPTIMIZE -fopenmp
+cflags       = $CSTATIC_GNU $OPTIMIZE -fopenmp -foffload=disable -DHDFOR_MPI
+lflags       = $OPTIMIZE -fopenmp -foffload=disable
 
 [foresight-mpi-gnu]
 template     = template-static-gnu
@@ -220,8 +220,8 @@ src          = src/lib/ src/mpi/
 target       = src/mpi/foresight_mpi_cli.F90
 output       = foresight-mpi
 mpi          = True
-cflags       = $CSTATIC_GNU $OPTIMIZE -fopenmp -DHDFOR_MPI
-lflags       = $OPTIMIZE -fopenmp
+cflags       = $CSTATIC_GNU $OPTIMIZE -fopenmp -foffload=disable -DHDFOR_MPI
+lflags       = $OPTIMIZE -fopenmp -foffload=disable
 
 [tests-mpi-intel]
 template     = template-static-intel
@@ -264,7 +264,7 @@ mklib     = static
 [template-static-gnu]
 compiler        = gnu
 exclude_dirs    = $EXDIRS
-exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90
+exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90 foresight_mpi_insitu_test.F90
 src             = src/lib/ src/app/
 cflags          = $CSTATIC_GNU $OPTIMIZE
 lflags          = $OPTIMIZE
@@ -277,7 +277,7 @@ jobs            = 10
 [template-static-gnu-debug]
 compiler        = gnu
 exclude_dirs    = $EXDIRS
-exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90
+exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90 foresight_mpi_insitu_test.F90
 src             = src/lib/ src/app/
 cflags          = $CSTATIC_GNU $DEBUG_GNU
 lflags          = $DEBUG_GNU
@@ -290,7 +290,7 @@ jobs            = 10
 [template-static-intel]
 compiler        = intel_nextgen
 exclude_dirs    = $EXDIRS
-exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90
+exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90 foresight_mpi_insitu_test.F90
 src             = src/lib/ src/app/
 cflags          = $CSTATIC_INT $OPTIMIZE
 lflags          = $OPTIMIZE
@@ -303,7 +303,7 @@ jobs            = 10
 [template-static-lfortran]
 compiler        = lfortran
 exclude_dirs    = $EXDIRS
-exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90
+exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90 foresight_mpi_insitu_test.F90
 src             = src/lib/ src/app/
 cflags          = $CSTATIC_LF $OPTIMIZE
 lflags          = $OPTIMIZE
@@ -316,7 +316,7 @@ jobs            = 10
 [template-static-nvf]
 compiler        = nvfortran
 exclude_dirs    = $EXDIRS
-exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90
+exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90 foresight_mpi_insitu_test.F90
 src             = src/lib/ src/app/
 cflags          = $CSTATIC_NVF $NOFMA_NVF $OPTIMIZE
 lflags          = $OPTIMIZE -Munixlogical
@@ -329,7 +329,7 @@ jobs            = 10
 [template-static-nvf-debug]
 compiler        = nvfortran
 exclude_dirs    = $EXDIRS
-exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90
+exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90 foresight_mpi_insitu_test.F90
 src             = src/lib/ src/app/
 cflags          = $CSTATIC_NVF $NOFMA_NVF $DEBUG_NVF
 lflags          = $DEBUG_NVF -Munixlogical
@@ -342,7 +342,7 @@ jobs            = 10
 [template-static-intel-debug]
 compiler        = intel_nextgen
 exclude_dirs    = $EXDIRS
-exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90
+exclude         = vtk_fortran_hdf5.F90 foresight_mpi_batch_test.F90 foresight_mpi_insitu_test.F90
 src             = src/lib/ src/app/
 cflags          = $CSTATIC_INT $DEBUG_INT
 lflags          = $DEBUG_INT

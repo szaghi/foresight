@@ -8,12 +8,13 @@ program foresight_gpu_bench
 !< 4. Two-pass atomic-free Marching Tetrahedra (`60k`-tet unstructured mesh) — exact tri count & area <= 1e-6.
 !< Every GPU timing is strictly wait-bracketed (`gpu_sync -> system_clock -> kernel -> gpu_sync -> system_clock`).
 use foresight_gpu, only : gpu_backend_name, gpu_init, gpu_is_available, gpu_set_enabled, gpu_sync
+use foresight_insitu_device_kernels, only : INSITU_OP_GRAD, INSITU_OP_VAR, slice_adam_device_blocks
 use foresight_isosurface, only : isosurface_object
 use foresight_render3d, only : scene3d_object, transfer_function_object
 use foresight_surface, only : surface_object
 use foresight_unstructured, only : VTK_TETRA, unstructured_mesh_object
 use foresight_volume, only : volume_object
-use fundal, only : dev_get_alloc_stats
+use fundal, only : dev_alloc, dev_free, dev_get_alloc_stats, dev_memcpy_to_device, mydev
 use penf, only : I1P, I4P, I8P, R4P, R8P
 
 implicit none
@@ -28,6 +29,7 @@ call bench_volume_raycast(nfail)
 call bench_deferred_shading(nfail)
 call bench_marching_cubes(nfail)
 call bench_marching_tets(nfail)
+call bench_adam_device_slice(nfail)
 
 call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
 if (n_live /= 0_I8P) then
@@ -39,7 +41,7 @@ if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_gpu_bench: FAILED (', nfail, ' failures)'
    error stop 'foresight_gpu_bench failed'
 endif
-print '(A,I0)', 'foresight_gpu_bench: all 4 GPU/CPU checks passed. live_allocs=', n_live
+print '(A,I0)', 'foresight_gpu_bench: all 5 GPU/CPU checks passed. live_allocs=', n_live
 
 contains
    subroutine bench_volume_raycast(nfail)
@@ -379,6 +381,61 @@ contains
             ' 2run_diff=', ndiff, ' t_gpu=', t_gpu, 's t_cpu=', t_cpu, 's speedup=', t_cpu / max(t_gpu, 1.0e-6_R8P), 'x'
    endif
    endsubroutine bench_marching_tets
+
+   subroutine bench_adam_device_slice(nfail)
+   !< Verify zero-3D-copy ADAM-layout GPU-resident `q_gpu(nb, 1-ngc:ni+ngc, 1-ngc:nj+ngc, 1-ngc:nk+ngc, nv)` slicing.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: NB = 4_I4P, NI = 16_I4P, NJ = 16_I4P, NK = 16_I4P, NGC = 1_I4P, NV = 2_I4P
+   real(R8P),    parameter     :: LO_B(3, 4) = reshape([0.0_R8P, 0.0_R8P, 0.0_R8P, &
+                                                        1.0_R8P, 0.0_R8P, 0.0_R8P, &
+                                                        0.0_R8P, 1.0_R8P, 0.0_R8P, &
+                                                        1.0_R8P, 1.0_R8P, 0.0_R8P], [3, 4])
+   real(R8P), allocatable, target :: q_host(:,:,:,:,:), bmin(:,:), dxyz(:,:), s_val(:,:), s_grad(:,:)
+   integer(I4P), allocatable, target :: val_m(:,:)
+   real(R8P), pointer          :: q_gpu(:,:,:,:,:) => null()
+   integer(I4P)                :: b, i, j, k, ierr
+   real(R8P)                   :: dx, x, y, z, err_g
+
+   dx = 1.0_R8P / real(NI, R8P)
+   allocate(q_host(NB, NI + 2*NGC, NJ + 2*NGC, NK + 2*NGC, NV), bmin(3, NB), dxyz(3, NB))
+   allocate(s_val(32, 32), s_grad(32, 32), val_m(32, 32))
+   do b = 1_I4P, NB
+      bmin(:, b) = LO_B(:, b)
+      dxyz(:, b) = [dx, dx, dx]
+      do k = 1_I4P, NK + 2*NGC
+         z = bmin(3, b) + (real(k - NGC, R8P) - 0.5_R8P) * dx
+         do j = 1_I4P, NJ + 2*NGC
+            y = bmin(2, b) + (real(j - NGC, R8P) - 0.5_R8P) * dx
+            do i = 1_I4P, NI + 2*NGC
+               x = bmin(1, b) + (real(i - NGC, R8P) - 0.5_R8P) * dx
+               q_host(b, i, j, k, 1) = 2.0_R8P * x + 3.0_R8P * y - z
+               q_host(b, i, j, k, 2) = 1.0_R8P
+            enddo
+         enddo
+      enddo
+   enddo
+
+   if (gpu_is_available()) then
+      call dev_alloc(fptr_dev=q_gpu, ubounds=[NB, NI + 2*NGC, NJ + 2*NGC, NK + 2*NGC, NV], ierr=ierr, label='adam_qgpu')
+      call dev_memcpy_to_device(dst=q_gpu, src=q_host, ierr=ierr)
+      call slice_adam_device_blocks(NB, NI, NJ, NK, NGC, NV, q_gpu, bmin, dxyz, 3_I4P, 0.5_R8P, &
+                                    [0.0_R8P, 0.0_R8P], [2.0_R8P, 2.0_R8P], 32_I4P, 32_I4P, &
+                                    s_grad, val_m, 1_I4P, op_id=INSITU_OP_GRAD, q_on_device=.true.)
+      call dev_free(q_gpu, mydev)
+   else
+      call slice_adam_device_blocks(NB, NI, NJ, NK, NGC, NV, q_host, bmin, dxyz, 3_I4P, 0.5_R8P, &
+                                    [0.0_R8P, 0.0_R8P], [2.0_R8P, 2.0_R8P], 32_I4P, 32_I4P, &
+                                    s_grad, val_m, 1_I4P, op_id=INSITU_OP_GRAD, q_on_device=.false.)
+   endif
+
+   err_g = maxval(abs(s_grad - sqrt(14.0_R8P)))
+   if (any(val_m /= 1_I4P) .or. err_g > 1.0e-4_R8P) then
+      print '(A,ES12.3)', 'FAIL bench_adam_device_slice: err_g=', err_g
+      nfail = nfail + 1_I4P
+   else
+      print '(A,ES9.2)', '  ok GPU/CPU ADAM-layout device slice (zero 3D D2H): grad_err=', err_g
+   endif
+   endsubroutine bench_adam_device_slice
 
    pure subroutine add_tet(conn, cstart, ctypes, c, v1, v2, v3, v4)
    integer(I4P), intent(inout) :: conn(:), cstart(:), ctypes(:), c

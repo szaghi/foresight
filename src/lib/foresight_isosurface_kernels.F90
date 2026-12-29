@@ -331,7 +331,7 @@ contains
    integer(I4P)              :: i, j, k, c, flags
 
    !$acc parallel loop independent gang vector collapse(3) DEVICEVAR(f_dev, tri_cnt_dev, cell_cnt_dev)
-   !$omp OMPLOOP collapse(3) DEVICEPTR(f_dev, tri_cnt_dev, cell_cnt_dev)
+   !$omp OMPLOOP collapse(3) private(c, flags) DEVICEPTR(f_dev, tri_cnt_dev, cell_cnt_dev)
    do k = 1_I4P, cz
       do j = 1_I4P, cy
          do i = 1_I4P, cx
@@ -377,6 +377,11 @@ contains
    !$acc parallel loop independent gang vector &
    !$acc DEVICEVAR(f_dev, c_dev, ttab_dev, voff_dev, edge_dev, act_ijk_dev, act_off_dev, v_out_dev, n_out_dev, s_out_dev)
    !$omp OMPLOOP &
+   !$omp private(i, j, k, flags, it, tid, vc, e, c1, c2, ia, ja, ka, ib, jb, kb, im, ip, jm, jp, km, kp, &
+   !$omp         fa, fb, denom, tpar, gxa, gya, gza, gxb, gyb, gzb, gnx, gny, gnz, gnrm, &
+   !$omp         px1, py1, pz1, px2, py2, pz2, px3, py3, pz3, &
+   !$omp         nx1, ny1, nz1, nx2, ny2, nz2, nx3, ny3, nz3, s1, s2, s3, sc_v, &
+   !$omp         e1x, e1y, e1z, e2x, e2y, e2z, fnx, fny, fnz, navx, navy, navz, tmp) &
    !$omp DEVICEPTR(f_dev, c_dev, ttab_dev, voff_dev, edge_dev, act_ijk_dev, act_off_dev, v_out_dev, n_out_dev, s_out_dev)
    do a = 1_I4P, n_act
       i = act_ijk_dev(1, a) ; j = act_ijk_dev(2, a) ; k = act_ijk_dev(3, a)
@@ -502,7 +507,7 @@ contains
    integer(I4P)              :: t, n_in
 
    !$acc parallel loop independent gang vector DEVICEVAR(f_dev, conn_dev, tcnt_dev)
-   !$omp OMPLOOP DEVICEPTR(f_dev, conn_dev, tcnt_dev)
+   !$omp OMPLOOP private(n_in) DEVICEPTR(f_dev, conn_dev, tcnt_dev)
    do t = 1_I4P, n_tets
       n_in = 0_I4P
       if (f_dev(conn_dev(1, t)) < level) n_in = n_in + 1_I4P
@@ -539,6 +544,11 @@ contains
    !$acc parallel loop independent gang vector &
    !$acc DEVICEVAR(p_dev, f_dev, g_dev, c_dev, conn_dev, act_t_dev, act_off_dev, v_out_dev, n_out_dev, s_out_dev)
    !$omp OMPLOOP &
+   !$omp private(t, k, n_in, n_out, tid, ia, ib, i1, i2, i3, i4, o1, o2, o3, o4, &
+   !$omp         p1a, p1b, p2a, p2b, p3a, p3b, p4a, p4b, fa, fb, den, tp, gnrm, &
+   !$omp         qx1, qy1, qz1, qx2, qy2, qz2, qx3, qy3, qz3, qx4, qy4, qz4, &
+   !$omp         nx1, ny1, nz1, nx2, ny2, nz2, nx3, ny3, nz3, nx4, ny4, nz4, &
+   !$omp         sc1, sc2, sc3, sc4, e1x, e1y, e1z, e2x, e2y, e2z, fnx, fny, fnz, navx, navy, navz, tmp) &
    !$omp DEVICEPTR(p_dev, f_dev, g_dev, c_dev, conn_dev, act_t_dev, act_off_dev, v_out_dev, n_out_dev, s_out_dev)
    do a = 1_I4P, n_act
       t = act_t_dev(a)

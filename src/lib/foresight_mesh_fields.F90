@@ -283,7 +283,7 @@ contains
    n = mesh%blocks(b)%stored()
    fields = self%needs()
    do k = 1_I4P, size(fields, kind=I4P)
-      if (.not. allocated(mesh%blocks(b)%fields(fields(k))%v)) then
+      if (.not. mesh%blocks(b)%fields(fields(k))%is_loaded()) then
          iostat = 1_I4P
          return
       endif
@@ -292,7 +292,11 @@ contains
    wreq(2, :) = min(n, window(2, :))
    v_lo = wreq(1, :)
    if (self%plain > 0_I4P) then
-      v = mesh%blocks(b)%fields(self%plain)%v(wreq(1, 1):wreq(2, 1), wreq(1, 2):wreq(2, 2), wreq(1, 3):wreq(2, 3))
+      if (associated(mesh%blocks(b)%fields(self%plain)%v_view)) then
+         v = mesh%blocks(b)%fields(self%plain)%v_view(wreq(1, 1):wreq(2, 1), wreq(1, 2):wreq(2, 2), wreq(1, 3):wreq(2, 3))
+      else
+         v = mesh%blocks(b)%fields(self%plain)%v(wreq(1, 1):wreq(2, 1), wreq(1, 2):wreq(2, 2), wreq(1, 3):wreq(2, 3))
+      endif
       layers = mesh%blocks(b)%ghosts
       return
    endif
@@ -407,7 +411,7 @@ contains
    n = mesh%blocks(b)%stored()
    fields = self%needs()
    do k = 1_I4P, size(fields, kind=I4P)
-      if (.not. allocated(mesh%blocks(b)%fields(fields(k))%v)) then
+      if (.not. mesh%blocks(b)%fields(fields(k))%is_loaded()) then
          call fail('the field '//trim(mesh%field_names(fields(k)))//' of the block '//trim(mesh%blocks(b)%name)// &
                    ' is not in memory', iostat, iomsg)
          return
@@ -417,7 +421,11 @@ contains
    wreq(2, :) = min(n, window(2, :))
    v_lo = wreq(1, :)
    if (self%plain > 0_I4P) then
-      v = mesh%blocks(b)%fields(self%plain)%v(wreq(1, 1):wreq(2, 1), wreq(1, 2):wreq(2, 2), wreq(1, 3):wreq(2, 3))
+      if (associated(mesh%blocks(b)%fields(self%plain)%v_view)) then
+         v = mesh%blocks(b)%fields(self%plain)%v_view(wreq(1, 1):wreq(2, 1), wreq(1, 2):wreq(2, 2), wreq(1, 3):wreq(2, 3))
+      else
+         v = mesh%blocks(b)%fields(self%plain)%v(wreq(1, 1):wreq(2, 1), wreq(1, 2):wreq(2, 2), wreq(1, 3):wreq(2, 3))
+      endif
       layers = mesh%blocks(b)%ghosts
       return
    endif
@@ -528,8 +536,13 @@ contains
    if (pc > 0_I4P) then
       w1 = first - off ; w2 = last - off
       if (pc <= fields) then
-         v(w1(1):w2(1), w1(2):w2(2), w1(3):w2(3)) = &
-            block%fields(pc)%v(first(1):last(1), first(2):last(2), first(3):last(3))
+         if (associated(block%fields(pc)%v_view)) then
+            v(w1(1):w2(1), w1(2):w2(2), w1(3):w2(3)) = &
+               block%fields(pc)%v_view(first(1):last(1), first(2):last(2), first(3):last(3))
+         else
+            v(w1(1):w2(1), w1(2):w2(2), w1(3):w2(3)) = &
+               block%fields(pc)%v(first(1):last(1), first(2):last(2), first(3):last(3))
+         endif
       elseif (pc <= nbase) then
          ck = coord_kind(pc - fields)
          do k = first(3), last(3)
@@ -562,7 +575,11 @@ contains
             do u = 1_I4P, n_used
                c = used_idx(u)
                if (c <= fields) then
-                  row(c) = block%fields(c)%v(i, j, k)
+                  if (associated(block%fields(c)%v_view)) then
+                     row(c) = block%fields(c)%v_view(i, j, k)
+                  else
+                     row(c) = block%fields(c)%v(i, j, k)
+                  endif
                elseif (c <= nbase) then
                   row(c) = coord_value(block, null_axis, coord_kind(c - fields), i, j, k)
                else
@@ -704,7 +721,11 @@ contains
                   sp = sp + 1_I4P
                   col = expr%code(ip)%arg
                   if (col <= fields) then
-                     stk(1:m, sp) = block%fields(col)%v(i0:i1, j, k)
+                     if (associated(block%fields(col)%v_view)) then
+                        stk(1:m, sp) = block%fields(col)%v_view(i0:i1, j, k)
+                     else
+                        stk(1:m, sp) = block%fields(col)%v(i0:i1, j, k)
+                     endif
                   elseif (col <= nbase) then
                      ck = coord_kind(col - fields)
                      do ii = 1_I4P, m

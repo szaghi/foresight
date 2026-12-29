@@ -177,6 +177,11 @@ contains
    !$acc parallel loop independent gang vector collapse(2) &
    !$acc DEVICEVAR(rgb_dev, zbuf_dev, nbuf_dev, abuf_dev, mbuf_dev, smap_dev, mat_dev, ssao_ang_dev, ssao_rad_dev)
    !$omp OMPLOOP collapse(2) &
+   !$omp private(i_m, s_k, sx_o, sy_o, pcf_dx, pcf_dy, sm_ix, sm_iy, sm_vis, &
+   !$omp         z0_s, nx, ny, nz, vx, vy, vz, inv_v, hx, hy, hz, inv_h, &
+   !$omp         ndl1, ndl2, ndh, rim, ao, amb, dif, spc, shi, spec_v, &
+   !$omp         rad_px, ang_off, occ, rr_s, ox, oy, z_s, dz_s, range_w, &
+   !$omp         xv_p, yv_p, pw1, pw2, pw3, su_f, sv_f, sd_f, sh_slope, sh_bias, sh_f, lit_f) &
    !$omp DEVICEPTR(rgb_dev, zbuf_dev, nbuf_dev, abuf_dev, mbuf_dev, smap_dev, mat_dev, ssao_ang_dev, ssao_rad_dev)
    do py = 1_I4P, h
       do px = 1_I4P, w
