@@ -1,0 +1,2 @@
+$ cb_3d_annotated
+cb_3d_annotated: triangles=13600

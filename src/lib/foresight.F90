@@ -23,8 +23,8 @@ use foresight_plates, only : mesh_block_outlines, plate_amr_levels, plate_begin,
 use foresight_batch, only : batch_frame_entry, batch_manifest_object, discover_checkpoints, encode_animation, &
                             ensure_directory, frame_filename, orbit_spec_object, parse_frame_range, &
                             parse_orbit_spec_str, render_orbit, render_transient_script
-use foresight_render3d, only : build_scene_dsl, camera3d_object, material3d_object, run_scene_dsl, scene3d_object, &
-                               transfer_function_object
+use foresight_render3d, only : axes_box3d_object, build_scene_dsl, camera3d_object, material3d_object, run_scene_dsl, &
+                               scalebar3d_object, scene3d_object, transfer_function_object, triad3d_object
 use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
 use foresight_streamlines, only : mesh_streamlines, mesh_streamlines_3d, seed_inflow_rake, streamline_set, &
@@ -158,13 +158,16 @@ public :: plate_colorbar_pill
 public :: plate_inset
 public :: plate_scalar_rgb
 public :: plate_split
-! expose headless OpenMP 3D Z-buffer renderer, volume raycaster, and declarative scene DSL
+! expose headless OpenMP 3D Z-buffer renderer, volume raycaster, 3D annotations, and declarative scene DSL
+public :: axes_box3d_object
 public :: build_scene_dsl
 public :: camera3d_object
 public :: material3d_object
 public :: run_scene_dsl
+public :: scalebar3d_object
 public :: scene3d_object
 public :: transfer_function_object
+public :: triad3d_object
 ! expose batch time-series, 360-degree camera orbits, frame manifests, and optional ffmpeg encoding
 public :: batch_frame_entry
 public :: batch_manifest_object

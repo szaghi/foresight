@@ -52,6 +52,7 @@ call q_iso%write_vtp('q_criterion.vtp', iostat, iomsg, format='binary')
 - **Deferred FP32 tile rasterization + studio Blinn-Phong lighting + deterministic SSAO** cavity darkening and optional 2×2 supersampling (`ssaa=.true.`).
 - **Alpha-blended translucent meshes (`opacity < 1.0`)**: deterministic per-tile bounded K-buffer (`K = 8` depth-sorted fragments per pixel) compositing nested translucent isosurfaces, STL shells, and semi-transparent slices front-to-back over opaque geometry with exact opaque Z-buffer rejection and depth-interleaved volume raycasting (`opacity` / `alpha` in `add_surface`, `add_isosurface`, `add_plane`, `add_oblique`, and `scene { ... }`).
 - **Directional key-light soft shadows (`set_shadows`, `shadows on`)**: orthographic shadow map rendered from the key-light direction with slope-scaled normal bias and 3×3 PCF soft filtering (`size`, `bias`, `strength` configurable from Fortran or the `scene { ... }` DSL), giving crisp depth cues for lifted vortex cores and immersed bodies over background slice planes.
+- **3D scene annotations (`foresight_render3d_annot`)**: 12-edge 3D bounding-box wireframe axes with automatic outer-silhouette tick placement (`foresight_ticks`), painter-sorted corner XYZ orientation triad gizmo, and focal-plane physical scale bar rendered via compiled-in vector glyph outlines (`set_axes_box`, `set_triad`, `set_scalebar`, and `axes` / `triad` / `scalebar` in `scene { ... }`).
 - **Declarative `scene { ... }` DSL** (per decision D4), usable directly from `.gp` scripts via `script_object` or `run_scene_dsl`:
 
 ```gnuplot
@@ -77,6 +78,8 @@ scene {
 ![Nested translucent 3D isosurfaces and semi-transparent slice over an opaque core](/examples/cb_3d_translucent.png)
 
 ![Directional key-light 3x3 PCF soft shadows cast onto a 3D slice floor](/examples/cb_3d_shadows.png)
+
+![Annotated 3D Q-criterion isosurface with bounding-box axes, XYZ triad gizmo, and physical scale bar](/examples/cb_3d_annotated.png)
 
 ## Direct Volume Raycasting with Z-Buffer Interop and Wedge Cutaway
 

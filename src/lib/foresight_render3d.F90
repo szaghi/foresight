@@ -23,6 +23,7 @@ use foresight_mesh_slice, only : mesh_oblique_plane, mesh_plane
 use foresight_mesh_xh5f, only : STEP_LAST, xh5f_object
 use foresight_palette, only : gnuplot_color, palette_object, palette_words
 use foresight_png, only : png_write
+use foresight_render3d_annot, only : axes_box3d_object, draw_scene3d_annotations, scalebar3d_object, triad3d_object
 use foresight_surface, only : surface_object
 use foresight_unstructured, only : unstructured_mesh_object
 use foresight_unstructured_ops, only : slice_oblique_unstructured, slice_unstructured
@@ -35,14 +36,17 @@ use omp_lib, only : omp_get_max_threads
 
 implicit none
 private
+public :: axes_box3d_object
 public :: build_scene_dsl
 public :: camera3d_object
 public :: material3d_object
 public :: mesh3d_item
 public :: parse_hex_rgb
 public :: run_scene_dsl
+public :: scalebar3d_object
 public :: scene3d_object
 public :: transfer_function_object
+public :: triad3d_object
 
 integer(I4P), parameter :: TILE_SIZE = 32_I4P !< Screen tile size in pixels (L1-cache resident).
 integer(I4P), parameter :: K_TRANS   = 8_I4P  !< Max depth-sorted translucent fragments per pixel (per-tile K-buffer).
@@ -125,14 +129,20 @@ type :: scene3d_object
    integer(I4P)                    :: n_meshes = 0_I4P
    type(mesh3d_item),  allocatable :: meshes(:)
    type(volume_render_item)        :: vol_item
+   type(axes_box3d_object)         :: axes_box
+   type(triad3d_object)            :: triad
+   type(scalebar3d_object)         :: scalebar
    ! Last rendered G-buffer (exposed for volume raycaster Z-buffer interop in step 6.4)
    real(R4P),          allocatable :: last_zbuf(:,:)    !< Linear view-space depth `(W, H)` (`Z_INF` on bg).
    real(R4P),          allocatable :: last_rgb(:,:,:)   !< Opaque shaded RGB `(3, W, H)` in `0..1`.
    contains
-      procedure, pass(self) :: free            !< Release all meshes and cached buffers.
+      procedure, pass(self) :: free               !< Release all meshes and cached buffers.
       procedure, pass(self) :: init               !< Configure canvas size, background, SSAO, SSAA, shadows.
       procedure, pass(self) :: set_camera         !< Set camera position, focal point, up vector, FOV/ortho.
       procedure, pass(self) :: set_shadows        !< Configure directional key-light shadow map (3x3 PCF).
+      procedure, pass(self) :: set_axes_box       !< Configure 3D bounding-box wireframe axes and automatic ticks.
+      procedure, pass(self) :: set_triad          !< Configure corner XYZ orientation triad gizmo.
+      procedure, pass(self) :: set_scalebar       !< Configure focal-plane physical scale bar.
       procedure, pass(self) :: add_surface     !< Add an opaque STL `surface_object` mesh.
       procedure, pass(self) :: add_isosurface  !< Add an `isosurface_object` (solid or scalar-colored).
       procedure, pass(self) :: add_plane       !< Add an axis-aligned `mesh_plane` as a colored 3D sheet.
@@ -198,6 +208,9 @@ contains
 
    self%n_meshes = 0_I4P
    call self%vol_item%free()
+   self%axes_box = axes_box3d_object()
+   self%triad = triad3d_object()
+   self%scalebar = scalebar3d_object()
    if (allocated(self%meshes)) deallocate(self%meshes)
    if (allocated(self%last_zbuf)) deallocate(self%last_zbuf)
    if (allocated(self%last_rgb)) deallocate(self%last_rgb)
@@ -248,6 +261,81 @@ contains
    if (present(bias)) self%shadow_bias = real(max(bias, 0.0_R8P), R4P)
    if (present(strength)) self%shadow_strength = real(min(max(strength, 0.0_R8P), 1.0_R8P), R4P)
    endsubroutine set_shadows
+
+   pure subroutine set_axes_box(self, on, bmin, bmax, xlabel, ylabel, zlabel, color, font_size, line_width, ticks)
+   !< Configure 3D bounding-box wireframe axes with automatic tick placement (`foresight_ticks`).
+   class(scene3d_object), intent(inout)        :: self       !< Scene.
+   logical,               intent(in), optional :: on         !< Enable/disable axes box (default `.true.`).
+   real(R8P),             intent(in), optional :: bmin(3)    !< Explicit min corner `(x0, y0, z0)`.
+   real(R8P),             intent(in), optional :: bmax(3)    !< Explicit max corner `(x1, y1, z1)`.
+   character(len=*),      intent(in), optional :: xlabel     !< X-axis label.
+   character(len=*),      intent(in), optional :: ylabel     !< Y-axis label.
+   character(len=*),      intent(in), optional :: zlabel     !< Z-axis label.
+   character(len=*),      intent(in), optional :: color      !< Ink color (empty = auto contrast).
+   real(R8P),             intent(in), optional :: font_size  !< Font size [px].
+   real(R8P),             intent(in), optional :: line_width !< Wireframe stroke width [px].
+   logical,               intent(in), optional :: ticks      !< Draw tick marks and labels.
+
+   self%axes_box%active = .true.
+   if (present(on)) self%axes_box%active = on
+   if (present(bmin) .and. present(bmax)) then
+      self%axes_box%auto_bounds = .false.
+      self%axes_box%bmin = bmin
+      self%axes_box%bmax = bmax
+   endif
+   if (present(xlabel)) self%axes_box%xlabel = trim(xlabel)
+   if (present(ylabel)) self%axes_box%ylabel = trim(ylabel)
+   if (present(zlabel)) self%axes_box%zlabel = trim(zlabel)
+   if (present(color)) self%axes_box%color = trim(color)
+   if (present(font_size)) self%axes_box%font_size = max(font_size, 8.0_R8P)
+   if (present(line_width)) self%axes_box%line_width = max(line_width, 0.5_R8P)
+   if (present(ticks)) self%axes_box%ticks = ticks
+   endsubroutine set_axes_box
+
+   pure subroutine set_triad(self, on, corner, size_px, labels, colors)
+   !< Configure corner XYZ orientation triad gizmo.
+   class(scene3d_object), intent(inout)        :: self      !< Scene.
+   logical,               intent(in), optional :: on        !< Enable/disable triad (default `.true.`).
+   character(len=*),      intent(in), optional :: corner    !< Corner (`bottom-left`, `bottom-right`, `top-left`, `top-right`).
+   real(R8P),             intent(in), optional :: size_px   !< Arrow length [px].
+   character(len=*),      intent(in), optional :: labels(3) !< Axis labels (`['X', 'Y', 'Z']`).
+   character(len=*),      intent(in), optional :: colors(3) !< Axis colors.
+   integer(I4P)                                :: k
+
+   self%triad%active = .true.
+   if (present(on)) self%triad%active = on
+   if (present(corner)) self%triad%corner = trim(corner)
+   if (present(size_px)) self%triad%size_px = max(size_px, 16.0_R8P)
+   if (present(labels)) then
+      do k = 1_I4P, 3_I4P
+         self%triad%labels(k) = trim(labels(k))
+      enddo
+   endif
+   if (present(colors)) then
+      do k = 1_I4P, 3_I4P
+         self%triad%colors(k) = trim(colors(k))
+      enddo
+   endif
+   endsubroutine set_triad
+
+   pure subroutine set_scalebar(self, on, length, unit, corner, color, font_size)
+   !< Configure focal-plane physical scale bar.
+   class(scene3d_object), intent(inout)        :: self      !< Scene.
+   logical,               intent(in), optional :: on        !< Enable/disable scale bar (default `.true.`).
+   real(R8P),             intent(in), optional :: length    !< Physical length in world units (`<= 0`: auto).
+   character(len=*),      intent(in), optional :: unit      !< Unit suffix (e.g. `'m'`, `'mm'`).
+   character(len=*),      intent(in), optional :: corner    !< Corner (`bottom-right`, `bottom-left`, `top-right`, `top-left`).
+   character(len=*),      intent(in), optional :: color     !< Ink color (empty = auto contrast).
+   real(R8P),             intent(in), optional :: font_size !< Label font size [px].
+
+   self%scalebar%active = .true.
+   if (present(on)) self%scalebar%active = on
+   if (present(length)) self%scalebar%length = max(length, 0.0_R8P)
+   if (present(unit)) self%scalebar%unit = trim(unit)
+   if (present(corner)) self%scalebar%corner = trim(corner)
+   if (present(color)) self%scalebar%color = trim(color)
+   if (present(font_size)) self%scalebar%font_size = max(font_size, 8.0_R8P)
+   endsubroutine set_scalebar
 
    pure subroutine set_camera(self, position, focal, up, fov_deg, orthographic, ortho_scale, near_plane, far_plane)
    !< Configure camera position, focal target, up vector, vertical FOV, and projection mode.
@@ -1316,7 +1404,9 @@ contains
    integer(I4P)                                 :: w, h, rw, rh, px, py, qx, qy, m !< Dims & indices.
    real(R4P), allocatable                       :: rgb(:,:,:), zbuf(:,:) !< Frame buffers.
    real(R4P)                                    :: r_a, g_a, b_a         !< SSAA averages.
-   logical                                      :: has_trans             !< Any translucent mesh present.
+   real(R8P)                                    :: sbmin(3), sbmax(3)    !< Scene geometry bounds.
+   logical                                      :: has_trans, has_bnds   !< Scene flags.
+   integer(I4P)                                 :: iv                    !< Vertex counter.
 
    iostat = 0_I4P
    iomsg = ''
@@ -1373,6 +1463,33 @@ contains
          enddo
       enddo
       !$omp end parallel do
+   endif
+
+   if (self%axes_box%active .or. self%triad%active .or. self%scalebar%active) then
+      sbmin = huge(1.0_R8P) ; sbmax = -huge(1.0_R8P) ; has_bnds = .false.
+      do m = 1_I4P, self%n_meshes
+         do iv = 1_I4P, self%meshes(m)%n_vertices
+            sbmin(1) = min(sbmin(1), real(self%meshes(m)%vertices(1, iv), R8P))
+            sbmin(2) = min(sbmin(2), real(self%meshes(m)%vertices(2, iv), R8P))
+            sbmin(3) = min(sbmin(3), real(self%meshes(m)%vertices(3, iv), R8P))
+            sbmax(1) = max(sbmax(1), real(self%meshes(m)%vertices(1, iv), R8P))
+            sbmax(2) = max(sbmax(2), real(self%meshes(m)%vertices(2, iv), R8P))
+            sbmax(3) = max(sbmax(3), real(self%meshes(m)%vertices(3, iv), R8P))
+            has_bnds = .true.
+         enddo
+      enddo
+      if (self%vol_item%active) then
+         sbmin = min(sbmin, real(self%vol_item%lo, R8P))
+         sbmax = max(sbmax, real(self%vol_item%hi, R8P))
+         has_bnds = .true.
+      endif
+      if (.not. has_bnds) then
+         sbmin = 0.0_R8P ; sbmax = 1.0_R8P
+      endif
+      call draw_scene3d_annotations(rgba, w, h, self%camera%position, self%camera%focal, self%camera%right, &
+                                    self%camera%cam_up, self%camera%forward, self%camera%fov_deg, &
+                                    self%camera%orthographic, self%camera%eff_ortho, self%camera%eff_near, &
+                                    self%background, sbmin, sbmax, self%axes_box, self%triad, self%scalebar)
    endif
 
    if (allocated(self%last_rgb)) deallocate(self%last_rgb)
@@ -1783,6 +1900,65 @@ contains
             case ('strength')
                str = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                call sc%set_shadows(strength=str) ; i = i + 2_I4P
+            case default ; i = i + 1_I4P
+            endselect
+         enddo
+
+      case ('axes', 'axes_box')
+         sc%axes_box%active = .true.
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('on', 'true', '1')   ; sc%axes_box%active = .true.  ; i = i + 1_I4P
+            case ('off', 'false', '0') ; sc%axes_box%active = .false. ; i = i + 1_I4P
+            case ('xlabel') ; sc%axes_box%xlabel = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('ylabel') ; sc%axes_box%ylabel = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('zlabel') ; sc%axes_box%zlabel = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('color')  ; sc%axes_box%color  = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('font', 'fontsize')
+               rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               sc%axes_box%font_size = max(rad, 8.0_R8P) ; i = i + 2_I4P
+            case ('ticks')
+               sc%axes_box%ticks = (lower_str(words(min(i + 1_I4P, nw))) /= 'off' .and. &
+                                    lower_str(words(min(i + 1_I4P, nw))) /= 'false')
+               i = i + 2_I4P
+            case ('bounds')
+               call parse_vec3(words, i + 1_I4P, nw, vmlo, iostat, iomsg) ; if (iostat /= 0_I4P) return
+               call parse_vec3(words, i + 4_I4P, nw, vmhi, iostat, iomsg) ; if (iostat /= 0_I4P) return
+               call sc%set_axes_box(on=sc%axes_box%active, bmin=vmlo, bmax=vmhi)
+               i = i + 7_I4P
+            case default ; i = i + 1_I4P
+            endselect
+         enddo
+
+      case ('triad')
+         sc%triad%active = .true.
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('on', 'true', '1')   ; sc%triad%active = .true.  ; i = i + 1_I4P
+            case ('off', 'false', '0') ; sc%triad%active = .false. ; i = i + 1_I4P
+            case ('corner', 'at') ; sc%triad%corner = trim(lower_str(words(min(i + 1_I4P, nw)))) ; i = i + 2_I4P
+            case ('size')
+               rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               sc%triad%size_px = max(rad, 16.0_R8P) ; i = i + 2_I4P
+            case default ; i = i + 1_I4P
+            endselect
+         enddo
+
+      case ('scalebar', 'scale_bar')
+         sc%scalebar%active = .true.
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('on', 'true', '1')   ; sc%scalebar%active = .true.  ; i = i + 1_I4P
+            case ('off', 'false', '0') ; sc%scalebar%active = .false. ; i = i + 1_I4P
+            case ('length', 'len')
+               rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               sc%scalebar%length = max(rad, 0.0_R8P) ; i = i + 2_I4P
+            case ('unit')   ; sc%scalebar%unit   = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('corner', 'at') ; sc%scalebar%corner = trim(lower_str(words(min(i + 1_I4P, nw)))) ; i = i + 2_I4P
+            case ('color')  ; sc%scalebar%color  = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
             case default ; i = i + 1_I4P
             endselect
          enddo

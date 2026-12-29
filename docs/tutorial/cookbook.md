@@ -2620,3 +2620,13 @@ vortex structures cast crisp, acne-free shadows onto background slice planes. Se
 <<< @/examples/snippets/cb_3d_shadows-shadows.f90{fortran}
 
 <Plot name="cb_3d_shadows" png :width="960" :height="640" caption="Directional key-light 3×3 PCF soft shadows cast onto a 3D slice floor" />
+
+### Annotated 3D CFD scene with bounding-box axes, triad, and scale bar
+
+Overlay a 12-edge 3D bounding box with automatic ticks, a corner XYZ orientation triad, and a focal-plane calibrated
+physical scale bar directly onto any `scene3d_object` render using `set_axes_box`, `set_triad`, and `set_scalebar`. See
+[3D CFD & Rendering](/guide/cfd-3d#headless-openmp-tiled-3d-mesh-rasterizer).
+
+<<< @/examples/snippets/cb_3d_annotated-annotate.f90{fortran}
+
+<Plot name="cb_3d_annotated" png :width="960" :height="640" caption="Annotated 3D Taylor-Green Q-criterion isosurface with bounding-box axes, corner XYZ triad, and physical scale bar" />

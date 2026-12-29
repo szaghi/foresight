@@ -10,7 +10,7 @@ program foresight_render3d_test
 use foresight_figure, only : figure_object
 use foresight_isosurface, only : isosurface_object
 use foresight_png, only : png_read
-use foresight_render3d, only : scene3d_object, transfer_function_object
+use foresight_render3d, only : build_scene_dsl, scene3d_object, transfer_function_object
 use foresight_script, only : script_object
 use foresight_surface, only : surface_object
 use foresight_volume, only : volume_object
@@ -33,12 +33,13 @@ call check_volume_cutaway(nfail)
 call check_volume_300_benchmark(nfail)
 call check_translucent_porter_duff(nfail)
 call check_directional_shadows(nfail)
+call check_3d_annotations(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 10 checks passed.'
+print '(A)', 'foresight_render3d_test: all 11 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -679,6 +680,93 @@ contains
             ' -> ', min_sh_lum, ' (>=25% umbra)'
    endif
    endsubroutine check_directional_shadows
+
+   subroutine check_3d_annotations(nfail)
+   !< Verify 3D bounding-box wireframe axes + ticks, corner XYZ triad gizmo, physical scale bar calibration, and DSL.
+   integer(I4P), intent(inout)   :: nfail
+   type(scene3d_object)          :: sc
+   type(surface_object)          :: cube
+   real(R8P),    allocatable     :: tv(:,:,:)
+   integer(I4P), allocatable     :: r_base(:,:,:), r_ann(:,:,:), r_dsl(:,:,:)
+   integer(I4P)                  :: ios, px, py, bl_diff, br_diff, box_diff, n_red, n_grn, n_blu, bar_x0, bar_x1
+   integer(I4P)                  :: bar_px, exp_px, y_bar
+   real(R8P)                     :: dist, fov_rad
+   character(len=:), allocatable :: msg, out_f
+   type(scene3d_object)          :: sc_dsl
+   character(len=512)            :: dsl_txt
+
+   call make_box_surface([0.0_R8P, 0.0_R8P, 0.0_R8P], [1.0_R8P, 1.0_R8P, 1.0_R8P], tv)
+   call cube%set_triangles(tv, ios, msg)
+
+   call sc%init(width=480_I4P, height=360_I4P, background='#ffffff', ssao=.false.)
+   call sc%set_camera([2.8_R8P, -2.4_R8P, 2.0_R8P], [0.5_R8P, 0.5_R8P, 0.5_R8P], fov_deg=36.0_R8P)
+   call sc%add_surface(cube, color='#b0b8c4')
+   call sc%render(r_base, ios, msg)
+
+   call sc%set_axes_box(.true., xlabel='x [m]', ylabel='y [m]', zlabel='z [m]')
+   call sc%set_triad(.true., corner='bottom-left', size_px=36.0_R8P)
+   call sc%set_scalebar(.true., length=0.5_R8P, unit='m', corner='bottom-right')
+   call sc%render(r_ann, ios, msg)
+
+   ! 1. Triad in bottom-left quadrant: must draw distinct red (X), green (Y), and blue (Z) pixels
+   bl_diff = 0_I4P ; n_red = 0_I4P ; n_grn = 0_I4P ; n_blu = 0_I4P
+   do py = 220_I4P, 360_I4P
+      do px = 1_I4P, 160_I4P
+         if (any(abs(r_ann(1:3, px, py) - r_base(1:3, px, py)) > 15_I4P)) bl_diff = bl_diff + 1_I4P
+         if (r_ann(1, px, py) > r_ann(2, px, py) + 60_I4P .and. r_ann(1, px, py) > r_ann(3, px, py) + 60_I4P) &
+            n_red = n_red + 1_I4P
+         if (r_ann(2, px, py) > r_ann(1, px, py) + 40_I4P .and. r_ann(2, px, py) > r_ann(3, px, py) + 40_I4P) &
+            n_grn = n_grn + 1_I4P
+         if (r_ann(3, px, py) > r_ann(1, px, py) + 50_I4P .and. r_ann(3, px, py) > r_ann(2, px, py) + 20_I4P) &
+            n_blu = n_blu + 1_I4P
+      enddo
+   enddo
+
+   ! 2. Scale bar in bottom-right: check ink and horizontal bar span vs exact focal-plane calibration
+   br_diff = 0_I4P
+   y_bar = 360_I4P - 22_I4P
+   bar_x0 = 480_I4P ; bar_x1 = 1_I4P
+   do py = 280_I4P, 360_I4P
+      do px = 280_I4P, 480_I4P
+         if (any(abs(r_ann(1:3, px, py) - r_base(1:3, px, py)) > 15_I4P)) br_diff = br_diff + 1_I4P
+      enddo
+   enddo
+   do px = 280_I4P, 470_I4P
+      if (r_ann(1, px, y_bar) < 100_I4P .and. r_ann(2, px, y_bar) < 100_I4P) then
+         bar_x0 = min(bar_x0, px) ; bar_x1 = max(bar_x1, px)
+      endif
+   enddo
+   bar_px = max(bar_x1 - bar_x0, 0_I4P)
+   dist = sqrt(sum(([2.8_R8P, -2.4_R8P, 2.0_R8P] - [0.5_R8P, 0.5_R8P, 0.5_R8P])**2))
+   fov_rad = 36.0_R8P * acos(-1.0_R8P) / 180.0_R8P
+   exp_px = nint(0.5_R8P * 360.0_R8P / (2.0_R8P * dist * tan(0.5_R8P * fov_rad)), I4P)
+
+   ! 3. Axes box in central/upper region
+   box_diff = 0_I4P
+   do py = 1_I4P, 270_I4P
+      do px = 80_I4P, 420_I4P
+         if (any(abs(r_ann(1:3, px, py) - r_base(1:3, px, py)) > 15_I4P)) box_diff = box_diff + 1_I4P
+      enddo
+   enddo
+
+   ! 4. DSL directive parsing check
+   dsl_txt = "size 320 240; background '#ffffff'; camera pos 2.5,-2.5,2.0 focal 0.5,0.5,0.5 fov 35; " // &
+             "axes on xlabel 'X' ylabel 'Y' zlabel 'Z' bounds 0,0,0,1,1,1; triad on corner bottom-left; " // &
+             "scalebar on length 0.5 unit 'm' corner bottom-right"
+   call build_scene_dsl(trim(dsl_txt), sc_dsl, out_f, ios, msg, render_output=.false.)
+   if (ios == 0_I4P) call sc_dsl%render(r_dsl, ios, msg)
+   call sc_dsl%free()
+
+   if (ios /= 0_I4P .or. bl_diff < 80_I4P .or. n_red < 15_I4P .or. n_grn < 15_I4P .or. n_blu < 15_I4P .or. &
+       br_diff < 60_I4P .or. abs(bar_px - exp_px) > 4_I4P .or. box_diff < 200_I4P) then
+      print '(A,8I6)', 'FAIL check_3d_annotations:', ios, bl_diff, n_red, n_grn, n_blu, br_diff, bar_px, exp_px
+      print '(A,I6)',  '  box_diff=', box_diff
+      nfail = nfail + 1_I4P
+   else
+      print '(A,I5,A,3I4,A,I3,A,I3,A)', '  ok 3D annotations (axes+triad+scalebar): box_px=', box_diff, &
+            ' triad_rgb=', n_red, n_grn, n_blu, ' scalebar=', bar_px, 'px (exp ', exp_px, 'px)'
+   endif
+   endsubroutine check_3d_annotations
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)

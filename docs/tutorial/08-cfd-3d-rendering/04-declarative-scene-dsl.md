@@ -42,6 +42,11 @@ scene {
    # Translucent 3D volume (structured/AMR) with 90-degree bow cutaway
    volume  mesh 'amr.vtkhdf' field 'grad(r)' palette 'magma' step 0.5 cutaway 90
 
+   # 3D annotations: bounding-box axes, corner XYZ triad, focal-plane scale bar
+   axes on xlabel 'x [m]' ylabel 'y [m]' zlabel 'z [m]'
+   triad on corner bottom-left size 44
+   scalebar on length 1.0 unit 'm' corner bottom-right
+
    output 'scene_3d.png'
 }
 ```
@@ -63,6 +68,9 @@ scene {
 | `slice` | `mesh 'FILE' field 'EXPR' axis x\|y\|z pos P [palette PAL] [clim LO HI] [opacity A]` | Axis-aligned 3D colored sheet (structured & unstructured) |
 | `oblique` | `mesh 'FILE' field 'EXPR' origin X,Y,Z normal NX,NY,NZ [palette PAL] [clim LO HI] [opacity A]` | Arbitrary oblique 3D sheet (structured & unstructured) |
 | `volume` | `mesh 'FILE' field 'EXPR' [palette PAL] [spacing S] [step DS] [cutaway [ANG]] [linear]` | Direct 3D volume raycasting with Z-buffer interop |
+| `axes` / `axes_box` | `on\|off [xlabel X] [ylabel Y] [zlabel Z] [color C] [ticks on\|off] [bounds X0,Y0,Z0,X1,Y1,Z1]` | 3D bounding-box wireframe axes with automatic ticks |
+| `triad` | `on\|off [corner bottom-left\|bottom-right\|top-left\|top-right] [size PX]` | Painter-sorted corner XYZ orientation triad gizmo |
+| `scalebar` | `on\|off [length L] [unit U] [corner bottom-right\|...] [color C]` | Focal-plane calibrated physical scale bar |
 | `output` / `save` | `'FILE.png'` | Renders and writes standalone PNG |
 
 ## Combining `scene { ... }` with CLI Batch Flags

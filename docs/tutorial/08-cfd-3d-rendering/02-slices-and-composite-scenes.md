@@ -58,6 +58,16 @@ slices:
 
 <Plot name="cb_3d_shadows" png :width="960" :height="640" />
 
+## 3D Bounding-Box Axes, XYZ Triad Gizmo, and Physical Scale Bar
+
+Make standalone 3D renders publication-ready without post-editing by enabling `set_axes_box` (12-edge bounding-box
+wireframe with auto-selected outer silhouette ticks from `foresight_ticks`), `set_triad` (painter-sorted corner XYZ
+orientation gizmo), and `set_scalebar` (focal-plane calibrated physical scale bar):
+
+<<< @/examples/snippets/cb_3d_annotated-annotate.f90{fortran}
+
+<Plot name="cb_3d_annotated" png :width="960" :height="640" />
+
 ## Pitfalls
 
 - **Back-wall slice placement:** Place orthogonal background slice planes slightly behind the geometry (e.g.
