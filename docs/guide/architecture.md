@@ -46,18 +46,18 @@ flowchart TD
 ## Layers
 
 - **Interpreter** (`foresight_script` facade + sibling modules `foresight_script_state`, `foresight_script_util`,
-  `foresight_script_set_axes`, `foresight_script_set_style`, `foresight_script_annotations`, `foresight_script_binary`,
-  `foresight_script_commands`, `foresight_script_plot`, `foresight_script_plot_helpers`; plus `foresight_tokens`,
-  `foresight_datafile`, `foresight_expression` / `foresight_expression_ops`, `foresight_smooth`, `foresight_hulls`,
-  `foresight_time`, `foresight_fit`, `foresight_stats`): turns gnuplot statements into calls of the figure API. It
-  lives in the library, so the command line tool is a thin shell and Fortran code can run scripts too. Errors are
-  returned, not stopped on, which lets a watch loop survive a bad cycle.
-- **Model** (`foresight_figure`, `foresight_axes` facade + sibling modules `foresight_axes_state`,
-  `foresight_axes_layout`, `foresight_axes_draw`, `foresight_axes_3d`; plus `foresight_axis`, `foresight_series`,
-  `foresight_style`, `foresight_theme`, `foresight_annotations`): panels, axes with gnuplot range semantics, series
-  with their style, labels, arrows and objects, the page colors of a theme. Every non-font-table source module stays
-  under 4,000 LOC using plain sibling modules (no F2008 submodules) so parallel builds scale across cores on all
-  compilers.
+  `foresight_script_set_axes`, `foresight_script_set_style`, `foresight_script_unset`, `foresight_script_annotations`,
+  `foresight_script_binary`, `foresight_script_commands`, `foresight_script_plot`, `foresight_script_plot_helpers`; plus
+  `foresight_tokens`, `foresight_datafile`, `foresight_expression` / `foresight_expression_ops`, `foresight_smooth`,
+  `foresight_hulls`, `foresight_time`, `foresight_fit`, `foresight_stats`): turns gnuplot statements into calls of the
+  figure API. It lives in the library, so the command line tool is a thin shell and Fortran code can run scripts too.
+  Errors are returned, not stopped on, which lets a watch loop survive a bad cycle.
+- **Model** (`foresight_figure`, `foresight_figure_options`, `foresight_axes` facade + sibling modules
+  `foresight_axes_state`, `foresight_axes_layout`, `foresight_axes_draw`, `foresight_axes_3d`,
+  `foresight_axes_3d_project`; plus `foresight_axis`, `foresight_series`, `foresight_style`, `foresight_theme`,
+  `foresight_annotations`): panels, axes with gnuplot range semantics, series with their style, labels, arrows and
+  objects, the page colors of a theme. Every non-font-table source module stays under 4,000 LOC using plain sibling
+  modules (no F2008 submodules) so parallel builds scale across cores on all compilers.
 - **3D** (`foresight_view3d`, `foresight_pm3d`, `foresight_contour`, `foresight_dgrid3d`): gnuplot's
   3D transform and layout (graph3d), the pm3d quadrangles in gnuplot's order with its z clipping and lighting
   (pm3d.c), the contour lines (contour.c), the gridding of scattered data (dgrid3d). A 3D view is
@@ -86,14 +86,20 @@ flowchart TD
   film grain, and vignette filters; 2D/3D normalized arc-length RK4 streamlines (power-clustered inflow rakes,
   Jobard–Lefer even wake seeding, and Bishop-frame 3D streamtubes); and full-bleed publication plate helpers (split
   views, multi-level color-coded AMR grids, translucent colorbar pills, body overlays, and zoomed callout insets).
-- **3D CFD extraction, rendering & batch HPC** (`foresight_isosurface`, `foresight_volume`, `foresight_render3d`,
-  `foresight_volume_render`, `foresight_batch`, plus optional `src/mpi/foresight_mpi_batch` & `foresight_mpi_cli`):
-  slab-streaming Marching Cubes isosurfaces with `.vtp`/`.vtkhdf` export; AMR max/avg volume pooling, 3D Gaussian blur,
-  bow-shock detection, and axisymmetric slice revolution; deterministic OpenMP 32×32 tiled Z-buffer mesh rasterizer
-  (Blinn–Phong, SSAO, 2×2 SSAA) interleaved with an 8×8×8 brick-skipping direct volume raycaster supporting camera-azimuth
-  wedge cutaways and declarative `scene { ... }` DSL blocks; and checkpoint discovery, 360° spherical orbits, `frames.txt`
-  manifests, optional `ffmpeg` H.264/GIF encoding, and optional rank-per-frame MPI + `HDFor` `mpi_store` batch execution
-  (strictly excluded from serial builds).
+- **3D CFD extraction, rendering, GPU offload & MPI in-situ/batch HPC** (`foresight_isosurface`,
+  `foresight_isosurface_kernels`, `foresight_volume`, `foresight_render3d`, `foresight_render3d_annot`,
+  `foresight_render3d_kernels`, `foresight_volume_render`, `foresight_volume_render_kernels`, `foresight_gpu`,
+  `foresight_insitu_device_kernels`, `foresight_batch`, plus optional `src/mpi/foresight_mpi_batch`,
+  `src/mpi/foresight_mpi_insitu` & `foresight_mpi_cli`):
+  slab-streaming Marching Cubes and watertight Marching Tetrahedra isosurfaces with `.vtp`/`.vtkhdf` export; AMR
+  max/avg volume pooling, 3D Gaussian blur, bow-shock detection, and axisymmetric slice revolution; deterministic OpenMP
+  32×32 tiled Z-buffer mesh rasterizer (Blinn–Phong, SSAO, 3×3 PCF directional soft shadows, per-tile K=8 translucent
+  compositing, 3D bounding-box/triad/scalebar annotations, 2×2 SSAA) interleaved with an 8×8×8 brick-skipping direct
+  volume raycaster supporting camera-azimuth wedge cutaways and declarative `scene { ... }` DSL blocks; FUNDAL GPU
+  offload (`DEV_OAC` OpenACC & `DEV_OMP` OpenMP-target, zero GPU runtime deps in serial builds) for volume raycasting,
+  deferred shading, atomic-free Marching Cubes/Tets, and GPU-resident ADAM `q_gpu` slicing; and optional MPI batch &
+  in-situ solver bridging (`HDFor` `mpi_store`, zero-copy `set_field_view`, `O(W·H)` distributed 2D/optical reductions,
+  and `O(log P)` sort-last 3D opaque + volume compositing, strictly excluded from serial builds).
 - **Devices & fonts** (`foresight_backend`, `foresight_backend_svg`, `foresight_backend_html`, `foresight_backend_png`,
   `foresight_backend_pdf`, `foresight_texpicture`, `foresight_backend_dumb`, `foresight_backend_block`, `foresight_png`,
   `foresight_deflate`, `foresight_font`, `foresight_fontdata*`, `foresight_math`, `foresight_mathfont*`,

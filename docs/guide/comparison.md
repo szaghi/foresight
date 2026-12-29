@@ -26,8 +26,8 @@ CFD-HPC post-processing (OpenMP + optional MPI) from the same engine.
 | 2D plot styles | every gnuplot 2D style (lines to spider plots, heatmaps, polar); pies, gauges, readouts | all | through gnuplot | through gnuplot | through matplotlib | many | many | chart views |
 | Smoothing, histograms | `smooth`, 11 filters; `bins` | `smooth`, 13 filters; `bins` | through gnuplot | through gnuplot | histograms | histograms | histograms | filter pipeline |
 | Fitting | `fit`, gnuplot's Marquardt-Levenberg, in scripts and from Fortran | `fit` | through gnuplot | through gnuplot | no | no | no | no |
-| 3D plots & rendering | `splot` 3D views (hidden3d, pm3d lighting, contours, voxels) **plus** headless CPU 3D Z-buffer mesh rasterizer (Blinn–Phong, SSAO, SSAA) + direct volume raycaster with wedge cutaways | `splot` | through gnuplot | through gnuplot | contours, 3D | 3D lines, lit surfaces, wireframes, boxes, contours | contours, 3D lines and surfaces | full GPU/OSMesa 3D rendering |
-| CFD-HPC meshes & batch animations | block-structured AMR, rectilinear, curvilinear via pure-Fortran HDFor (XH5F + SWMR) & VTKFortran (XML/VTKHDF); slices, oblique/ortho cuts, LOS + mirroring, Q/$\lambda_2$/$\Omega$, shadowgraph/schlieren/interferogram, 2D/3D RK4 streamlines & streamtubes, Marching Cubes (`.vtp`), STL/`.loop` BVH, publication plates, OpenMP + optional MPI batch orbits & transients | no | no | no | no | no | no | structured & unstructured (`.vtu`), MPI parallel |
+| 3D plots & rendering | `splot` 3D views (hidden3d, pm3d lighting, contours, voxels) **plus** headless CPU & FUNDAL GPU (`DEV_OAC`/`DEV_OMP`) 3D Z-buffer mesh rasterizer (Blinn–Phong, SSAO, 3×3 PCF soft shadows, K=8 translucency, 3D axes/triad/scalebar, SSAA) + direct volume raycaster with wedge cutaways | `splot` | through gnuplot | through gnuplot | contours, 3D | 3D lines, lit surfaces, wireframes, boxes, contours | contours, 3D lines and surfaces | full GPU/OSMesa 3D rendering |
+| CFD-HPC meshes & batch animations | block-structured AMR, rectilinear, curvilinear, and unstructured 2D/3D (`.vtu`/`.pvtu`/`.vtkhdf`) via pure-Fortran HDFor (XH5F + SWMR) & VTKFortran; slices, oblique/ortho cuts, LOS + mirroring, Q/$\lambda_2$/$\Omega$, shadowgraph/schlieren/interferogram, 2D/3D RK4 streamlines & streamtubes, Marching Cubes & Marching Tetrahedra (`.vtp`), STL/`.loop` BVH, publication plates, OpenMP + FUNDAL GPU + optional MPI batch & zero-copy in-situ bridge | no | no | no | no | no | no | structured & unstructured (`.vtu`), MPI parallel + Catalyst in-situ |
 
 The rows on other projects summarise their documentation as of October 2026, fplotlib's and fortplot's as of December 2026
 ([feedgnuplot](https://github.com/dkogan/feedgnuplot), [fplotlib](https://github.com/fortran-lang/fplotlib),
@@ -133,9 +133,11 @@ Measured on an 8-core / 16-thread CPU (`i9-13900KF`, `gfortran 16.2.0 -O2 -fopen
 - **EPS or dependency-free animated GIF without `ffmpeg`** from pure Fortran: fplotlib.
 - **The full gnuplot language** (the commands foresight [does not support](gnuplot-subset#not-supported), the
   interactive terminals): gnuplot itself.
-- **Unstructured meshes (`.vtu`) and interactive 3D GUI exploration**: ParaView through
-  [VTKFortran](https://github.com/szaghi/VTKFortran), or PyVista from Python. For headless batch post-processing of
-  block-structured AMR, rectilinear, and curvilinear CFD meshes — 2D slices, optical shadowgraph/schlieren/interferogram,
-  2D/3D RK4 streamlines and streamtubes, Marching Cubes isosurfaces (`.vtp`), direct 3D volume raycasting with
-  STL bodies and wedge cutaways, and OpenMP/MPI batch orbits and transients — `foresight` runs purely in Fortran with
-  zero Python, `libhdf5`, or OpenGL/EGL ([CFD Fields](mesh), [3D CFD & Rendering](cfd-3d), [Animations & Batch](animations)).
+- **Interactive 3D desktop GUI exploration (picking, probing, camera fly-throughs on arbitrary datasets)**: ParaView
+  through [VTKFortran](https://github.com/szaghi/VTKFortran), or PyVista from Python. For headless batch and in-situ
+  post-processing of block-structured AMR, rectilinear, curvilinear, and unstructured 2D/3D (`.vtu`/`.pvtu`/`.vtkhdf`)
+  CFD meshes — 2D slices, optical shadowgraph/schlieren/interferogram, 2D/3D RK4 streamlines and streamtubes, Marching
+  Cubes and Marching Tetrahedra isosurfaces (`.vtp`), translucent + shadowed + annotated direct 3D volume raycasting
+  with STL bodies and wedge cutaways, FUNDAL GPU offload, and OpenMP/MPI batch orbits & in-situ solver bridging —
+  `foresight` runs purely in Fortran with zero Python, `libhdf5`, or OpenGL/EGL ([CFD Fields](mesh),
+  [3D CFD & Rendering](cfd-3d), [Animations & Batch](animations)).

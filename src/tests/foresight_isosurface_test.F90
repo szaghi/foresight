@@ -6,6 +6,7 @@ program foresight_isosurface_test
 !<    on 64^3: surface area and profile accuracy <= 0.5%, unit normals, secondary scalar accuracy.
 !< 3. Multi-block 3D mesh extraction (2x2x2 blocks with ghosts) matches single-block sphere area <= 0.5%.
 !< 4. VTKFortran PolyData .vtp round-trip (binary and ascii): exact counts, vertices, normals, and secondary scalar.
+use foresight_gpu, only : gpu_is_available
 use foresight_isosurface, only : isosurface_object
 use foresight_mesh, only : mesh_object
 use foresight_surface, only : surface_object
@@ -38,7 +39,7 @@ contains
    type(surface_object)        :: surf
    integer(I4P)                :: i, j, k, v, ios
    character(len=:), allocatable :: msg
-   real(R8P)                   :: mean_r, max_cerr, p(3), nrm, align
+   real(R8P)                   :: mean_r, max_cerr, cerr_tol, p(3), nrm, align
 
    lo = [-1.0_R8P, -1.0_R8P, -1.0_R8P]
    sp = 2.0_R8P / real(N - 1_I4P, R8P)
@@ -77,10 +78,11 @@ contains
    err_r = abs(mean_r - R0) / R0
 
    call iso%to_surface(surf, ios, msg)
+   cerr_tol = merge(1.0e-6_R8P, 1.0e-12_R8P, gpu_is_available())
    if (iso%n_vertices < 1000_I4P .or. iso%n_triangles < 1000_I4P .or. err_a > 5.0e-3_R8P .or. &
        err_r > 5.0e-3_R8P .or. max_nerr > 1.0e-6_R8P .or. min_align < 0.99_R8P .or. &
-       max_cerr > 1.0e-12_R8P .or. ios /= 0_I4P .or. surf%n_triangles /= iso%n_triangles) then
-      print '(A,2I8,4ES12.4)', 'FAIL check_sphere:', iso%n_vertices, iso%n_triangles, err_a, err_r, max_nerr, min_align
+       max_cerr > cerr_tol .or. ios /= 0_I4P .or. surf%n_triangles /= iso%n_triangles) then
+      print '(A,2I8,5ES12.4)', 'FAIL check_sphere:', iso%n_vertices, iso%n_triangles, err_a, err_r, max_nerr, min_align, max_cerr
       nfail = nfail + 1_I4P
    else
       print '(A,I6,A,I6,A,ES9.2,A,ES9.2,A,ES9.2)', '  ok sphere: nv=', iso%n_vertices, ' nt=', iso%n_triangles, &

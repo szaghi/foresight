@@ -48,6 +48,10 @@ use foresight_dgrid3d, only : grid_series, DGRID_BOX, DGRID_CAUCHY, DGRID_EXP, D
                               DGRID_SPLINES
 use foresight_pm3d, only : CORNERS_C1, CORNERS_GEOMEAN, CORNERS_HARMEAN, CORNERS_MAX, CORNERS_MEAN, CORNERS_MEDIAN, &
                            CORNERS_MIN, CORNERS_RMS
+use foresight_figure_options, only : build_arrow_item, build_label_item, build_object_item, panel_set_boxdepth, &
+                                     panel_set_contour, panel_set_contourfill, panel_set_dgrid3d, panel_set_hidden3d, &
+                                     panel_set_pm3d, panel_set_spotlight, panel_set_view, panel_set_wall, &
+                                     panel_set_xyplane, place_coords
 use penf, only : I4P, R8P
 
 implicit none
@@ -1483,240 +1487,54 @@ contains
    endsubroutine unset_object
 
    subroutine set_label(self, text, x, y, tag, system, justify, rotate, color, front, point, pt, ps, offset, offset_system)
-   !< A label at (`x`, `y`), as gnuplot `set label [tag] "text" at x,y`: `system` the coordinate systems (`first`, the
-   !< default, `second`, `graph`, `screen`; two words for x and y: `'graph first'`), `justify` `left` (default),
-   !< `center` or `right`, `rotate` [deg], `color` of the text, `front` over the frame (else behind the data), `point`
-   !< a marker (`pt`, `ps`) at the position, `offset` the text offset, in characters or in `offset_system` (`character`,
-   !< `first`, `second`, `graph`, `screen`; two words for x and y, as gnuplot `offset graph 0.1, screen 0.02`).
-   class(figure_object), intent(inout)        :: self      !< Figure.
-   character(len=*),     intent(in)           :: text      !< Text.
-   real(R8P),            intent(in)           :: x         !< Abscissa.
-   real(R8P),            intent(in)           :: y         !< Ordinate.
-   integer(I4P),         intent(in), optional :: tag       !< Tag, 0 or absent: the next free one.
-   character(len=*),     intent(in), optional :: system    !< Coordinate systems.
-   character(len=*),     intent(in), optional :: justify   !< `left`, `center`, `right`.
-   real(R8P),            intent(in), optional :: rotate    !< Angle [deg, counterclockwise].
-   character(len=*),     intent(in), optional :: color     !< Text color.
-   logical,              intent(in), optional :: front     !< Over the frame.
-   logical,              intent(in), optional :: point     !< A point at the position.
-   integer(I4P),         intent(in), optional :: pt        !< Point type.
-   real(R8P),            intent(in), optional :: ps        !< Point size.
-   real(R8P),            intent(in), optional :: offset(2) !< Text offset.
-   character(len=*),     intent(in), optional :: offset_system !< Its coordinate systems.
-   type(label_object)                         :: label     !< Label.
-   type(place_object)                         :: probe     !< The offset's systems, checked.
+   !< A label at (`x`, `y`), as gnuplot `set label [tag] "text" at x,y`.
+   class(figure_object), intent(inout)        :: self
+   character(len=*),     intent(in)           :: text
+   real(R8P),            intent(in)           :: x, y
+   integer(I4P),         intent(in), optional :: tag, pt
+   character(len=*),     intent(in), optional :: system, justify, color, offset_system
+   real(R8P),            intent(in), optional :: rotate, ps, offset(2)
+   logical,              intent(in), optional :: front, point
+   type(label_object)                         :: label
+   character(len=:), allocatable              :: err
 
-   label%text = text
-   call place(self, x, y, system, 'set_label', label%at)
-   if (self%err_stat /= 0_I4P) return
-   if (present(tag)) label%tag = tag
-   if (present(justify)) then
-      if (all(justify /= ['left  ', 'center', 'right '])) then
-         call self%fail('foresight: set_label: justify must be left, center or right, not "'//justify//'"')
-         return
-      endif
-      label%justify = justify
-   endif
-   if (present(rotate)) label%rotate = rotate
-   label%color = ''
-   if (present(color)) label%color = color
-   if (present(front)) label%front = front
-   if (present(point)) label%point = point
-   if (present(pt)) label%pt = pt
-   if (present(ps)) label%ps = ps
-   if (present(offset)) label%offset = offset
-   if (present(offset_system)) then
-      call place(self, 0.0_R8P, 0.0_R8P, offset_system, 'set_label', probe)
-      if (self%err_stat /= 0_I4P) return
-      label%offset_system = [probe%sx, probe%sy]
-   endif
+   call build_label_item(text, x, y, label, err, tag, system, justify, rotate, color, front, point, pt, ps, offset, offset_system)
+   if (len(err) > 0) then ; call self%fail(err) ; return ; endif
    call self%add_label(label)
    endsubroutine set_label
 
    subroutine set_arrow(self, x1, y1, x2, y2, tag, system, to_system, relative, head, length, angle, filled, front, lc, &
                         lw, dt)
-   !< An arrow from (`x1`, `y1`) to (`x2`, `y2`), as gnuplot `set arrow [tag] from x1,y1 to x2,y2`: `system` the
-   !< coordinate systems of the tail (as `set_label`), `to_system` those of the tip (the tail's by default), `relative`
-   !< the tip relative to the tail (`rto`); `head` `head` (default), `nohead`, `backhead` or `heads`; `length` (x
-   !< axis values) and `angle` [deg] of the heads; `filled` `nofilled` (default, two barbs), `filled`, `empty` or
-   !< `noborder`; `front` over the frame; `lc`, `lw`, `dt` the line.
-   class(figure_object), intent(inout)        :: self      !< Figure.
-   real(R8P),            intent(in)           :: x1        !< Tail abscissa.
-   real(R8P),            intent(in)           :: y1        !< Tail ordinate.
-   real(R8P),            intent(in)           :: x2        !< Tip abscissa.
-   real(R8P),            intent(in)           :: y2        !< Tip ordinate.
-   integer(I4P),         intent(in), optional :: tag       !< Tag, 0 or absent: the next free one.
-   character(len=*),     intent(in), optional :: system    !< Coordinate systems of the tail.
-   character(len=*),     intent(in), optional :: to_system !< Coordinate systems of the tip.
-   logical,              intent(in), optional :: relative  !< The tip relative to the tail.
-   character(len=*),     intent(in), optional :: head      !< `head`, `nohead`, `backhead`, `heads`.
-   real(R8P),            intent(in), optional :: length    !< Head length [x axis values].
-   real(R8P),            intent(in), optional :: angle     !< Head angle [deg].
-   character(len=*),     intent(in), optional :: filled    !< `nofilled`, `filled`, `empty`, `noborder`.
-   logical,              intent(in), optional :: front     !< Over the frame.
-   character(len=*),     intent(in), optional :: lc        !< Line color.
-   real(R8P),            intent(in), optional :: lw        !< Line width [px].
-   integer(I4P),         intent(in), optional :: dt        !< Dash type, 1..5.
-   type(arrow_object)                         :: arrow     !< Arrow.
+   !< An arrow from (`x1`, `y1`) to (`x2`, `y2`), as gnuplot `set arrow [tag] from x1,y1 to x2,y2`.
+   class(figure_object), intent(inout)        :: self
+   real(R8P),            intent(in)           :: x1, y1, x2, y2
+   integer(I4P),         intent(in), optional :: tag, dt
+   character(len=*),     intent(in), optional :: system, to_system, head, filled, lc
+   logical,              intent(in), optional :: relative, front
+   real(R8P),            intent(in), optional :: length, angle, lw
+   type(arrow_object)                         :: arrow
+   character(len=:), allocatable              :: err
 
-   call place(self, x1, y1, system, 'set_arrow', arrow%from)
-   if (self%err_stat /= 0_I4P) return
-   if (present(to_system)) then
-      call place(self, x2, y2, to_system, 'set_arrow', arrow%to)
-      if (self%err_stat /= 0_I4P) return
-   else
-      call place(self, x2, y2, system, 'set_arrow', arrow%to)
-      if (self%err_stat /= 0_I4P) return
-   endif
-   if (present(tag)) arrow%tag = tag
-   if (present(relative)) arrow%relative = relative
-   if (present(head)) then
-      select case (head)
-      case ('nohead')
-         arrow%head = 0_I4P
-      case ('head')
-         arrow%head = 1_I4P
-      case ('backhead')
-         arrow%head = 2_I4P
-      case ('heads')
-         arrow%head = 3_I4P
-      case default
-         call self%fail('foresight: set_arrow: head must be head, nohead, backhead or heads, not "'//head//'"')
-         return
-      endselect
-   endif
-   if (present(length)) arrow%length = length
-   if (present(angle)) arrow%angle = angle
-   if (present(filled)) then
-      if (all(filled /= ['nofilled', 'filled  ', 'empty   ', 'noborder'])) then
-         call self%fail('foresight: set_arrow: filled must be nofilled, filled, empty or noborder, not "'//filled//'"')
-         return
-      endif
-      arrow%fill = filled
-   endif
-   if (present(front)) arrow%front = front
-   arrow%color = ''
-   if (present(lc)) arrow%color = lc
-   if (present(lw)) arrow%lw = lw
-   arrow%dashes = ''
-   if (present(dt)) then
-      block
-         type(style_object) :: line !< Line of the dash type.
-
-         line%dashtype = dt
-         line%linewidth = arrow%lw
-         arrow%dashes = line%dasharray(self%dashes)
-      endblock
-   endif
+   call build_arrow_item(x1, y1, x2, y2, self%dashes, arrow, err, tag, system, to_system, relative, head, length, angle, &
+                         filled, front, lc, lw, dt)
+   if (len(err) > 0) then ; call self%fail(err) ; return ; endif
    call self%add_arrow(arrow)
    endsubroutine set_arrow
 
    subroutine set_object(self, kind, x, y, tag, system, width, height, radius, angle, arc, fc, fs, lw, dt, layer, clip, z)
-   !< An object, as gnuplot `set object [tag] rectangle|circle|ellipse|polygon`: a `rectangle` from the corner (`x(1)`,
-   !< `y(1)`) to (`x(2)`, `y(2)`), or centred on (`x(1)`, `y(1)`) with `width` and `height`; a `circle` centred on
-   !< (`x(1)`, `y(1)`) of `radius` (x axis values), its `arc` [deg] a wedge if partial; an `ellipse` centred there,
-   !< `width` and `height` (axis values), `angle` [deg]; a `polygon` of the vertices (`x`, `y`). `system` the
-   !< coordinate systems (as `set_label`), `fc` the fill color, `fs` the fill style words (`'solid 0.3 border'`),
-   !< `lw` the border width, `dt` its dash type (1 solid to 5), `layer` `behind`, `back` (default) or `front`, `clip`
-   !< false to draw beyond the plot area. In 3D views a polygon takes the heights `z` of its vertices (in the system of
-   !< the abscissae), and `layer='depthorder'` sorts it with the pm3d quadrangles (gnuplot's `depthorder`).
-   !< By default, as gnuplot, a rectangle is filled with the page color and bordered black, the others empty, black.
-   class(figure_object), intent(inout)        :: self   !< Figure.
-   character(len=*),     intent(in)           :: kind   !< `rectangle`, `circle`, `ellipse`, `polygon`.
-   real(R8P),            intent(in)           :: x(:)   !< Abscissae.
-   real(R8P),            intent(in)           :: y(:)   !< Ordinates.
-   integer(I4P),         intent(in), optional :: tag    !< Tag, 0 or absent: the next free one.
-   character(len=*),     intent(in), optional :: system !< Coordinate systems.
-   real(R8P),            intent(in), optional :: width  !< Rectangle or ellipse width.
-   real(R8P),            intent(in), optional :: height !< Rectangle or ellipse height.
-   real(R8P),            intent(in), optional :: radius !< Circle radius.
-   real(R8P),            intent(in), optional :: angle  !< Ellipse angle [deg].
-   real(R8P),            intent(in), optional :: arc(2) !< Circle arc [deg].
-   character(len=*),     intent(in), optional :: fc     !< Fill color.
-   character(len=*),     intent(in), optional :: fs     !< Fill style words.
-   real(R8P),            intent(in), optional :: lw     !< Border width [px].
-   integer(I4P),         intent(in), optional :: dt     !< Border dash type, 1 (solid) to 5.
-   character(len=*),     intent(in), optional :: layer  !< `behind`, `back`, `front`.
-   logical,              intent(in), optional :: clip   !< Clipped by the plot area.
-   real(R8P),            intent(in), optional :: z(:)   !< Heights of a 3D polygon's vertices.
-   type(shape_object)                         :: object !< Object.
-   character(len=:), allocatable              :: bad    !< Unknown fill word.
-   integer(I4P)                               :: k      !< Counter.
+   !< An object, as gnuplot `set object [tag] rectangle|circle|ellipse|polygon`.
+   class(figure_object), intent(inout)        :: self
+   character(len=*),     intent(in)           :: kind
+   real(R8P),            intent(in)           :: x(:), y(:)
+   integer(I4P),         intent(in), optional :: tag, dt
+   character(len=*),     intent(in), optional :: system, fc, fs, layer
+   real(R8P),            intent(in), optional :: width, height, radius, angle, arc(2), lw, z(:)
+   logical,              intent(in), optional :: clip
+   type(shape_object)                         :: object
+   character(len=:), allocatable              :: err
 
-   if (self%fail_if(size(x) /= size(y) .or. size(x) == 0, 'foresight: set_object: x and y need the same, nonzero size')) return
-   if (all(kind /= ['rectangle', 'circle   ', 'ellipse  ', 'polygon  '])) then
-      call self%fail('foresight: set_object: kind must be rectangle, circle, ellipse or polygon, not "'//kind//'"')
-      return
-   endif
-   object%kind = kind
-   allocate(object%points(size(x)))
-   do k = 1_I4P, size(x, kind=I4P)
-      call place(self, x(k), y(k), system, 'set_object', object%points(k))
-      if (self%err_stat /= 0_I4P) return
-   enddo
-   if (present(z)) then
-      if (self%fail_if(kind /= 'polygon' .or. size(z) /= size(x), &
-                       'foresight: set_object: z gives a polygon''s heights, '// 'one per vertex')) return
-      do k = 1_I4P, size(x, kind=I4P)
-         object%points(k)%z = z(k)
-         object%points(k)%sz = object%points(k)%sx
-      enddo
-   endif
-   object%size%sx = object%points(1)%sx
-   object%size%sy = object%points(1)%sy
-   select case (kind)
-   case ('rectangle')
-      if (self%fail_if(present(width) .neqv. present(height), 'foresight: set_object: a rectangle takes width and height')) return
-      object%sized = present(width)
-      if (self%fail_if(.not. object%sized .and. size(x) /= 2, &
-                       'foresight: set_object: a rectangle takes two corners, or a centre with width and height')) return
-      if (object%sized) object%size = place_object(x=width, y=height, sx=object%points(1)%sx, sy=object%points(1)%sy)
-      object%style%fill = FILL_SOLID
-      object%style%density = 1.0_R8P
-      object%style%color = 'white'
-      object%style%border_color = 'black'
-   case ('circle')
-      if (self%fail_if(.not. present(radius), 'foresight: set_object: a circle takes its radius')) return
-      object%size%x = radius
-      if (present(arc)) object%arc = arc
-      object%style%color = 'black'
-   case ('ellipse')
-      if (self%fail_if(.not. (present(width) .and. present(height)), &
-                       'foresight: set_object: an ellipse takes width and height')) return
-      object%size = place_object(x=width, y=height, sx=object%points(1)%sx, sy=object%points(1)%sy)
-      if (present(angle)) object%angle = angle
-      object%style%color = 'black'
-   case ('polygon')
-      if (self%fail_if(size(x) < 3, 'foresight: set_object: a polygon takes 3 vertices at least')) return
-      object%style%color = 'black'
-   endselect
-   object%style%border = .true.
-   if (present(fc)) then
-      object%style%color = fc
-      if (allocated(object%style%border_color) .and. kind /= 'rectangle') deallocate(object%style%border_color)
-   endif
-   if (present(fs)) then
-      call fill_style(fs, object%style, bad)
-      if (len(bad) > 0) then
-         call self%fail('foresight: set_object: unsupported fill style "'//bad//'"')
-         return
-      endif
-   endif
-   if (present(lw)) object%style%linewidth = lw
-   if (present(dt)) then
-      if (self%fail_if(dt < 1_I4P .or. dt > 5_I4P, 'foresight: set_object: dash types 1 to 5')) return
-      object%style%dashtype = dt
-   endif
-   if (present(layer)) then
-      if (all(layer /= ['behind    ', 'back      ', 'front     ', 'depthorder'])) then
-         call self%fail('foresight: set_object: layer must be behind, back, front or depthorder, not "'//layer//'"')
-         return
-      endif
-      object%layer = layer
-      if (layer == 'depthorder') object%layer = 'depth'
-   endif
-   if (present(clip)) object%clip = clip
-   if (present(tag)) object%tag = tag
+   call build_object_item(kind, x, y, object, err, tag, system, width, height, radius, angle, arc, fc, fs, lw, dt, layer, clip, z)
+   if (len(err) > 0) then ; call self%fail(err) ; return ; endif
    call self%add_object(object)
    endsubroutine set_object
 
@@ -2657,462 +2475,129 @@ contains
 
    subroutine set_contour(self, on, place, kind, levels, discrete, incremental, points, order, firstlinetype, sorted, &
                           format, onecolor)
-   !< The contour lines of the 3D surfaces, gnuplot `set contour PLACE` (`on`, `place` `base`, `surface`, `both`),
-   !< `set cntrparam`: `kind` `linear`, `cubicspline`, `bspline`; `levels` N (automatic, about N), `discrete` the levels,
-   !< `incremental` start, step[, end]; `points` per spline interval, B-spline `order`, `firstlinetype`, `sorted`;
-   !< `set cntrlabel`: the label `format` ("%8.3g"), `onecolor`.
-   class(figure_object), intent(inout)        :: self           !< Figure.
-   logical,              intent(in), optional :: on             !< Contours drawn.
-   character(len=*),     intent(in), optional :: place          !< `base`, `surface` or `both`.
-   character(len=*),     intent(in), optional :: kind           !< `linear`, `cubicspline` or `bspline`.
-   integer(I4P),         intent(in), optional :: levels         !< About N automatic levels.
-   real(R8P),            intent(in), optional :: discrete(:)    !< The levels.
-   real(R8P),            intent(in), optional :: incremental(:) !< Start, step[, end].
-   integer(I4P),         intent(in), optional :: points         !< Points per spline interval.
-   integer(I4P),         intent(in), optional :: order          !< B-spline order, 2 to 10.
-   integer(I4P),         intent(in), optional :: firstlinetype  !< Linetype of the first level.
-   logical,              intent(in), optional :: sorted         !< Levels high to low.
-   character(len=*),     intent(in), optional :: format         !< Label format.
-   logical,              intent(in), optional :: onecolor       !< All levels in the surface's color.
+   !< The contour lines of the 3D surfaces, gnuplot `set contour` / `set cntrparam` / `set cntrlabel`.
+   class(figure_object), intent(inout)        :: self
+   logical,              intent(in), optional :: on, sorted, onecolor
+   character(len=*),     intent(in), optional :: place, kind, format
+   integer(I4P),         intent(in), optional :: levels, points, order, firstlinetype
+   real(R8P),            intent(in), optional :: discrete(:), incremental(:)
+   character(len=:), allocatable              :: err
 
    call self%ensure_panels
-   associate(cnt => self%panels(self%current)%contour)
-      cnt%on = .true.
-      if (present(on)) cnt%on = on
-      if (present(place)) cnt%place = place
-      if (present(kind)) then
-         select case (kind)
-         case ('linear')
-            cnt%kind = CONTOUR_LINEAR
-         case ('cubicspline')
-            cnt%kind = CONTOUR_CUBIC
-         case ('bspline')
-            cnt%kind = CONTOUR_BSPLINE
-         case default
-            call self%fail('foresight: set_contour: kind must be linear, cubicspline or bspline')
-            return
-         endselect
-      endif
-      if (present(levels)) then
-         cnt%levels_kind = LEVELS_AUTO
-         cnt%levels = levels
-      endif
-      if (present(discrete)) then
-         cnt%levels_kind = LEVELS_DISCRETE
-         cnt%list = discrete
-         cnt%levels = size(discrete, kind=I4P)
-      endif
-      if (present(incremental)) then
-         if (self%fail_if(size(incremental) < 2, 'foresight: set_contour: incremental needs start, step[, end]')) return
-         cnt%levels_kind = LEVELS_INCREMENTAL
-         cnt%list = incremental(1:2)
-         if (size(incremental) >= 3) cnt%levels = int((incremental(3) - incremental(1)) / incremental(2) + 1.0_R8P, I4P)
-      endif
-      if (present(points)) cnt%npoints = points
-      if (present(order)) cnt%order = order
-      if (present(firstlinetype)) cnt%firstlinetype = firstlinetype
-      if (present(sorted)) cnt%sorted = sorted
-      if (present(format)) cnt%format = format
-      if (present(onecolor)) cnt%onecolor = onecolor
-   endassociate
+   call panel_set_contour(self%panels(self%current), err, on, place, kind, levels, discrete, incremental, points, order, &
+                          firstlinetype, sorted, format, onecolor)
+   if (len(err) > 0) call self%fail(err)
    endsubroutine set_contour
 
    subroutine set_dgrid3d(self, on, rows, cols, mode, norm, scale, kdensity)
-   !< gnuplot `set dgrid3d`: the scattered points of `splot` gridded (`on`), `rows` points along y of `cols` iso-curves
-   !< of x (10, 10), each node a weighted mean of the points by `mode`: `qnorm` (inverse distance to the power `norm`,
-   !< 1), `splines` (thin plate splines), or a kernel of the distance scaled by `scale` (dx, dy; 1, 1) `gauss`,
-   !< `cauchy`, `exp`, `box`, `hann`; `kdensity` the kernel's weighted sums, a density.
-   class(figure_object), intent(inout)        :: self     !< Figure.
-   logical,              intent(in), optional :: on       !< Data gridded.
-   integer(I4P),         intent(in), optional :: rows     !< Points along y of each iso-curve.
-   integer(I4P),         intent(in), optional :: cols     !< Iso-curves of x.
-   character(len=*),     intent(in), optional :: mode     !< Weighting.
-   integer(I4P),         intent(in), optional :: norm     !< The power of `qnorm`.
-   real(R8P),            intent(in), optional :: scale(2) !< Kernel scales along x and y.
-   logical,              intent(in), optional :: kdensity !< Kernel sums (a density), not means.
+   !< gnuplot `set dgrid3d`: scattered points of `splot` gridded onto an iso-curve grid.
+   class(figure_object), intent(inout)        :: self
+   logical,              intent(in), optional :: on, kdensity
+   integer(I4P),         intent(in), optional :: rows, cols, norm
+   character(len=*),     intent(in), optional :: mode
+   real(R8P),            intent(in), optional :: scale(2)
+   character(len=:), allocatable              :: err
 
    call self%ensure_panels
-   associate(dg => self%panels(self%current)%dgrid3d)
-      dg%on = .true.
-      if (present(on)) dg%on = on
-      if (present(rows)) dg%rows = rows
-      if (present(cols)) dg%cols = cols
-      if (present(norm)) dg%norm = norm
-      if (present(scale)) dg%scale = scale
-      if (present(kdensity)) dg%kdensity = kdensity
-      if (present(mode)) then
-         select case (mode)
-         case ('qnorm')
-            dg%mode = DGRID_QNORM
-         case ('splines')
-            dg%mode = DGRID_SPLINES
-         case ('gauss')
-            dg%mode = DGRID_GAUSS
-         case ('cauchy')
-            dg%mode = DGRID_CAUCHY
-         case ('exp')
-            dg%mode = DGRID_EXP
-         case ('box')
-            dg%mode = DGRID_BOX
-         case ('hann')
-            dg%mode = DGRID_HANN
-         case default
-            call self%fail('foresight: set_dgrid3d: mode must be qnorm, splines, gauss, cauchy, exp, box or hann')
-            return
-         endselect
-      endif
-      if (self%fail_if(dg%rows < 2_I4P .or. dg%cols < 2_I4P, 'foresight: set_dgrid3d: rows and cols must be at least 2')) return
-   endassociate
+   call panel_set_dgrid3d(self%panels(self%current), err, on, rows, cols, mode, norm, scale, kdensity)
+   if (len(err) > 0) call self%fail(err)
    endsubroutine set_dgrid3d
 
    subroutine set_pm3d(self, implicit, interpolate, corners2color, clip4in, at, order, border, clip, lighting, primary, &
                        specular, spec2)
-   !< gnuplot `set pm3d`: `implicit` every surface drawn as colored quadrangles too (`set pm3d`; false: only the items
-   !< `with='pm3d'`, `unset pm3d`), `interpolate` the steps along and between the scans (`interpolate N,M`, 0 or
-   !< negative for gnuplot's automatic counts), `corners2color` the color of a quadrangle from its corners (`mean`,
-   !< `geomean`, `harmean`, `rms`, `median`, `min`, `max`, `c1` to `c4`), `clip4in` its 4 corners in range. In 3D
-   !< views: `at` where (`b` the base, `s` the surface, `t` the top, combined in drawing order, e.g. `'bs'`), `order`
-   !< the drawing order (`scansautomatic`, `scansforward`, `scansbackward`, `depthorder`), `border` the quadrangles
-   !< outlined in black; `clip` `'z'` (gnuplot's `clip z`, the default: the quadrangles cut at the z range), `'1in'`
-   !< (`clip1in`: one corner in range is enough) or `'4in'` (`clip4in`); `lighting` gnuplot's `set pm3d lighting`
-   !< (false: `nolighting`), its `primary` light (0.5), `specular` highlights (0.2) and `spec2` the spotlight's share (0,
-   !< see `set_spotlight`), each between 0 and 1.
-   class(figure_object), intent(inout)        :: self           !< Figure.
-   logical,              intent(in), optional :: implicit       !< Every surface drawn with pm3d.
-   integer(I4P),         intent(in), optional :: interpolate(2) !< Interpolation steps.
-   character(len=*),     intent(in), optional :: corners2color  !< Color of a quadrangle from its corners.
-   logical,              intent(in), optional :: clip4in        !< Its 4 corners in range.
-   character(len=*),     intent(in), optional :: at             !< Where: b, s, t combined.
-   character(len=*),     intent(in), optional :: order          !< Drawing order in 3D views.
-   logical,              intent(in), optional :: border         !< Outlined quadrangles.
-   character(len=*),     intent(in), optional :: clip           !< `z`, `1in` or `4in`.
-   logical,              intent(in), optional :: lighting       !< Lit quadrangles.
-   real(R8P),            intent(in), optional :: primary        !< Share of the primary light.
-   real(R8P),            intent(in), optional :: specular       !< Share of the specular highlights.
-   real(R8P),            intent(in), optional :: spec2          !< Share of the spotlight.
+   !< gnuplot `set pm3d`: surface coloring, lighting, interpolation, and drawing order.
+   class(figure_object), intent(inout)        :: self
+   logical,              intent(in), optional :: implicit, clip4in, border, lighting
+   integer(I4P),         intent(in), optional :: interpolate(2)
+   character(len=*),     intent(in), optional :: corners2color, at, order, clip
+   real(R8P),            intent(in), optional :: primary, specular, spec2
+   character(len=:), allocatable              :: err
 
    call self%ensure_panels
-   associate(pm => self%panels(self%current)%pm3d)
-      if (present(clip)) then
-         select case (clip)
-         case ('z')
-            pm%clip4in = .false.
-            pm%clip_z = .true.
-         case ('1in')
-            pm%clip4in = .false.
-            pm%clip_z = .false.
-         case ('4in')
-            pm%clip4in = .true.
-            pm%clip_z = .false.
-         case default
-            call self%fail('foresight: set_pm3d: clip must be z, 1in or 4in')
-            return
-         endselect
-      endif
-      if (present(lighting)) then
-         ! gnuplot's parse_lighting_options: `lighting` alone primary 0.5, specular 0.2, no spotlight
-         pm%strength = 0.0_R8P
-         pm%spec = 0.0_R8P
-         pm%spec2 = 0.0_R8P
-         if (lighting) then
-            pm%strength = 0.5_R8P
-            pm%spec = 0.2_R8P
-         endif
-      endif
-      if (present(primary)) pm%strength = min(1.0_R8P, max(0.0_R8P, primary))
-      if (present(specular)) pm%spec = min(1.0_R8P, max(0.0_R8P, specular))
-      if (present(spec2)) pm%spec2 = min(1.0_R8P, max(0.0_R8P, spec2))
-      if (self%fail_if((present(primary) .or. present(specular) .or. present(spec2)) .and. pm%strength == 0.0_R8P, &
-                       'foresight: set_pm3d: primary, specular and spec2 need lighting')) return
-      if (present(at)) then
-         if (self%fail_if(len(at) == 0 .or. len(at) > 6 .or. verify(at, 'bst') /= 0, &
-                          'foresight: set_pm3d: at must combine b, s and t (6 letters at most)')) return
-         pm%at = at
-      endif
-      if (present(order)) then
-         select case (order)
-         case ('scansautomatic')
-            pm%direction = 0_I4P
-         case ('scansforward')
-            pm%direction = 1_I4P
-         case ('scansbackward')
-            pm%direction = 2_I4P
-         case ('depthorder')
-            pm%direction = 3_I4P
-         case default
-            call self%fail('foresight: set_pm3d: order must be scansautomatic, scansforward, scansbackward or depthorder')
-            return
-         endselect
-      endif
-      if (present(border)) then
-         pm%border = border
-         pm%border_color = 'black'
-         pm%border_lw = 1.0_R8P
-      endif
-      if (present(implicit)) pm%implicit = implicit
-      if (present(interpolate)) pm%interp = interpolate
-      if (present(clip4in)) pm%clip4in = clip4in
-      if (present(corners2color)) then
-         select case (corners2color)
-         case ('mean')
-            pm%corners = CORNERS_MEAN
-         case ('geomean')
-            pm%corners = CORNERS_GEOMEAN
-         case ('harmean')
-            pm%corners = CORNERS_HARMEAN
-         case ('rms')
-            pm%corners = CORNERS_RMS
-         case ('median')
-            pm%corners = CORNERS_MEDIAN
-         case ('min')
-            pm%corners = CORNERS_MIN
-         case ('max')
-            pm%corners = CORNERS_MAX
-         case ('c1', 'c2', 'c3', 'c4')
-            pm%corners = CORNERS_C1 + iachar(corners2color(2:2)) - iachar('1')
-         case default
-            call self%fail('foresight: set_pm3d: corners2color must be mean, geomean, harmean, rms, median, min, max, '// &
-               'c1, c2, c3 or c4')
-            return
-         endselect
-      endif
-   endassociate
+   call panel_set_pm3d(self%panels(self%current), err, implicit, interpolate, corners2color, clip4in, at, order, border, &
+                       clip, lighting, primary, specular, spec2)
+   if (len(err) > 0) call self%fail(err)
    endsubroutine set_pm3d
 
    subroutine set_spotlight(self, rot_x, rot_z, color, phong, default)
-   !< The spotlight of pm3d's lighting, gnuplot `set pm3d spotlight [rot_x A] [rot_z B] [rgbcolor C] [Phong P]
-   !< [default]`: its direction (`rot_x`, `rot_z` [deg], 50 and 90), its `color` ('#rrggbb', gnuplot's '#ff0044'), its
-   !< Phong exponent `phong` (4); `default` those back first. Its share of the light is `set_pm3d(spec2=)`.
-   class(figure_object), intent(inout)        :: self    !< Figure.
-   real(R8P),            intent(in), optional :: rot_x   !< Rotation about x [deg].
-   real(R8P),            intent(in), optional :: rot_z   !< Rotation about z [deg].
-   character(len=*),     intent(in), optional :: color   !< Color, '#rrggbb'.
-   real(R8P),            intent(in), optional :: phong   !< Phong exponent.
-   logical,              intent(in), optional :: default !< gnuplot's spotlight first.
-   integer(I4P)                               :: ios     !< Read status.
+   !< The spotlight of pm3d's lighting, gnuplot `set pm3d spotlight`.
+   class(figure_object), intent(inout)        :: self
+   real(R8P),            intent(in), optional :: rot_x, rot_z, phong
+   character(len=*),     intent(in), optional :: color
+   logical,              intent(in), optional :: default
+   character(len=:), allocatable              :: err
 
    call self%ensure_panels
-   associate(pm => self%panels(self%current)%pm3d)
-      if (present(default)) then
-         if (default) then
-            pm%spot_rot = [50.0_R8P, 90.0_R8P]
-            pm%spot_rgb = 16711748_I4P
-            pm%spot_phong = 4.0_R8P
-         endif
-      endif
-      if (present(rot_x)) pm%spot_rot(1) = rot_x
-      if (present(rot_z)) pm%spot_rot(2) = rot_z
-      if (present(phong)) pm%spot_phong = abs(phong)
-      if (present(color)) then
-         ios = 1_I4P
-         if (len(color) == 7) then
-            if (color(1:1) == '#') read(color(2:7), '(Z6)', iostat=ios) pm%spot_rgb
-         endif
-         if (ios /= 0_I4P) then
-            call self%fail('foresight: set_spotlight: color must be #rrggbb, not "'//color//'"')
-            return
-         endif
-      endif
-   endassociate
+   call panel_set_spotlight(self%panels(self%current), err, rot_x, rot_z, color, phong, default)
+   if (len(err) > 0) call self%fail(err)
    endsubroutine set_spotlight
 
    subroutine set_contourfill(self, levels, ztics, cbtics, firstlinetype, palette)
-   !< The slices of `splot(..., with='contourfill')`, gnuplot `set contourfill`: `levels` N slices evenly over the z range
-   !< (`auto N`, 5 by default), or bounded by the major `ztics` or `cbtics`; each slice colored by the palette at its
-   !< middle (`palette`, the default), or in the linetypes from `firstlinetype`.
-   class(figure_object), intent(inout)        :: self          !< Figure.
-   integer(I4P),         intent(in), optional :: levels        !< Slices.
-   logical,              intent(in), optional :: ztics         !< Bounded by the z ticks.
-   logical,              intent(in), optional :: cbtics        !< Bounded by the cb ticks.
-   integer(I4P),         intent(in), optional :: firstlinetype !< Linetype of the first slice.
-   logical,              intent(in), optional :: palette       !< Colored by the palette.
+   !< The slices of `splot(..., with='contourfill')`, gnuplot `set contourfill`.
+   class(figure_object), intent(inout)        :: self
+   integer(I4P),         intent(in), optional :: levels, firstlinetype
+   logical,              intent(in), optional :: ztics, cbtics, palette
 
    call self%ensure_panels
-   associate(panel => self%panels(self%current))
-      if (present(levels)) then
-         panel%cfill_mode = 0_I4P
-         panel%cfill_n = max(1_I4P, min(levels, 100_I4P))
-      endif
-      if (present(ztics)) then
-         if (ztics) panel%cfill_mode = 1_I4P
-      endif
-      if (present(cbtics)) then
-         if (cbtics) panel%cfill_mode = 2_I4P
-      endif
-      if (present(firstlinetype)) panel%cfill_lt = firstlinetype
-      if (present(palette)) then
-         if (palette) panel%cfill_lt = -1_I4P
-      endif
-   endassociate
+   call panel_set_contourfill(self%panels(self%current), levels, ztics, cbtics, firstlinetype, palette)
    endsubroutine set_contourfill
 
    subroutine set_wall(self, which, on, fc, fs, lw)
-   !< A grid wall of the 3D views, gnuplot `set wall y0|x0|y1|x1|z0` (the planes y = 0, x = 0, y = 1, x = 1, z = 0 of the
-   !< graph) or, without `which`, `set walls` (y0, x0 and z0): filled half transparent in gnuplot's colors (the y walls
-   !< '#cdb79e', the x ones '#228b22', z '#a0b6cd') and bordered black, drawn behind or in front of the plot as they face;
-   !< `fc` the fill color, `fs` the fill style words (`'solid 0.3 noborder'`), `lw` the border width; `on` false removes
-   !< it (every wall without `which`, `unset walls`).
-   class(figure_object), intent(inout)        :: self  !< Figure.
-   character(len=*),     intent(in), optional :: which !< `y0`, `x0`, `y1`, `x1` or `z0`.
-   logical,              intent(in), optional :: on    !< Drawn.
-   character(len=*),     intent(in), optional :: fc    !< Fill color.
-   character(len=*),     intent(in), optional :: fs    !< Fill style words.
-   real(R8P),            intent(in), optional :: lw    !< Border width [px].
-   character(len=2), parameter :: NAMES(5) = ['y0', 'x0', 'y1', 'x1', 'z0'] !< gnuplot's wall tags, in order.
-   logical                     :: drawn !< Drawn.
-   integer(I4P)                  :: w     !< Wall.
-   character(len=:), allocatable :: bad   !< Fill style error.
-   integer(I4P)                :: k     !< Counter.
+   !< A grid wall of the 3D views, gnuplot `set wall` / `set walls`.
+   class(figure_object), intent(inout)        :: self
+   character(len=*),     intent(in), optional :: which, fc, fs
+   logical,              intent(in), optional :: on
+   real(R8P),            intent(in), optional :: lw
+   character(len=:), allocatable              :: err
 
    call self%ensure_panels
-   drawn = .true.
-   if (present(on)) drawn = on
-   if (.not. present(which)) then
-      if (.not. drawn) then
-         self%panels(self%current)%wall_on = .false.
-         return
-      endif
-      if (.not. allocated(self%panels(self%current)%walls)) allocate(self%panels(self%current)%walls(5))
-      do k = 1_I4P, 5_I4P
-         if (k == 3_I4P .or. k == 4_I4P) cycle
-         call wall_polygon(k, fc, fs, lw, self%panels(self%current)%walls(k), bad)
-         if (len(bad) > 0) then
-            call self%fail(bad)
-            return
-         endif
-         self%panels(self%current)%wall_on(k) = .true.
-      enddo
-      return
-   endif
-   do w = 5_I4P, 1_I4P, -1_I4P
-      if (NAMES(w) == which) exit
-   enddo
-   if (w == 0_I4P) then
-      call self%fail('foresight: set_wall: which must be y0, x0, y1, x1 or z0, not "'//which//'"')
-      return
-   endif
-   if (.not. drawn) then
-      self%panels(self%current)%wall_on(w) = .false.
-      return
-   endif
-   if (.not. allocated(self%panels(self%current)%walls)) allocate(self%panels(self%current)%walls(5))
-   call wall_polygon(w, fc, fs, lw, self%panels(self%current)%walls(w), bad)
-   if (len(bad) > 0) then
-      call self%fail(bad)
-      return
-   endif
-   self%panels(self%current)%wall_on(w) = .true.
+   call panel_set_wall(self%panels(self%current), err, which, on, fc, fs, lw)
+   if (len(err) > 0) call self%fail(err)
    endsubroutine set_wall
 
-
    subroutine set_boxdepth(self, depth, square)
-   !< The depth along y of the 3D boxes (`splot(..., with='boxes')`), gnuplot `set boxdepth D` (y autoscaled over y +- D),
-   !< `set boxdepth square` (`square`: as deep as wide on the page); 0 or none: flat boxes (`unset boxdepth`).
-   class(figure_object), intent(inout)        :: self   !< Figure.
-   real(R8P),            intent(in), optional :: depth  !< Depth (y axis values).
-   logical,              intent(in), optional :: square !< As deep as wide on the page.
+   !< The depth along y of the 3D boxes (`splot(..., with='boxes')`), gnuplot `set boxdepth`.
+   class(figure_object), intent(inout)        :: self
+   real(R8P),            intent(in), optional :: depth
+   logical,              intent(in), optional :: square
+   character(len=:), allocatable              :: err
 
    call self%ensure_panels
-   self%panels(self%current)%boxdepth = 0.0_R8P
-   if (present(depth)) then
-      if (self%fail_if(depth < 0.0_R8P, 'foresight: set_boxdepth: the depth must not be negative')) return
-      self%panels(self%current)%boxdepth = depth
-   endif
-   if (present(square)) then
-      if (square) self%panels(self%current)%boxdepth = -1.0_R8P
-   endif
+   call panel_set_boxdepth(self%panels(self%current), err, depth, square)
+   if (len(err) > 0) call self%fail(err)
    endsubroutine set_boxdepth
 
    subroutine set_view(self, map, rot_x, rot_z, scale, zscale, map_scale, equal, azimuth, projection)
-   !< The view of the 3D panels, as gnuplot `set view ROT_X, ROT_Z, SCALE, SCALE_Z` (each kept if absent) or `set view
-   !< map [scale S]` (`map` true; false back to the 3D view); `equal` 0 none, 1 `equal xy`, 2 `equal xyz`; `azimuth`
-   !< a rotation about the line of sight (`set view azimuth A`); `projection` `xy` (the map), `xz` or `yz` (`set view
-   !< projection`: the plane seen edge-on, gnuplot's fixed rotations, the line of sight turned by -90 degrees, the base
-   !< plane at the bottom of the z range and the z tick labels centred; the yz plane with the z axis reversed). The
-   !< rotations or the map end a projection.
-   class(figure_object), intent(inout)        :: self       !< Figure.
-   logical,              intent(in), optional :: map        !< Seen from above, as a map.
-   real(R8P),            intent(in), optional :: rot_x      !< Rotation about x [deg].
-   real(R8P),            intent(in), optional :: rot_z      !< Rotation about z [deg].
-   real(R8P),            intent(in), optional :: scale      !< Scale.
-   real(R8P),            intent(in), optional :: zscale     !< Scale of z.
-   real(R8P),            intent(in), optional :: map_scale  !< Scale of the map view.
-   integer(I4P),         intent(in), optional :: equal      !< Equal axes.
-   real(R8P),            intent(in), optional :: azimuth    !< Rotation about the line of sight [deg].
-   character(len=*),     intent(in), optional :: projection !< `xy`, `xz` or `yz`.
+   !< The view of the 3D panels, gnuplot `set view`.
+   class(figure_object), intent(inout)        :: self
+   logical,              intent(in), optional :: map
+   real(R8P),            intent(in), optional :: rot_x, rot_z, scale, zscale, map_scale, azimuth
+   integer(I4P),         intent(in), optional :: equal
+   character(len=*),     intent(in), optional :: projection
+   character(len=:), allocatable              :: err
 
    call self%ensure_panels
-   associate(view => self%panels(self%current)%view3d)
-      if (present(map)) then
-         view%map = map
-         view%projection = 0_I4P
-      endif
-      if (present(rot_x) .or. present(rot_z)) view%projection = 0_I4P
-      if (present(rot_x)) view%rot_x = rot_x
-      if (present(rot_z)) view%rot_z = rot_z
-      if (present(scale)) view%scale = scale
-      if (present(zscale)) view%zscale = zscale
-      if (present(map_scale)) view%map_scale = map_scale
-      if (present(equal)) view%equal = equal
-      if (present(azimuth)) view%azimuth = azimuth
-      if (present(projection)) then
-         select case (projection)
-         case ('xy')
-            view%map = .true.
-            view%projection = 0_I4P
-            view%azimuth = 0.0_R8P
-         case ('xz', 'yz')
-            ! gnuplot's do_3dplot rotations, the view scale 1.425 times the map one when drawn (1 after)
-            view%map = .false.
-            view%projection = merge(1_I4P, 2_I4P, projection == 'xz')
-            view%rot_x = merge(270.0_R8P, 90.0_R8P, view%projection == 1_I4P)
-            view%rot_z = merge(0.0_R8P, 90.0_R8P, view%projection == 1_I4P)
-            view%scale = 1.0_R8P
-            view%azimuth = -90.0_R8P
-            view%xyplane_at = .false.
-            view%ticslevel = 0.0_R8P
-            self%panels(self%current)%zaxis%tics%justify = 'center'
-         case default
-            call self%fail('foresight: set_view: projection must be xy, xz or yz')
-            return
-         endselect
-      endif
-   endassociate
+   call panel_set_view(self%panels(self%current), err, map, rot_x, rot_z, scale, zscale, map_scale, equal, azimuth, projection)
+   if (len(err) > 0) call self%fail(err)
    endsubroutine set_view
 
    subroutine set_hidden3d(self, on, offset)
-   !< Hidden lines of the 3D views, as gnuplot `set hidden3d [offset N]` (`on` false: `unset hidden3d`): the grid
-   !< surfaces drawn opaque, their underside in the linetype `offset` (1) after their own; for the surfaces added after.
-   class(figure_object), intent(inout)        :: self   !< Figure.
-   logical,              intent(in), optional :: on     !< Hidden lines removed.
-   integer(I4P),         intent(in), optional :: offset !< Linetype offset of the underside (0 the same).
+   !< Hidden lines of the 3D views, gnuplot `set hidden3d [offset N]`.
+   class(figure_object), intent(inout)        :: self
+   logical,              intent(in), optional :: on
+   integer(I4P),         intent(in), optional :: offset
 
    call self%ensure_panels
-   associate(view => self%panels(self%current)%view3d)
-      view%hidden3d = .true.
-      if (present(on)) view%hidden3d = on
-      if (present(offset)) view%hidden_offset = offset
-   endassociate
+   call panel_set_hidden3d(self%panels(self%current), on, offset)
    endsubroutine set_hidden3d
 
    subroutine set_xyplane(self, at, relative)
-   !< The base plane of the 3D views: at the height `at` (gnuplot `set xyplane at Z`), or below the z range by the
-   !< fraction `relative` of it (`set xyplane relative F`, `set ticslevel F`; 0.5 by default).
-   class(figure_object), intent(inout)        :: self     !< Figure.
-   real(R8P),            intent(in), optional :: at       !< Height.
-   real(R8P),            intent(in), optional :: relative !< Fraction of the z range.
+   !< The base plane of the 3D views, gnuplot `set xyplane`.
+   class(figure_object), intent(inout)        :: self
+   real(R8P),            intent(in), optional :: at, relative
 
    call self%ensure_panels
-   associate(view => self%panels(self%current)%view3d)
-      if (present(at)) then
-         view%xyplane_at = .true.
-         view%xyplane_z = at
-      endif
-      if (present(relative)) then
-         view%xyplane_at = .false.
-         view%ticslevel = relative
-      endif
-   endassociate
+   call panel_set_xyplane(self%panels(self%current), at, relative)
    endsubroutine set_xyplane
 
    subroutine set_zlabel(self, label)
@@ -3769,33 +3254,15 @@ contains
 
    subroutine place(self, x, y, system, caller, p)
    !< The position (`x`, `y`) in `system` (`first` when absent; one word for both coordinates, or two: x then y).
-   class(figure_object), intent(inout)        :: self   !< Figure.
-   real(R8P),            intent(in)           :: x      !< Abscissa.
-   real(R8P),            intent(in)           :: y      !< Ordinate.
-   character(len=*),     intent(in), optional :: system !< Coordinate systems.
-   character(len=*),     intent(in)           :: caller !< Procedure name, for messages.
-   type(place_object),   intent(out)          :: p      !< Position.
-   character(len=:), allocatable              :: words  !< Systems.
-   integer(I4P)                           :: k      !< Blank position.
+   class(figure_object), intent(inout)        :: self
+   real(R8P),            intent(in)           :: x, y
+   character(len=*),     intent(in), optional :: system
+   character(len=*),     intent(in)           :: caller
+   type(place_object),   intent(out)          :: p
+   character(len=:), allocatable              :: err
 
-   p%x = x
-   p%y = y
-   if (.not. present(system)) return
-   words = trim(adjustl(system))
-   k = index(words, ' ', kind=I4P)
-   if (k == 0_I4P) then
-      p%sx = words
-      p%sy = words
-   else
-      p%sx = words(1:k - 1_I4P)
-      p%sy = trim(adjustl(words(k + 1_I4P:)))
-   endif
-   if (all(p%sx /= ['first    ', 'second   ', 'graph    ', 'screen   ', 'character']) .or. all(p%sy /= ['first    ', 'second   ', &
-      'graph    ', 'screen   ', 'character'])) then
-      call self%fail('foresight: '//caller//': coordinate systems are first, second, graph, screen or character, not "'// &
-         system//'"')
-      return
-   endif
+   call place_coords(x, y, system, caller, p, err)
+   if (len(err) > 0) call self%fail(err)
    endsubroutine place
 
    subroutine which_axes(self, axes, caller, named)

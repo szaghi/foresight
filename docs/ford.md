@@ -5,6 +5,7 @@ project_url: https://szaghi.github.io/foresight
 author: Stefano Zaghi
 email: stefano.zaghi@gmail.com
 src_dir: ../src
+include: ../src/third_party/FUNDAL/src/lib
 exclude_dir: ../src/third_party
              ../src/tests
 output_dir: ./docs/ford
