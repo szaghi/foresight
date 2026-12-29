@@ -2610,3 +2610,13 @@ pixel). See [3D CFD & Rendering](/guide/cfd-3d#headless-openmp-tiled-3d-mesh-ras
 <<< @/examples/snippets/cb_3d_translucent-translucent.f90{fortran}
 
 <Plot name="cb_3d_translucent" png :width="960" :height="640" caption="Nested translucent 3D isosurfaces and semi-transparent slice over an opaque core" />
+
+### Directional key-light soft shadows onto a 3D slice floor
+
+Enable orthographic key-light shadow mapping with slope-scaled bias and 3×3 PCF soft filtering (`set_shadows`) so lifted
+vortex structures cast crisp, acne-free shadows onto background slice planes. See
+[3D CFD & Rendering](/guide/cfd-3d#headless-openmp-tiled-3d-mesh-rasterizer).
+
+<<< @/examples/snippets/cb_3d_shadows-shadows.f90{fortran}
+
+<Plot name="cb_3d_shadows" png :width="960" :height="640" caption="Directional key-light 3×3 PCF soft shadows cast onto a 3D slice floor" />

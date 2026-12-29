@@ -47,6 +47,17 @@ behind opaque surfaces):
 
 <Plot name="cb_3d_translucent" png :width="960" :height="640" />
 
+## Directional Key-Light Soft Shadows
+
+Enable orthographic key-light shadow mapping with `sc%set_shadows(.true., size=1024, bias=0.004_R8P, strength=0.68_R8P)`
+(or `shadows on size 1024 strength 0.68` in `scene { ... }`). The shadow pass uses slope-scaled normal bias (zero
+flat-surface shadow acne) and 3×3 PCF filtering to ground lifted vortex arches, wakes, and immersed bodies over floor
+slices:
+
+<<< @/examples/snippets/cb_3d_shadows-shadows.f90{fortran}
+
+<Plot name="cb_3d_shadows" png :width="960" :height="640" />
+
 ## Pitfalls
 
 - **Back-wall slice placement:** Place orthogonal background slice planes slightly behind the geometry (e.g.

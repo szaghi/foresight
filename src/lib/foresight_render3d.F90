@@ -117,6 +117,10 @@ type :: scene3d_object
    real(R4P)                       :: ssao_radius = 0.0_R4P !< SSAO world radius (<=0: auto from scene extent).
    real(R4P)                       :: ssao_strength = 0.55_R4P !< SSAO darkening weight (`0..1`).
    logical                         :: ssaa = .false.    !< Enable 2x2 supersampling anti-aliasing.
+   logical                         :: shadows = .false. !< Enable directional key-light shadow map (3x3 PCF).
+   integer(I4P)                    :: shadow_size = 1024_I4P !< Shadow map resolution [px] (`N x N`).
+   real(R4P)                       :: shadow_bias = 0.004_R4P !< Shadow depth bias (fraction of scene diagonal).
+   real(R4P)                       :: shadow_strength = 0.65_R4P !< Shadow attenuation strength (`0..1`).
    type(camera3d_object)           :: camera
    integer(I4P)                    :: n_meshes = 0_I4P
    type(mesh3d_item),  allocatable :: meshes(:)
@@ -126,8 +130,9 @@ type :: scene3d_object
    real(R4P),          allocatable :: last_rgb(:,:,:)   !< Opaque shaded RGB `(3, W, H)` in `0..1`.
    contains
       procedure, pass(self) :: free            !< Release all meshes and cached buffers.
-      procedure, pass(self) :: init            !< Configure canvas size, background, SSAO, SSAA.
-      procedure, pass(self) :: set_camera      !< Set camera position, focal point, up vector, FOV/ortho.
+      procedure, pass(self) :: init               !< Configure canvas size, background, SSAO, SSAA, shadows.
+      procedure, pass(self) :: set_camera         !< Set camera position, focal point, up vector, FOV/ortho.
+      procedure, pass(self) :: set_shadows        !< Configure directional key-light shadow map (3x3 PCF).
       procedure, pass(self) :: add_surface     !< Add an opaque STL `surface_object` mesh.
       procedure, pass(self) :: add_isosurface  !< Add an `isosurface_object` (solid or scalar-colored).
       procedure, pass(self) :: add_plane       !< Add an axis-aligned `mesh_plane` as a colored 3D sheet.
@@ -198,15 +203,20 @@ contains
    if (allocated(self%last_rgb)) deallocate(self%last_rgb)
    endsubroutine free
 
-   subroutine init(self, width, height, background, ssao, ssao_radius, ssao_strength, ssaa)
-   !< Initialize scene canvas dimensions, background color, SSAO, and 2x2 SSAA options.
-   class(scene3d_object), intent(inout)        :: self          !< Scene.
-   integer(I4P),          intent(in), optional :: width, height !< Output resolution [px] (default `1280x720`).
-   character(len=*),      intent(in), optional :: background    !< Hex/named background color (default `'#ffffff'`).
-   logical,               intent(in), optional :: ssao          !< Enable SSAO (default `.true.`).
-   real(R8P),             intent(in), optional :: ssao_radius   !< World-space SSAO radius (<=0 auto).
-   real(R8P),             intent(in), optional :: ssao_strength !< SSAO strength `0..1` (default `0.55`).
-   logical,               intent(in), optional :: ssaa          !< Enable 2x2 SSAA (default `.false.`).
+   subroutine init(self, width, height, background, ssao, ssao_radius, ssao_strength, ssaa, shadows, shadow_size, &
+                   shadow_bias, shadow_strength)
+   !< Initialize scene canvas dimensions, background color, SSAO, 2x2 SSAA, and directional shadow options.
+   class(scene3d_object), intent(inout)        :: self            !< Scene.
+   integer(I4P),          intent(in), optional :: width, height   !< Output resolution [px] (default `1280x720`).
+   character(len=*),      intent(in), optional :: background      !< Hex/named background color (default `'#ffffff'`).
+   logical,               intent(in), optional :: ssao            !< Enable SSAO (default `.true.`).
+   real(R8P),             intent(in), optional :: ssao_radius     !< World-space SSAO radius (<=0 auto).
+   real(R8P),             intent(in), optional :: ssao_strength   !< SSAO strength `0..1` (default `0.55`).
+   logical,               intent(in), optional :: ssaa            !< Enable 2x2 SSAA (default `.false.`).
+   logical,               intent(in), optional :: shadows         !< Enable directional shadow map (default `.false.`).
+   integer(I4P),          intent(in), optional :: shadow_size     !< Shadow map resolution [px] (default `1024`).
+   real(R8P),             intent(in), optional :: shadow_bias     !< Depth bias fraction of scene diag (default `0.004`).
+   real(R8P),             intent(in), optional :: shadow_strength !< Shadow attenuation strength `0..1` (default `0.65`).
 
    call self%free()
    self%width = 1280_I4P ; if (present(width)) self%width = max(width, 1_I4P)
@@ -218,7 +228,26 @@ contains
    self%ssao_strength = 0.55_R4P
    if (present(ssao_strength)) self%ssao_strength = real(min(max(ssao_strength, 0.0_R8P), 1.0_R8P), R4P)
    self%ssaa = .false. ; if (present(ssaa)) self%ssaa = ssaa
+   self%shadows = .false.
+   self%shadow_size = 1024_I4P
+   self%shadow_bias = 0.004_R4P
+   self%shadow_strength = 0.65_R4P
+   call self%set_shadows(on=shadows, size=shadow_size, bias=shadow_bias, strength=shadow_strength)
    endsubroutine init
+
+   pure subroutine set_shadows(self, on, size, bias, strength)
+   !< Configure directional key-light orthographic shadow map with 3x3 PCF soft shadows.
+   class(scene3d_object), intent(inout)        :: self     !< Scene.
+   logical,               intent(in), optional :: on       !< Enable shadows.
+   integer(I4P),          intent(in), optional :: size     !< Shadow map resolution `N x N` (clamped `128..4096`).
+   real(R8P),             intent(in), optional :: bias     !< Slope-scaled depth bias fraction (default `0.004`).
+   real(R8P),             intent(in), optional :: strength !< Shadow darkening strength `0..1` (default `0.65`).
+
+   if (present(on)) self%shadows = on
+   if (present(size)) self%shadow_size = min(max(size, 128_I4P), 4096_I4P)
+   if (present(bias)) self%shadow_bias = real(max(bias, 0.0_R8P), R4P)
+   if (present(strength)) self%shadow_strength = real(min(max(strength, 0.0_R8P), 1.0_R8P), R4P)
+   endsubroutine set_shadows
 
    pure subroutine set_camera(self, position, focal, up, fov_deg, orthographic, ortho_scale, near_plane, far_plane)
    !< Configure camera position, focal target, up vector, vertical FOV, and projection mode.
@@ -428,7 +457,12 @@ contains
    real(R4P)                             :: ndl1, ndl2, ndh, rim, ao, amb, dif, spc, shi, spec_v, r_c, g_c, b_c
    integer(I4P)                          :: lut_i, i_m, s_k, sx_o, sy_o
    real(R4P)                             :: z0_s, z_s, dz_s, rad_px, ang_off, rr_s, ox, oy, occ, range_w
-   logical                               :: is_ortho, do_ssao
+   logical                               :: is_ortho, do_ssao, do_shad
+   real(R4P),    allocatable             :: smap(:,:)
+   integer(I4P)                          :: sm_n, pcf_dx, pcf_dy, sm_ix, sm_iy, sm_vis
+   real(R4P)                             :: lr_w(3), lu_w(3), lf_w(3), sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag
+   real(R4P)                             :: cpos(3), cr(3), cu(3), cf(3), hw, hh, inv_so, xv_p, yv_p, pw(3)
+   real(R4P)                             :: su_f, sv_f, sd_f, sh_slope, sh_bias, sh_f
    real(R4P), parameter                  :: SSAO_ANG(12) = [ &
       0.000_R4P, 0.524_R4P, 1.047_R4P, 1.571_R4P, 2.094_R4P, 2.618_R4P, &
       3.142_R4P, 3.665_R4P, 4.189_R4P, 4.712_R4P, 5.236_R4P, 5.760_R4P]
@@ -612,7 +646,7 @@ contains
    enddo
    !$omp end parallel do
 
-   ! 4. Deferred Blinn-Phong studio lighting + deterministic SSAO (parallel over rows, bit-identical)
+   ! 4. Deferred Blinn-Phong studio lighting + deterministic SSAO + optional 3x3 PCF shadows (parallel over rows)
    ! View-space lights (camera looks along +z_view, viewer direction V = -ray ~ (0, 0, -1))
    lkey  = [ 0.42_R4P,  0.55_R4P, -0.72_R4P]
    lkey  = lkey / sqrt(sum(lkey * lkey))
@@ -621,10 +655,27 @@ contains
    lrim  = [ 0.00_R4P,  0.70_R4P,  0.71_R4P]
    lrim  = lrim / sqrt(sum(lrim * lrim))
 
+   cpos = real(self%camera%position, R4P)
+   cr = real(self%camera%right, R4P) ; cu = real(self%camera%cam_up, R4P) ; cf = real(self%camera%forward, R4P)
+   hw = 0.5_R4P * real(w, R4P) ; hh = 0.5_R4P * real(h, R4P)
+   inv_so = 1.0_R4P / max(sc_o, 1.0e-12_R4P)
+   do_shad = self%shadows .and. self%shadow_strength > 1.0e-5_R4P
+   sm_n = 1_I4P ; sm_umin = 0.0_R4P ; sm_vmin = 0.0_R4P ; sm_inv_s = 1.0_R4P ; sm_tex_w = 0.0_R4P ; sm_diag = 1.0_R4P
+   lr_w = 0.0_R4P ; lu_w = 0.0_R4P ; lf_w = 0.0_R4P
+   if (do_shad) then
+      sm_n = self%shadow_size
+      call build_shadow_map(self, lkey, sm_n, smap, lr_w, lu_w, lf_w, sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag)
+      if (.not. allocated(smap)) do_shad = .false.
+   endif
+   if (.not. allocated(smap)) allocate(smap(1, 1))
+
    !$omp parallel do default(none) &
-   !$omp shared(w, h, rgb, zbuf, nbuf, abuf, mbuf, self, do_ssao, ao_rad, fy_p, sc_o, inv_fy, is_ortho, lkey, lfill, lrim) &
+   !$omp shared(w, h, rgb, zbuf, nbuf, abuf, mbuf, self, do_ssao, ao_rad, fy_p, sc_o, inv_fy, inv_so, hw, hh, &
+   !$omp        is_ortho, lkey, lfill, lrim, do_shad, smap, sm_n, lr_w, lu_w, lf_w, sm_umin, sm_vmin, sm_inv_s, &
+   !$omp        sm_tex_w, sm_diag, cpos, cr, cu, cf) &
    !$omp private(px, py, i_m, z0_s, nvec, vdir, hvec, ndl1, ndl2, ndh, rim, ao, amb, dif, spc, shi, spec_v, &
-   !$omp         rad_px, ang_off, occ, s_k, rr_s, ox, oy, sx_o, sy_o, z_s, dz_s, range_w, r_c, g_c, b_c) &
+   !$omp         rad_px, ang_off, occ, s_k, rr_s, ox, oy, sx_o, sy_o, z_s, dz_s, range_w, r_c, g_c, b_c, &
+   !$omp         xv_p, yv_p, pw, su_f, sv_f, sd_f, sh_slope, sh_bias, sh_f, pcf_dx, pcf_dy, sm_ix, sm_iy, sm_vis) &
    !$omp schedule(dynamic, 8)
    do py = 1_I4P, h
       do px = 1_I4P, w
@@ -635,8 +686,8 @@ contains
          if (is_ortho) then
             vdir = [0.0_R4P, 0.0_R4P, -1.0_R4P]
          else
-            vdir = [-(real(px, R4P) - 0.5_R4P - 0.5_R4P * real(w, R4P)) * inv_fy, &
-                     (real(py, R4P) - 0.5_R4P - 0.5_R4P * real(h, R4P)) * inv_fy, -1.0_R4P]
+            vdir = [-(real(px, R4P) - 0.5_R4P - hw) * inv_fy, &
+                     (real(py, R4P) - 0.5_R4P - hh) * inv_fy, -1.0_R4P]
             vdir = vdir / sqrt(sum(vdir * vdir))
          endif
          if (self%meshes(i_m)%mat%two_sided) then
@@ -690,12 +741,44 @@ contains
             spec_v = 0.0_R4P
          endif
 
-         r_c = abuf(1, px, py) * (amb * ao + dif * (0.78_R4P * ndl1 + 0.22_R4P * ndl2) * (0.5_R4P + 0.5_R4P * ao) + &
-                                  0.08_R4P * rim) + spec_v
-         g_c = abuf(2, px, py) * (amb * ao + dif * (0.78_R4P * ndl1 + 0.22_R4P * ndl2) * (0.5_R4P + 0.5_R4P * ao) + &
-                                  0.08_R4P * rim) + spec_v
-         b_c = abuf(3, px, py) * (amb * ao + dif * (0.78_R4P * ndl1 + 0.22_R4P * ndl2) * (0.5_R4P + 0.5_R4P * ao) + &
-                                  0.08_R4P * rim) + spec_v
+         ! Optional 3x3 PCF directional key-light shadow lookup (slope-scaled bias -> zero flat-plane acne)
+         sh_f = 1.0_R4P
+         if (do_shad .and. ndl1 > 1.0e-4_R4P) then
+            if (is_ortho) then
+               xv_p = (real(px, R4P) - 0.5_R4P - hw) * inv_so
+               yv_p = (hh - (real(py, R4P) - 0.5_R4P)) * inv_so
+            else
+               xv_p = (real(px, R4P) - 0.5_R4P - hw) * z0_s * inv_fy
+               yv_p = (hh - (real(py, R4P) - 0.5_R4P)) * z0_s * inv_fy
+            endif
+            pw = cpos + xv_p * cr + yv_p * cu + z0_s * cf
+            su_f = (dot_product(pw, lr_w) - sm_umin) * sm_inv_s
+            sv_f = (dot_product(pw, lu_w) - sm_vmin) * sm_inv_s
+            sd_f = dot_product(pw, lf_w)
+            sm_ix = int(floor(su_f), I4P) + 1_I4P
+            sm_iy = int(floor(sv_f), I4P) + 1_I4P
+            if (sm_ix >= 1_I4P .and. sm_ix <= sm_n .and. sm_iy >= 1_I4P .and. sm_iy <= sm_n) then
+               sh_slope = sqrt(max(0.0_R4P, 1.0_R4P - ndl1 * ndl1)) / max(ndl1, 0.15_R4P)
+               sh_bias = max(self%shadow_bias * sm_diag, 1.5_R4P * sm_tex_w * min(sh_slope, 4.0_R4P) + 0.5_R4P * sm_tex_w)
+               sm_vis = 0_I4P
+               do pcf_dy = -1_I4P, 1_I4P
+                  do pcf_dx = -1_I4P, 1_I4P
+                     if (sd_f - sh_bias <= smap(min(max(sm_ix + pcf_dx, 1_I4P), sm_n), &
+                                                min(max(sm_iy + pcf_dy, 1_I4P), sm_n))) then
+                        sm_vis = sm_vis + 1_I4P
+                     endif
+                  enddo
+               enddo
+               sh_f = (1.0_R4P - self%shadow_strength) + self%shadow_strength * (real(sm_vis, R4P) / 9.0_R4P)
+            endif
+         endif
+
+         r_c = abuf(1, px, py) * (amb * ao + dif * (0.78_R4P * ndl1 * sh_f + 0.22_R4P * ndl2) * (0.5_R4P + 0.5_R4P * ao) + &
+                                  0.08_R4P * rim) + spec_v * sh_f
+         g_c = abuf(2, px, py) * (amb * ao + dif * (0.78_R4P * ndl1 * sh_f + 0.22_R4P * ndl2) * (0.5_R4P + 0.5_R4P * ao) + &
+                                  0.08_R4P * rim) + spec_v * sh_f
+         b_c = abuf(3, px, py) * (amb * ao + dif * (0.78_R4P * ndl1 * sh_f + 0.22_R4P * ndl2) * (0.5_R4P + 0.5_R4P * ao) + &
+                                  0.08_R4P * rim) + spec_v * sh_f
          rgb(1, px, py) = min(1.0_R4P, max(0.0_R4P, r_c))
          rgb(2, px, py) = min(1.0_R4P, max(0.0_R4P, g_c))
          rgb(3, px, py) = min(1.0_R4P, max(0.0_R4P, b_c))
@@ -703,6 +786,193 @@ contains
    enddo
    !$omp end parallel do
    endsubroutine render_opaque
+
+   subroutine build_shadow_map(scene, lkey_v, sm_n, smap, lr_w, lu_w, lf_w, umin, vmin, inv_s, tex_w, diag_w)
+   !< Rasterize all opaque scene meshes into an orthographic `sm_n x sm_n` key-light depth map (OpenMP tile-deterministic).
+   type(scene3d_object),   intent(in)  :: scene
+   real(R4P),              intent(in)  :: lkey_v(3)
+   integer(I4P),           intent(in)  :: sm_n
+   real(R4P), allocatable, intent(out) :: smap(:,:)
+   real(R4P),              intent(out) :: lr_w(3), lu_w(3), lf_w(3), umin, vmin, inv_s, tex_w, diag_w
+   real(R8P)                           :: l_to(3), lf8(3), lr8(3), lu8(3), nrm
+   real(R4P)                           :: umax, vmax, dmin, dmax, span, pad
+   real(R4P), allocatable              :: u0(:), v0(:), u1(:), v1(:), u2(:), v2(:), d0(:), d1(:), d2(:), inv_a(:)
+   real(R4P), allocatable              :: vu(:), vv(:), vd(:), tz(:,:)
+   integer(I4P), allocatable           :: tx0(:), tx1(:), ty0(:), ty1(:), tcnt(:), toff(:), tcur(:), ttris(:)
+   integer(I4P)                        :: m, nv, nt, ntot, ntri, iv, t, i1, i2, i3, ntx, nty, ntiles, tid, tx, ty
+   integer(I4P)                        :: x0, x1, y0, y1, t0, t1, k, idx, bx0, bx1, by0, by1, px, py, lx, ly
+   real(R4P)                           :: sx0, sy0, sx1, sy1, sx2, sy2, dd0, dd1, dd2, area, tmp, px_c, py_c, w0, w1, w2, dv
+
+   ntot = 0_I4P
+   do m = 1_I4P, scene%n_meshes
+      if (scene%meshes(m)%mat%opacity >= 0.999_R4P) ntot = ntot + scene%meshes(m)%n_triangles
+   enddo
+   if (ntot < 1_I4P) return
+
+   ! Light ray forward direction in world space = -l_to_light
+   l_to = real(lkey_v(1), R8P) * scene%camera%right + real(lkey_v(2), R8P) * scene%camera%cam_up + &
+          real(lkey_v(3), R8P) * scene%camera%forward
+   nrm = sqrt(dot_product(l_to, l_to))
+   if (nrm <= 1.0e-20_R8P) return
+   lf8 = -l_to / nrm
+   if (abs(lf8(3)) < 0.9_R8P) then
+      lr8 = cross3_r8(lf8, [0.0_R8P, 0.0_R8P, 1.0_R8P])
+   else
+      lr8 = cross3_r8(lf8, [0.0_R8P, 1.0_R8P, 0.0_R8P])
+   endif
+   lr8 = lr8 / max(sqrt(dot_product(lr8, lr8)), 1.0e-30_R8P)
+   lu8 = cross3_r8(lr8, lf8)
+   lu8 = lu8 / max(sqrt(dot_product(lu8, lu8)), 1.0e-30_R8P)
+   lr_w = real(lr8, R4P) ; lu_w = real(lu8, R4P) ; lf_w = real(lf8, R4P)
+
+   ! Tight orthographic light-space bounding box over all opaque vertices
+   umin = huge(1.0_R4P) ; umax = -huge(1.0_R4P)
+   vmin = huge(1.0_R4P) ; vmax = -huge(1.0_R4P)
+   dmin = huge(1.0_R4P) ; dmax = -huge(1.0_R4P)
+   do m = 1_I4P, scene%n_meshes
+      if (scene%meshes(m)%mat%opacity < 0.999_R4P) cycle
+      nv = scene%meshes(m)%n_vertices
+      do iv = 1_I4P, nv
+         sx0 = dot_product(scene%meshes(m)%vertices(:, iv), lr_w)
+         sy0 = dot_product(scene%meshes(m)%vertices(:, iv), lu_w)
+         dd0 = dot_product(scene%meshes(m)%vertices(:, iv), lf_w)
+         umin = min(umin, sx0) ; umax = max(umax, sx0)
+         vmin = min(vmin, sy0) ; vmax = max(vmax, sy0)
+         dmin = min(dmin, dd0) ; dmax = max(dmax, dd0)
+      enddo
+   enddo
+   if (umax <= umin .and. vmax <= vmin) return
+   span = max(max(umax - umin, vmax - vmin), 1.0e-6_R4P)
+   pad = 0.03_R4P * span
+   umin = 0.5_R4P * (umin + umax) - 0.5_R4P * span - pad
+   vmin = 0.5_R4P * (vmin + vmax) - 0.5_R4P * span - pad
+   span = span + 2.0_R4P * pad
+   inv_s = real(sm_n, R4P) / span
+   tex_w = span / real(sm_n, R4P)
+   diag_w = sqrt((umax - umin)**2 + (vmax - vmin)**2 + (dmax - dmin)**2)
+
+   ntx = (sm_n + TILE_SIZE - 1_I4P) / TILE_SIZE
+   nty = ntx
+   ntiles = ntx * nty
+   allocate(u0(ntot), v0(ntot), u1(ntot), v1(ntot), u2(ntot), v2(ntot), d0(ntot), d1(ntot), d2(ntot), inv_a(ntot))
+   allocate(tx0(ntot), tx1(ntot), ty0(ntot), ty1(ntot))
+   ntri = 0_I4P
+   do m = 1_I4P, scene%n_meshes
+      if (scene%meshes(m)%mat%opacity < 0.999_R4P) cycle
+      nv = scene%meshes(m)%n_vertices ; nt = scene%meshes(m)%n_triangles
+      if (nv < 1_I4P .or. nt < 1_I4P) cycle
+      allocate(vu(nv), vv(nv), vd(nv))
+      !$omp parallel do default(none) shared(nv, scene, m, lr_w, lu_w, lf_w, umin, vmin, inv_s, vu, vv, vd) private(iv)
+      do iv = 1_I4P, nv
+         vu(iv) = (dot_product(scene%meshes(m)%vertices(:, iv), lr_w) - umin) * inv_s
+         vv(iv) = (dot_product(scene%meshes(m)%vertices(:, iv), lu_w) - vmin) * inv_s
+         vd(iv) =  dot_product(scene%meshes(m)%vertices(:, iv), lf_w)
+      enddo
+      !$omp end parallel do
+      do t = 1_I4P, nt
+         i1 = scene%meshes(m)%triangles(1, t) ; i2 = scene%meshes(m)%triangles(2, t) ; i3 = scene%meshes(m)%triangles(3, t)
+         sx0 = vu(i1) ; sy0 = vv(i1) ; dd0 = vd(i1)
+         sx1 = vu(i2) ; sy1 = vv(i2) ; dd1 = vd(i2)
+         sx2 = vu(i3) ; sy2 = vv(i3) ; dd2 = vd(i3)
+         area = (sx1 - sx0) * (sy2 - sy0) - (sy1 - sy0) * (sx2 - sx0)
+         if (abs(area) < 1.0e-6_R4P) cycle
+         if (area < 0.0_R4P) then
+            tmp = sx1 ; sx1 = sx2 ; sx2 = tmp
+            tmp = sy1 ; sy1 = sy2 ; sy2 = tmp
+            tmp = dd1 ; dd1 = dd2 ; dd2 = tmp
+            area = -area
+         endif
+         ntri = ntri + 1_I4P
+         u0(ntri) = sx0 ; v0(ntri) = sy0 ; d0(ntri) = dd0
+         u1(ntri) = sx1 ; v1(ntri) = sy1 ; d1(ntri) = dd1
+         u2(ntri) = sx2 ; v2(ntri) = sy2 ; d2(ntri) = dd2
+         inv_a(ntri) = 1.0_R4P / area
+         tx0(ntri) = max(1_I4P, int(floor(min(sx0, min(sx1, sx2))), I4P) / TILE_SIZE + 1_I4P)
+         tx1(ntri) = min(ntx,   int(floor(max(sx0, max(sx1, sx2))), I4P) / TILE_SIZE + 1_I4P)
+         ty0(ntri) = max(1_I4P, int(floor(min(sy0, min(sy1, sy2))), I4P) / TILE_SIZE + 1_I4P)
+         ty1(ntri) = min(nty,   int(floor(max(sy0, max(sy1, sy2))), I4P) / TILE_SIZE + 1_I4P)
+      enddo
+      deallocate(vu, vv, vd)
+   enddo
+
+   allocate(smap(sm_n, sm_n))
+   smap = Z_INF
+   if (ntri < 1_I4P) return
+
+   allocate(tcnt(ntiles), toff(ntiles + 1_I4P), tcur(ntiles))
+   tcnt = 0_I4P
+   do k = 1_I4P, ntri
+      do ty = ty0(k), ty1(k)
+         do tx = tx0(k), tx1(k)
+            tid = (ty - 1_I4P) * ntx + tx
+            tcnt(tid) = tcnt(tid) + 1_I4P
+         enddo
+      enddo
+   enddo
+   toff(1) = 1_I4P
+   do tid = 1_I4P, ntiles
+      toff(tid + 1_I4P) = toff(tid) + tcnt(tid)
+      tcur(tid) = toff(tid)
+   enddo
+   allocate(ttris(max(toff(ntiles + 1_I4P) - 1_I4P, 1_I4P)))
+   do k = 1_I4P, ntri
+      do ty = ty0(k), ty1(k)
+         do tx = tx0(k), tx1(k)
+            tid = (ty - 1_I4P) * ntx + tx
+            ttris(tcur(tid)) = k
+            tcur(tid) = tcur(tid) + 1_I4P
+         enddo
+      enddo
+   enddo
+
+   !$omp parallel default(none) &
+   !$omp shared(ntiles, ntx, sm_n, toff, ttris, u0, v0, u1, v1, u2, v2, d0, d1, d2, inv_a, smap) &
+   !$omp private(tz, tid, tx, ty, x0, x1, y0, y1, t0, t1, k, idx, sx0, sy0, sx1, sy1, sx2, sy2, dd0, dd1, dd2, area, &
+   !$omp         bx0, bx1, by0, by1, px, py, lx, ly, px_c, py_c, w0, w1, w2, dv)
+   allocate(tz(TILE_SIZE, TILE_SIZE))
+   !$omp do schedule(dynamic, 1)
+   do tid = 1_I4P, ntiles
+      t0 = toff(tid) ; t1 = toff(tid + 1_I4P) - 1_I4P
+      if (t1 < t0) cycle
+      ty = (tid - 1_I4P) / ntx + 1_I4P
+      tx = tid - (ty - 1_I4P) * ntx
+      x0 = (tx - 1_I4P) * TILE_SIZE + 1_I4P ; x1 = min(tx * TILE_SIZE, sm_n)
+      y0 = (ty - 1_I4P) * TILE_SIZE + 1_I4P ; y1 = min(ty * TILE_SIZE, sm_n)
+      tz = Z_INF
+      do k = t0, t1
+         idx = ttris(k)
+         sx0 = u0(idx) ; sy0 = v0(idx) ; dd0 = d0(idx)
+         sx1 = u1(idx) ; sy1 = v1(idx) ; dd1 = d1(idx)
+         sx2 = u2(idx) ; sy2 = v2(idx) ; dd2 = d2(idx)
+         area = inv_a(idx)
+         bx0 = max(x0, int(floor(min(sx0, min(sx1, sx2))), I4P) + 1_I4P)
+         bx1 = min(x1, int(ceiling(max(sx0, max(sx1, sx2))), I4P))
+         by0 = max(y0, int(floor(min(sy0, min(sy1, sy2))), I4P) + 1_I4P)
+         by1 = min(y1, int(ceiling(max(sy0, max(sy1, sy2))), I4P))
+         if (bx1 < bx0 .or. by1 < by0) cycle
+         do py = by0, by1
+            ly = py - y0 + 1_I4P ; py_c = real(py, R4P) - 0.5_R4P
+            do px = bx0, bx1
+               px_c = real(px, R4P) - 0.5_R4P
+               w0 = (sx2 - sx1) * (py_c - sy1) - (sy2 - sy1) * (px_c - sx1) ; if (w0 < 0.0_R4P) cycle
+               w1 = (sx0 - sx2) * (py_c - sy2) - (sy0 - sy2) * (px_c - sx2) ; if (w1 < 0.0_R4P) cycle
+               w2 = (sx1 - sx0) * (py_c - sy0) - (sy1 - sy0) * (px_c - sx0) ; if (w2 < 0.0_R4P) cycle
+               dv = (w0 * dd0 + w1 * dd1 + w2 * dd2) * area
+               lx = px - x0 + 1_I4P
+               if (dv < tz(lx, ly)) tz(lx, ly) = dv
+            enddo
+         enddo
+      enddo
+      do ly = 1_I4P, y1 - y0 + 1_I4P
+         do lx = 1_I4P, x1 - x0 + 1_I4P
+            if (tz(lx, ly) < Z_INF * 0.5_R4P) smap(x0 + lx - 1_I4P, y0 + ly - 1_I4P) = tz(lx, ly)
+         enddo
+      enddo
+   enddo
+   !$omp end do
+   deallocate(tz)
+   !$omp end parallel
+   endsubroutine build_shadow_map
 
    subroutine render_translucent(self, w, h, rgb, zbuf)
    !< Rasterize translucent meshes (`0 < opacity < 1`) into a deterministic per-tile K-buffer (`K_TRANS = 8`),
@@ -1497,6 +1767,25 @@ contains
 
       case ('ssaa')
          if (nw >= 2_I4P) sc%ssaa = (lower_str(words(2)) == 'on' .or. lower_str(words(2)) == 'true')
+
+      case ('shadows', 'shadow')
+         i = 2_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('on', 'true', '1')   ; sc%shadows = .true.  ; i = i + 1_I4P
+            case ('off', 'false', '0') ; sc%shadows = .false. ; i = i + 1_I4P
+            case ('size', 'res', 'resolution')
+               w = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; if (iostat /= 0_I4P) return
+               call sc%set_shadows(size=w) ; i = i + 2_I4P
+            case ('bias')
+               rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               call sc%set_shadows(bias=rad) ; i = i + 2_I4P
+            case ('strength')
+               str = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               call sc%set_shadows(strength=str) ; i = i + 2_I4P
+            case default ; i = i + 1_I4P
+            endselect
+         enddo
 
       case ('camera')
          i = 2_I4P

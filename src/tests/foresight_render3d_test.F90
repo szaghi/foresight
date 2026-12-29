@@ -32,12 +32,13 @@ call check_volume_zero_bleed(nfail)
 call check_volume_cutaway(nfail)
 call check_volume_300_benchmark(nfail)
 call check_translucent_porter_duff(nfail)
+call check_directional_shadows(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 9 checks passed.'
+print '(A)', 'foresight_render3d_test: all 10 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -613,6 +614,71 @@ contains
             err_max, err_op, err_ord
    endif
    endsubroutine check_translucent_porter_duff
+
+   subroutine check_directional_shadows(nfail)
+   !< Verify directional key-light shadow map + 3x3 PCF:
+   !< 1. Unoccluded flat receiver plane has 0 shadow-acne pixels (max diff vs shadows=.false. <= 1/255).
+   !< 2. Opaque occluder hovering above the receiver casts an umbra >= 25% darker than unshadowed lit pixels.
+   integer(I4P), intent(inout) :: nfail
+   type(scene3d_object)        :: sc_plain_off, sc_plain_on, sc_occ
+   type(isosurface_object)     :: floor_m
+   type(surface_object)        :: occ
+   real(R8P)                   :: vf(3, 4), nf(3, 4)
+   real(R8P), allocatable      :: sv(:,:,:)
+   integer(I4P)                :: tris(3, 2), ios, max_acne, lit_lum, min_sh_lum, px, py
+   integer(I4P), allocatable   :: r_off(:,:,:), r_on(:,:,:), r_occ(:,:,:)
+   character(len=:), allocatable :: msg
+
+   ! Flat floor [-3, 3]^2 at z = 0
+   vf(:, 1) = [-3.0_R8P, -3.0_R8P, 0.0_R8P] ; vf(:, 2) = [ 3.0_R8P, -3.0_R8P, 0.0_R8P]
+   vf(:, 3) = [ 3.0_R8P,  3.0_R8P, 0.0_R8P] ; vf(:, 4) = [-3.0_R8P,  3.0_R8P, 0.0_R8P]
+   nf = 0.0_R8P ; nf(3, :) = 1.0_R8P
+   tris(:, 1) = [1_I4P, 2_I4P, 3_I4P] ; tris(:, 2) = [1_I4P, 3_I4P, 4_I4P]
+   call floor_m%set_mesh(vf, tris, normals=nf)
+
+   call sc_plain_off%init(width=200_I4P, height=200_I4P, background='#ffffff', ssao=.false., shadows=.false.)
+   call sc_plain_off%set_camera([0.0_R8P, -6.0_R8P, 5.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc_plain_off%add_isosurface(floor_m, color='#d8d8d8', ambient=0.20_R8P, diffuse=0.80_R8P, specular=0.0_R8P)
+   call sc_plain_off%render(r_off, ios, msg)
+
+   call sc_plain_on%init(width=200_I4P, height=200_I4P, background='#ffffff', ssao=.false., shadows=.true., &
+                         shadow_size=512_I4P, shadow_strength=0.80_R8P)
+   call sc_plain_on%set_camera([0.0_R8P, -6.0_R8P, 5.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc_plain_on%add_isosurface(floor_m, color='#d8d8d8', ambient=0.20_R8P, diffuse=0.80_R8P, specular=0.0_R8P)
+   call sc_plain_on%render(r_on, ios, msg)
+   max_acne = maxval(abs(r_on - r_off))
+
+   ! Hovering opaque box at z in [1.0, 1.8] casting shadow onto the floor
+   call make_box_surface([-0.5_R8P, -0.5_R8P, 1.0_R8P], [0.5_R8P, 0.5_R8P, 1.8_R8P], sv)
+   call occ%set_triangles(sv, ios, msg)
+   call sc_occ%init(width=200_I4P, height=200_I4P, background='#ffffff', ssao=.false., shadows=.true., &
+                    shadow_size=512_I4P, shadow_strength=0.85_R8P)
+   call sc_occ%set_camera([0.0_R8P, -6.0_R8P, 5.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc_occ%add_isosurface(floor_m, color='#d8d8d8', ambient=0.20_R8P, diffuse=0.80_R8P, specular=0.0_R8P)
+   call sc_occ%add_surface(occ, color='#b03030', ambient=0.25_R8P, diffuse=0.70_R8P, specular=0.1_R8P)
+   call sc_occ%render(r_occ, ios, msg)
+
+   ! Find a clearly lit floor pixel (r==g==b in neutral floor) and darkest shadowed floor pixel (r==g==b)
+   lit_lum = r_off(1, 160, 140)
+   min_sh_lum = 255_I4P
+   do py = 95_I4P, 165_I4P
+      do px = 40_I4P, 160_I4P
+         ! Floor pixels are gray (R == G == B) and not white background (< 250)
+         if (abs(r_occ(1, px, py) - r_occ(2, px, py)) <= 1_I4P .and. abs(r_occ(1, px, py) - r_occ(3, px, py)) <= 1_I4P .and. &
+             r_occ(1, px, py) < 245_I4P) then
+            min_sh_lum = min(min_sh_lum, r_occ(1, px, py))
+         endif
+      enddo
+   enddo
+
+   if (ios /= 0_I4P .or. max_acne > 1_I4P .or. min_sh_lum > nint(0.75_R8P * real(lit_lum, R8P), I4P)) then
+      print '(A,4I6)', 'FAIL check_directional_shadows:', ios, max_acne, lit_lum, min_sh_lum
+      nfail = nfail + 1_I4P
+   else
+      print '(A,I3,A,I4,A,I4,A)', '  ok directional shadows (3x3 PCF): acne=', max_acne, ' floor lum ', lit_lum, &
+            ' -> ', min_sh_lum, ' (>=25% umbra)'
+   endif
+   endsubroutine check_directional_shadows
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)

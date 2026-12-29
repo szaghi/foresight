@@ -18,6 +18,7 @@ scene {
    size 1280 720
    background '#ffffff'
    ssao on radius 0.15 strength 0.55
+   shadows on size 1024 strength 0.60
    ssaa on
 
    camera pos 10.5 -6.2 8.2 focal 3.14 3.14 3.14 up 0 0 1 fov 34
@@ -52,6 +53,7 @@ scene {
 | `size` | `W H` | Output PNG dimensions in pixels |
 | `background` / `bg` | `'#rrggbb'` or named color | Canvas background |
 | `ssao` | `on\|off [radius R] [strength S]` | Screen-Space Ambient Occlusion |
+| `shadows` / `shadow` | `on\|off [size N] [bias B] [strength S]` | Orthographic key-light shadow map with slope-scaled bias and 3×3 PCF soft filtering |
 | `ssaa` | `on\|off` | 2×2 supersampling anti-aliasing |
 | `camera` | `pos X Y Z focal X Y Z [up X Y Z] [fov DEG] [ortho [SCALE]]` | Perspective or orthographic projection |
 | `surface` / `stl` | `'FILE' [color C] [ambient A] [diffuse D] [specular S] [shininess P] [opacity A]` | Triangulated STL surface (opaque or translucent) |

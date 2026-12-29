@@ -1,0 +1,7 @@
+call sc%init(width=960_I4P, height=640_I4P, background='#f5f6f8', ssao=.true., ssaa=.true.)
+call sc%set_shadows(on=.true., size=1024_I4P, bias=0.004_R8P, strength=0.72_R8P)
+call sc%set_camera([5.2_R8P, -5.0_R8P, 3.8_R8P], [0.0_R8P, 0.0_R8P, 0.75_R8P], fov_deg=32.0_R8P)
+call sc%add_plane(floor_pl, palette='cividis', clim=[-1.2_R8P, 1.2_R8P], ambient=0.45_R8P, diffuse=0.55_R8P)
+call sc%add_surface(strut, color='#525a66', specular=0.35_R8P)
+call sc%add_isosurface(iso, palette='vik', clim=[-0.8_R8P, 1.2_R8P], specular=0.35_R8P)
+call sc%save('cb_3d_shadows.png', iostat=ios, iomsg=msg)
