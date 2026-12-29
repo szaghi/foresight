@@ -11,8 +11,11 @@ module foresight_volume_render
 !<   opaque STL bodies and Q-criterion isosurfaces.
 !< - Soft 3D gradient Blinn-Phong shading, deterministic per-pixel ray jitter (thread-count invariant), and zero-trig
 !<   camera-azimuth wedge cutaway (optionally restricted to `vol%bow_band`).
+use foresight_gpu, only : gpu_init, gpu_is_available, gpu_sync
 use foresight_palette, only : palette_object, palette_words
 use foresight_volume, only : volume_object
+use foresight_volume_render_kernels, only : raycast_volume_composite_dev
+use fundal, only : dev_alloc, dev_free, dev_memcpy_from_device, dev_memcpy_to_device, mydev
 use penf, only : I1P, I4P, I8P, R4P, R8P
 
 implicit none
@@ -65,9 +68,22 @@ type :: volume_render_item
    integer(I4P)                    :: cutaway_axis     = 1_I4P    !< Symmetry axis (`1=x`, `2=y`, `3=z`).
    real(R4P)                       :: cutaway_angle    = 90.0_R4P !< Full wedge opening angle [deg].
    logical                         :: cutaway_bow_only = .true.   !< Apply cutaway only where `bow_band` is true.
+   ! Persistent FUNDAL device pointers (allocated lazily on GPU builds; reused across orbit frames)
+   logical                         :: on_device        = .false.
+   integer(I4P)                    :: dev_w = 0_I4P, dev_h = 0_I4P
+   integer(I1P),       pointer     :: u8_dev(:,:,:)        => null()
+   integer(I4P),       pointer     :: brick_max_dev(:,:,:) => null()
+   integer(I1P),       pointer     :: bow_dev(:,:,:)       => null()
+   real(R4P),          pointer     :: lut_rgb_dev(:,:)     => null()
+   real(R4P),          pointer     :: lut_sigma_dev(:)     => null()
+   real(R4P),          pointer     :: rgb_dev(:,:,:)       => null()
+   real(R4P),          pointer     :: zbuf_dev(:,:)        => null()
    contains
-      procedure, pass(self) :: free  !< Release volume copy and brick grid.
-      procedure, pass(self) :: setup !< Populate from `volume_object` and build 8x8x8 brick acceleration grid.
+      procedure, pass(self) :: free           !< Release volume copy, brick grid, and GPU buffers.
+      procedure, pass(self) :: setup          !< Populate from `volume_object` and build 8x8x8 brick acceleration grid.
+      procedure, pass(self) :: upload_device  !< Upload volume, brick grid, and LUTs to GPU via FUNDAL (no-op on CPU).
+      procedure, pass(self) :: release_device !< Free persistent FUNDAL GPU buffers.
+      final                 :: volume_render_item_finalize !< Automatic GPU cleanup when going out of scope.
 endtype volume_render_item
 
 contains
@@ -203,10 +219,11 @@ contains
    enddo
    endsubroutine update_extinction
 
-   pure subroutine free(self)
-   !< Release volume buffers and brick acceleration grid.
+   subroutine free(self)
+   !< Release volume buffers, brick acceleration grid, and any persistent FUNDAL GPU buffers.
    class(volume_render_item), intent(inout) :: self
 
+   call self%release_device()
    self%active = .false.
    self%has_bow = .false.
    self%nx = 0_I4P ; self%ny = 0_I4P ; self%nz = 0_I4P
@@ -214,6 +231,79 @@ contains
    if (allocated(self%bow_band)) deallocate(self%bow_band)
    if (allocated(self%brick_max)) deallocate(self%brick_max)
    endsubroutine free
+
+   subroutine volume_render_item_finalize(self)
+   !< Automatic finalizer releasing persistent FUNDAL device buffers on scope exit.
+   type(volume_render_item), intent(inout) :: self
+
+   call self%release_device()
+   endsubroutine volume_render_item_finalize
+
+   subroutine release_device(self)
+   !< Release all persistent FUNDAL device buffers associated with `self`.
+   class(volume_render_item), intent(inout) :: self
+
+   if (associated(self%u8_dev))        call dev_free(self%u8_dev, mydev)
+   if (associated(self%brick_max_dev)) call dev_free(self%brick_max_dev, mydev)
+   if (associated(self%bow_dev))       call dev_free(self%bow_dev, mydev)
+   if (associated(self%lut_rgb_dev))   call dev_free(self%lut_rgb_dev, mydev)
+   if (associated(self%lut_sigma_dev)) call dev_free(self%lut_sigma_dev, mydev)
+   if (associated(self%rgb_dev))       call dev_free(self%rgb_dev, mydev)
+   if (associated(self%zbuf_dev))      call dev_free(self%zbuf_dev, mydev)
+   self%dev_w = 0_I4P ; self%dev_h = 0_I4P
+   self%on_device = .false.
+   endsubroutine release_device
+
+   subroutine upload_device(self)
+   !< Upload volume `u8`, `brick_max`, optional `bow_band`, and transfer function LUTs to GPU via FUNDAL.
+   !< Persistent across orbit frames; no-op when already uploaded or when no GPU backend is active.
+   class(volume_render_item), intent(inout), target :: self
+   integer(I1P), allocatable, target                :: bow_u8(:,:,:)
+   real(R4P),                 target                :: lrgb(3, 256), lsig(256)
+   integer(I4P)                                     :: ierr, nb_x, nb_y, nb_z, i, j, k
+
+   if (.not. self%active .or. self%on_device) return
+   if (.not. gpu_is_available()) return
+   call gpu_init()
+
+   call dev_alloc(fptr_dev=self%u8_dev, ubounds=[self%nx, self%ny, self%nz], ierr=ierr, label='vol_u8')
+   if (ierr /= 0_I4P) then ; call self%release_device() ; return ; endif
+   call dev_memcpy_to_device(dst=self%u8_dev, src=self%u8, ierr=ierr)
+
+   call dev_alloc(fptr_dev=self%brick_max_dev, ubounds=[self%nbx, self%nby, self%nbz], ierr=ierr, label='vol_bricks')
+   if (ierr /= 0_I4P) then ; call self%release_device() ; return ; endif
+   call dev_memcpy_to_device(dst=self%brick_max_dev, src=self%brick_max, ierr=ierr)
+
+   if (self%has_bow .and. allocated(self%bow_band)) then
+      nb_x = self%nx ; nb_y = self%ny ; nb_z = self%nz
+      allocate(bow_u8(nb_x, nb_y, nb_z))
+      do k = 1_I4P, nb_z
+         do j = 1_I4P, nb_y
+            do i = 1_I4P, nb_x
+               bow_u8(i, j, k) = merge(1_I1P, 0_I1P, self%bow_band(i, j, k))
+            enddo
+         enddo
+      enddo
+   else
+      nb_x = 1_I4P ; nb_y = 1_I4P ; nb_z = 1_I4P
+      allocate(bow_u8(1, 1, 1))
+      bow_u8 = 0_I1P
+   endif
+   call dev_alloc(fptr_dev=self%bow_dev, ubounds=[nb_x, nb_y, nb_z], ierr=ierr, label='vol_bow')
+   if (ierr /= 0_I4P) then ; call self%release_device() ; return ; endif
+   call dev_memcpy_to_device(dst=self%bow_dev, src=bow_u8, ierr=ierr)
+
+   do i = 0_I4P, 255_I4P
+      lrgb(:, i + 1_I4P) = self%tf%lut_rgb(:, i)
+      lsig(i + 1_I4P)    = self%tf%lut_sigma(i)
+   enddo
+   call dev_alloc(fptr_dev=self%lut_rgb_dev, ubounds=[3_I4P, 256_I4P], ierr=ierr, label='vol_lut_rgb')
+   call dev_alloc(fptr_dev=self%lut_sigma_dev, ubounds=[256_I4P], ierr=ierr, label='vol_lut_sigma')
+   if (ierr /= 0_I4P) then ; call self%release_device() ; return ; endif
+   call dev_memcpy_to_device(dst=self%lut_rgb_dev, src=lrgb, ierr=ierr)
+   call dev_memcpy_to_device(dst=self%lut_sigma_dev, src=lsig, ierr=ierr)
+   self%on_device = .true.
+   endsubroutine upload_device
 
    subroutine setup(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
                     cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only)
@@ -323,22 +413,26 @@ contains
    endsubroutine setup
 
    subroutine raycast_volume_composite(vol, cam_pos, cam_right, cam_up, cam_fwd, fov_deg, is_ortho, ortho_scale, eff_near, &
-                                       w, h, rgb, zbuf)
+                                       w, h, rgb, zbuf, use_gpu)
    !< Direct front-to-back volume raycaster compositing `vol` over opaque `(rgb, zbuf)` with exact Z-buffer termination.
    !<
-   !< OpenMP-parallel over image rows (`default(none)`, `schedule(dynamic, 4)`), 100% bit-identical across thread counts.
-   type(volume_render_item), intent(in)    :: vol
-   real(R8P),                intent(in)    :: cam_pos(3), cam_right(3), cam_up(3), cam_fwd(3)
-   real(R8P),                intent(in)    :: fov_deg, ortho_scale, eff_near
-   logical,                  intent(in)    :: is_ortho
-   integer(I4P),             intent(in)    :: w, h
-   real(R4P),                intent(inout) :: rgb(3, w, h)
-   real(R4P),                intent(in)    :: zbuf(w, h)
-   real(R4P)                               :: cpos(3), cr(3), cu(3), cf(3), zn, hw, hh, inv_fy, inv_so
-   real(R4P)                               :: step_w, vlo(3), vhi(3), vsp(3), inv_sp(3), bsize_w(3)
-   real(R4P)                               :: lkey_w(3), cam_az(2), cos_cut, c_axis_c(2)
-   integer(I4P)                            :: nx, ny, nz, nbx, nby, nbz, min_vis, cut_a1, cut_a2
-   logical                                 :: do_shade, do_jit, do_cut, cut_bow
+   !< Dispatches to FUNDAL GPU (`raycast_volume_composite_dev`) when compiled with `DEV_OAC` or `DEV_OMP` and a device is
+   !< active (with persistent device buffers across orbit frames); otherwise runs the OpenMP CPU path (100% bit-identical
+   !< across thread counts). Pass `use_gpu=.false.` to force CPU execution (e.g. for parity checks).
+   type(volume_render_item), intent(inout)        :: vol
+   real(R8P),                intent(in)           :: cam_pos(3), cam_right(3), cam_up(3), cam_fwd(3)
+   real(R8P),                intent(in)           :: fov_deg, ortho_scale, eff_near
+   logical,                  intent(in)           :: is_ortho
+   integer(I4P),             intent(in)           :: w, h
+   real(R4P),                intent(inout), target :: rgb(3, w, h)
+   real(R4P),                intent(in),    target :: zbuf(w, h)
+   logical,                  intent(in), optional :: use_gpu
+   real(R4P)                                      :: cpos(3), cr(3), cu(3), cf(3), zn, hw, hh, inv_fy, inv_so
+   real(R4P)                                      :: step_w, vlo(3), vhi(3), vsp(3), inv_sp(3), bsize_w(3)
+   real(R4P)                                      :: lkey_w(3), cam_az(2), cos_cut, c_axis_c(2)
+   integer(I4P)                                   :: nx, ny, nz, nbx, nby, nbz, min_vis, cut_a1, cut_a2
+   integer(I4P)                                   :: ierr, nb_x, nb_y, nb_z
+   logical                                        :: do_shade, do_jit, do_cut, cut_bow, run_gpu
    ! Thread-private loop variables
    integer(I4P)                            :: px, py, i0, j0, k0, i1, j1, k1, bx, by, bz, lut_i, nsteps, st
    integer(I4P)                            :: ic, jc, kc, im, ip, jm, jp, km, kp
@@ -389,6 +483,44 @@ contains
       cam_az = [1.0_R4P, 0.0_R4P]
    endif
    cos_cut = real(cos(0.5_R8P * real(vol%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
+
+   run_gpu = gpu_is_available()
+   if (present(use_gpu)) run_gpu = use_gpu .and. gpu_is_available()
+   if (run_gpu) then
+      if (.not. vol%on_device) call vol%upload_device()
+      if (vol%on_device) then
+         if (vol%dev_w /= w .or. vol%dev_h /= h .or. .not. associated(vol%rgb_dev) .or. .not. associated(vol%zbuf_dev)) then
+            if (associated(vol%rgb_dev))  call dev_free(vol%rgb_dev, mydev)
+            if (associated(vol%zbuf_dev)) call dev_free(vol%zbuf_dev, mydev)
+            call dev_alloc(fptr_dev=vol%rgb_dev,  ubounds=[3_I4P, w, h], ierr=ierr, label='vol_rgb')
+            call dev_alloc(fptr_dev=vol%zbuf_dev, ubounds=[w, h],        ierr=ierr, label='vol_zbuf')
+            vol%dev_w = w ; vol%dev_h = h
+         endif
+         if (associated(vol%rgb_dev) .and. associated(vol%zbuf_dev)) then
+            call dev_memcpy_to_device(dst=vol%rgb_dev,  src=rgb,  ierr=ierr)
+            call dev_memcpy_to_device(dst=vol%zbuf_dev, src=zbuf, ierr=ierr)
+            nb_x = size(vol%bow_dev, 1, kind=I4P)
+            nb_y = size(vol%bow_dev, 2, kind=I4P)
+            nb_z = size(vol%bow_dev, 3, kind=I4P)
+            call raycast_volume_composite_dev(nx, ny, nz, nbx, nby, nbz, nb_x, nb_y, nb_z, w, h, &
+                                              vol%u8_dev, vol%brick_max_dev, vol%bow_dev, &
+                                              vol%lut_rgb_dev, vol%lut_sigma_dev, vol%rgb_dev, vol%zbuf_dev, &
+                                              vlo(1), vlo(2), vlo(3), vhi(1), vhi(2), vhi(3), &
+                                              vsp(1), vsp(2), vsp(3), inv_sp(1), inv_sp(2), inv_sp(3), &
+                                              bsize_w(1), bsize_w(2), bsize_w(3), min_vis, step_w, &
+                                              cpos(1), cpos(2), cpos(3), cr(1), cr(2), cr(3), &
+                                              cu(1), cu(2), cu(3), cf(1), cf(2), cf(3), &
+                                              zn, hw, hh, inv_fy, inv_so, merge(1_I4P, 0_I4P, is_ortho), &
+                                              lkey_w(1), lkey_w(2), lkey_w(3), merge(1_I4P, 0_I4P, do_shade), &
+                                              merge(1_I4P, 0_I4P, do_jit), merge(1_I4P, 0_I4P, do_cut), &
+                                              merge(1_I4P, 0_I4P, cut_bow), cut_a1, cut_a2, cam_az(1), cam_az(2), &
+                                              cos_cut, vol%ambient, vol%diffuse, vol%specular, vol%shininess)
+            call gpu_sync()
+            call dev_memcpy_from_device(dst=rgb, src=vol%rgb_dev, ierr=ierr)
+            return
+         endif
+      endif
+   endif
 
    !$omp parallel do default(none) &
    !$omp shared(w, h, rgb, zbuf, vol, nx, ny, nz, nbx, nby, nbz, vlo, vhi, vsp, inv_sp, bsize_w, min_vis, step_w, &

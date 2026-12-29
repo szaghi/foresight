@@ -121,6 +121,16 @@ All numeric CFD extraction and 3D rendering hot paths use `default(none)` OpenMP
 Build modes in `fobos`:
 - `fobis build --mode foresight-gnu-omp` / `foresight-intel-omp` — OpenMP-enabled CLI binary.
 - `fobis build --mode threads-nvf` / `threads-intel` / `threads-gnu-cfd` — bit-identity & scaling verification (`foresight_threads_test`).
+- `fobis build --mode tests-nvf-oac` / `foresight-nvf-oac` — **FUNDAL OpenACC GPU offload** (`-DDEV_OAC -DCOMPILER_NVF`, NVIDIA HPC SDK).
+- `fobis build --mode tests-nvf-omp` / `foresight-nvf-omp` — **FUNDAL OpenMP target GPU offload** (`-DDEV_OMP -DCOMPILER_NVF`, portable GPU offload).
+
+## FUNDAL GPU Offload (OpenACC & OpenMP Target)
+
+3D GPU acceleration uses **[FUNDAL](https://github.com/szaghi/FUNDAL)** (`#include "fundal.H"`) with paired OpenACC (`DEV_OAC`) and OpenMP target (`DEV_OMP`) directives in module-level FP32 `*_dev` kernels (`foresight_volume_render_kernels.F90`, managed by `foresight_gpu.F90`):
+
+- **Zero GPU overhead in serial builds**: when neither `DEV_OAC` nor `DEV_OMP` is defined (`foresight-gnu`, `foresight-intel`, `fpm`), FUNDAL compiles in CPU fallback mode with zero CUDA/OpenACC/OpenMP-offload runtime libraries linked.
+- **Persistent GPU buffers across orbits**: `volume_render_item%upload_device()` keeps the quantized 3D volume, 8×8×8 brick-skipping grid, bow-band mask, transfer-function LUTs, and scratch framebuffers resident on device across all frames of `render_orbit`, and releases them automatically via a Fortran `final`izer (`live_allocs = 0`).
+- **Runtime toggle & synchronization**: set `FORESIGHT_NO_GPU=1` or call `gpu_set_enabled(.false.)` to force CPU execution for bit-level parity checks; call `gpu_sync()` before `system_clock` reads for wait-bracketed GPU timing.
 
 Measured scaling on an 8-core / 16-thread CPU (`i9-13900KF`, 64-block $20^3$ 3D mesh + $1280\times 720$ composite volume/isosurface render, `gfortran 16.2.0 -O2 -fopenmp`):
 

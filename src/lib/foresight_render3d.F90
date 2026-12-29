@@ -202,8 +202,8 @@ contains
    endif
    endsubroutine compute_basis
 
-   pure subroutine free(self)
-   !< Release all scene meshes and cached G-buffers.
+   subroutine free(self)
+   !< Release all scene meshes, annotations, and cached G-buffers.
    class(scene3d_object), intent(inout) :: self !< Scene.
 
    self%n_meshes = 0_I4P

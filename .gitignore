@@ -38,6 +38,8 @@
 doc/html/
 exe/
 exe-mpi/
+exe-gpu-oac/
+exe-gpu-omp/
 wiki/
 get_automatic_changelog.sh
 references
@@ -51,6 +53,7 @@ docs/.vitepress/cache/
 docs/api/
 /bin/
 /bin-mpi/
+/bin-gpu/
 /lib/
 /build/
 # test outputs written in the run directory, kept there when a check fails (deleted when all pass)

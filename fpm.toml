@@ -13,6 +13,7 @@ source-dir = "src/lib"
 auto-executables = false
 auto-tests = false
 auto-examples = false
+external-modules = ["devmodule", "openacc", "omp_lib"]
 
 # fpm install installs the library and its modules too (by default only the executable)
 [install]
@@ -32,6 +33,7 @@ BARUCH = { git = "https://github.com/szaghi/BARUCH", branch = "main" }
 HDFor = { git = "https://github.com/szaghi/HDFor", branch = "main" }
 FoXy = { git = "https://github.com/szaghi/FoXy", branch = "master" }
 VTKFortran = { git = "https://github.com/szaghi/VTKFortran", branch = "master" }
+FUNDAL = { git = "https://github.com/szaghi/FUNDAL", branch = "main" }
 
 [[test]]
 name = "foresight_datafile_test"

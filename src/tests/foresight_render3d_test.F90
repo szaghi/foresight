@@ -8,12 +8,15 @@ program foresight_render3d_test
 !<    deterministic checksum (checked bit-identical across thread counts in OpenMP gate).
 !< 4. Declarative `scene { ... }` script DSL via `script_object%run_text` rendering a `.vtp` + `.stl` scene to PNG.
 use foresight_figure, only : figure_object
+use foresight_gpu, only : gpu_backend_name, gpu_is_available, gpu_set_enabled, gpu_sync
 use foresight_isosurface, only : isosurface_object
 use foresight_png, only : png_read
 use foresight_render3d, only : build_scene_dsl, scene3d_object, transfer_function_object
 use foresight_script, only : script_object
 use foresight_surface, only : surface_object
 use foresight_volume, only : volume_object
+use foresight_volume_render, only : raycast_volume_composite
+use fundal, only : dev_get_alloc_stats
 use penf, only : I1P, I4P, I8P, R4P, R8P
 #ifdef _OPENMP
 use omp_lib, only : omp_get_max_threads
@@ -34,12 +37,13 @@ call check_volume_300_benchmark(nfail)
 call check_translucent_porter_duff(nfail)
 call check_directional_shadows(nfail)
 call check_3d_annotations(nfail)
+call check_fundal_gpu_volume(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 11 checks passed.'
+print '(A)', 'foresight_render3d_test: all 12 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -767,6 +771,99 @@ contains
             ' triad_rgb=', n_red, n_grn, n_blu, ' scalebar=', bar_px, 'px (exp ', exp_px, 'px)'
    endif
    endsubroutine check_3d_annotations
+
+   subroutine check_fundal_gpu_volume(nfail)
+   !< Verify FUNDAL GPU volume raycaster: CPU vs GPU parity (<=1/255 on >=99.9% px), 2-run 0 bit diffs,
+   !< zero leaked FUNDAL allocations, and wait-bracketed wall-time timing on GPU builds (or clean CPU fallback).
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: NV = 128_I4P, W = 640_I4P, H = 360_I4P
+   type(volume_object)         :: vol
+   type(transfer_function_object) :: tf
+   type(scene3d_object)        :: sc
+   type(surface_object)        :: box
+   real(R8P), allocatable      :: tv(:,:,:)
+   integer(I4P), allocatable   :: r_cpu(:,:,:), r_gpu1(:,:,:), r_gpu2(:,:,:)
+   integer(I4P)                :: i, j, k, v8, ios, px, py, ndiff_run, n_gt1, max_err
+   integer(I8P)                :: c0, c1, crate, n_live, b_live
+   real(R8P)                   :: x, y, z, r, val, t_cpu, t_gpu, frac_ok
+   character(len=:), allocatable :: msg
+
+   if (.not. gpu_is_available()) then
+      call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
+      print '(A,A,A,I0)', '  ok FUNDAL GPU volume fallback: backend=', trim(gpu_backend_name()), ' live_allocs=', n_live
+      return
+   endif
+
+   ! Build synthetic 128^3 conical shock + core volume (non-uniform across all 3 axes to expose any race)
+   vol%nx = NV ; vol%ny = NV ; vol%nz = NV
+   vol%lo = [-1.5_R8P, -1.5_R8P, -1.5_R8P]
+   vol%spacing = 3.0_R8P / real(NV, R8P)
+   allocate(vol%u8(NV, NV, NV))
+   do k = 1_I4P, NV
+      z = vol%lo(3) + (real(k, R8P) - 0.5_R8P) * vol%spacing(3)
+      do j = 1_I4P, NV
+         y = vol%lo(2) + (real(j, R8P) - 0.5_R8P) * vol%spacing(2)
+         do i = 1_I4P, NV
+            x = vol%lo(1) + (real(i, R8P) - 0.5_R8P) * vol%spacing(1)
+            r = sqrt(y * y + z * z)
+            val = exp(-28.0_R8P * (r - 0.45_R8P - 0.35_R8P * max(x + 1.0_R8P, 0.0_R8P))**2)
+            v8 = min(255_I4P, max(0_I4P, nint(255.0_R8P * val, I4P)))
+            vol%u8(i, j, k) = int(merge(v8 - 256_I4P, v8, v8 > 127_I4P), I1P)
+         enddo
+      enddo
+   enddo
+   call tf%set_iris_shock_preset(palette='magma')
+   call make_box_surface([-0.35_R8P, -0.35_R8P, -0.35_R8P], [0.35_R8P, 0.35_R8P, 0.35_R8P], tv)
+   call box%set_triangles(tv, ios, msg)
+
+   call sc%init(width=W, height=H, background='#ffffff', ssao=.false.)
+   call sc%set_camera([3.4_R8P, -2.9_R8P, 2.2_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=34.0_R8P)
+   call sc%add_surface(box, color='#4a5568')
+   call sc%add_volume(vol, tf, sample_step=0.5_R8P, cutaway=.true., cutaway_angle=90.0_R8P, cutaway_bow_only=.false.)
+   call sc%vol_item%upload_device()
+
+   ! Warmup GPU render + 2 deterministic GPU runs
+   call sc%render(r_gpu1, ios, msg)
+   call gpu_sync()
+   call system_clock(c0, crate)
+   call sc%render(r_gpu1, ios, msg)
+   call gpu_sync()
+   call system_clock(c1)
+   t_gpu = real(c1 - c0, R8P) / real(max(crate, 1_I8P), R8P)
+
+   call sc%render(r_gpu2, ios, msg)
+   ndiff_run = count(r_gpu1 /= r_gpu2)
+
+   ! Reference CPU render
+   call gpu_set_enabled(.false.)
+   call system_clock(c0, crate)
+   call sc%render(r_cpu, ios, msg)
+   call system_clock(c1)
+   t_cpu = real(c1 - c0, R8P) / real(max(crate, 1_I8P), R8P)
+   call gpu_set_enabled(.true.)
+
+   max_err = 0_I4P ; n_gt1 = 0_I4P
+   do py = 1_I4P, H
+      do px = 1_I4P, W
+         if (any(abs(r_gpu1(1:3, px, py) - r_cpu(1:3, px, py)) > 1_I4P)) n_gt1 = n_gt1 + 1_I4P
+         max_err = max(max_err, maxval(abs(r_gpu1(1:3, px, py) - r_cpu(1:3, px, py))))
+      enddo
+   enddo
+   frac_ok = 1.0_R8P - real(n_gt1, R8P) / real(W * H, R8P)
+
+   call sc%free()
+   call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
+
+   if (ios /= 0_I4P .or. ndiff_run /= 0_I4P .or. frac_ok < 0.999_R8P .or. n_live /= 0_I8P) then
+      print '(A,A,3I8,F10.6,I6)', 'FAIL check_fundal_gpu_volume: ', trim(gpu_backend_name()), &
+            ios, ndiff_run, n_gt1, frac_ok, n_live
+      nfail = nfail + 1_I4P
+   else
+      print '(A,A,A,F8.4,A,I3,A,I0,A,F6.3,A,F6.3,A,I0)', '  ok FUNDAL GPU volume (', trim(gpu_backend_name()), &
+            '): <=1/255=', 100.0_R8P * frac_ok, '% max_err=', max_err, ' 2run_diff=', ndiff_run, &
+            ' t_gpu=', t_gpu, 's t_cpu=', t_cpu, 's live_allocs=', n_live
+   endif
+   endsubroutine check_fundal_gpu_volume
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)
