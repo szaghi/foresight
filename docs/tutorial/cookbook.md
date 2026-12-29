@@ -2600,3 +2600,13 @@ supersonic bow shock. See [Optical Flow Visualization](/guide/optical).
 <<< @/examples/snippets/cb_optical_shadow_interf-shadow_interf.f90{fortran}
 
 <Plot name="cb_optical_shadow_interf" png dark :width="1020" :height="680" caption="2x2 optical comparison: tanh and log1p shadowgraphs, infinite-fringe and finite-fringe interferograms" />
+
+### Nested translucent 3D isosurfaces and semi-transparent slice
+
+Layer nested alpha-blended isosurfaces (`opacity = 0.22`, `0.48`) and a semi-transparent axial slice (`opacity = 0.85`)
+around an opaque core using `scene3d_object`'s deterministic per-tile K-buffer (`K = 8` depth-sorted fragments per
+pixel). See [3D CFD & Rendering](/guide/cfd-3d#headless-openmp-tiled-3d-mesh-rasterizer).
+
+<<< @/examples/snippets/cb_3d_translucent-translucent.f90{fortran}
+
+<Plot name="cb_3d_translucent" png :width="960" :height="640" caption="Nested translucent 3D isosurfaces and semi-transparent slice over an opaque core" />

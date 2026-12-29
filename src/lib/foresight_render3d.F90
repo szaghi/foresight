@@ -27,7 +27,7 @@ use foresight_surface, only : surface_object
 use foresight_unstructured, only : unstructured_mesh_object
 use foresight_unstructured_ops, only : slice_oblique_unstructured, slice_unstructured
 use foresight_volume, only : oblique_to_mesh, plane_to_mesh, volume_object
-use foresight_volume_render, only : raycast_volume_composite, transfer_function_object, volume_render_item
+use foresight_volume_render, only : raycast_volume_composite, raycast_volume_ray, transfer_function_object, volume_render_item
 use penf, only : I4P, R4P, R8P
 #ifdef _OPENMP
 use omp_lib, only : omp_get_max_threads
@@ -45,6 +45,7 @@ public :: scene3d_object
 public :: transfer_function_object
 
 integer(I4P), parameter :: TILE_SIZE = 32_I4P !< Screen tile size in pixels (L1-cache resident).
+integer(I4P), parameter :: K_TRANS   = 8_I4P  !< Max depth-sorted translucent fragments per pixel (per-tile K-buffer).
 real(R8P),    parameter :: PI_R8     = acos(-1.0_R8P)
 real(R4P),    parameter :: Z_INF     = 1.0e30_R4P !< Empty Z-buffer sentinel.
 
@@ -80,6 +81,7 @@ type :: material3d_object
    real(R4P) :: clim(2)     = [0.0_R4P, 1.0_R4P] !< Scalar colormap range `[vmin, vmax]`.
    real(R4P) :: lut(3, 0:255) = 0.7_R4P !< Precomputed 256-color RGB LUT (`0..1`).
    logical   :: two_sided   = .true.   !< Flip normal toward viewer for open isosurfaces/slices.
+   real(R4P) :: opacity     = 1.0_R4P  !< Surface opacity in `[0, 1]` (`1.0` opaque; `< 1.0` alpha-blended translucent).
 endtype material3d_object
 
 type :: mesh3d_item
@@ -131,8 +133,9 @@ type :: scene3d_object
       procedure, pass(self) :: add_plane       !< Add an axis-aligned `mesh_plane` as a colored 3D sheet.
       procedure, pass(self) :: add_oblique     !< Add an arbitrary `mesh_oblique_plane` as a colored 3D sheet.
       procedure, pass(self) :: add_volume      !< Attach a 3D translucent `volume_object` for direct raycasting.
-      procedure, pass(self) :: render_opaque   !< Rasterize opaque meshes into `rgb(3,w,h)` and `zbuf(w,h)`.
-      procedure, pass(self) :: render          !< Render full scene into 8-bit `rgba(4, width, height)`.
+      procedure, pass(self) :: render_opaque      !< Rasterize opaque meshes into `rgb(3,w,h)` and `zbuf(w,h)`.
+      procedure, pass(self) :: render_translucent !< Composite translucent meshes (K-buffer) & optional volume over `rgb`.
+      procedure, pass(self) :: render             !< Render full scene into 8-bit `rgba(4, width, height)`.
       procedure, pass(self) :: save            !< Render scene and write standalone PNG via `png_write`.
       procedure, pass(self) :: embed_in_figure !< Render scene and embed into a `figure_object` panel.
 endtype scene3d_object
@@ -240,13 +243,14 @@ contains
    call self%camera%compute_basis()
    endsubroutine set_camera
 
-   subroutine add_surface(self, surf, color, ambient, diffuse, specular, shininess, two_sided)
-   !< Add an opaque triangulated STL `surface_object` to the scene.
+   subroutine add_surface(self, surf, color, ambient, diffuse, specular, shininess, two_sided, opacity)
+   !< Add a triangulated STL `surface_object` to the scene (opaque by default, or alpha-blended if `opacity < 1`).
    class(scene3d_object), intent(inout)        :: self      !< Scene.
    type(surface_object),  intent(in)           :: surf      !< 3D STL surface.
    character(len=*),      intent(in), optional :: color     !< Hex/named color (default `'#5a5a5a'`).
    real(R8P),             intent(in), optional :: ambient, diffuse, specular, shininess !< Blinn-Phong params.
    logical,               intent(in), optional :: two_sided !< Two-sided lighting (default `.true.`).
+   real(R8P),             intent(in), optional :: opacity   !< Surface opacity `0..1` (default `1.0`).
    type(mesh3d_item)                           :: item      !< Scene mesh item.
    integer(I4P)                                :: nt, t, iv !< Counters.
 
@@ -273,10 +277,11 @@ contains
    if (present(specular)) item%mat%specular = real(specular, R4P)
    if (present(shininess)) item%mat%shininess = real(shininess, R4P)
    if (present(two_sided)) item%mat%two_sided = two_sided
+   if (present(opacity)) item%mat%opacity = real(min(max(opacity, 0.0_R8P), 1.0_R8P), R4P)
    call push_mesh(self, item)
    endsubroutine add_surface
 
-   subroutine add_isosurface(self, iso, color, palette, clim, ambient, diffuse, specular, shininess, two_sided)
+   subroutine add_isosurface(self, iso, color, palette, clim, ambient, diffuse, specular, shininess, two_sided, opacity)
    !< Add an indexed `isosurface_object` (Q-isosurface, streamtubes, slice sheet) to the scene.
    class(scene3d_object),   intent(inout)        :: self    !< Scene.
    type(isosurface_object), intent(in)           :: iso     !< Indexed triangle mesh.
@@ -285,6 +290,7 @@ contains
    real(R8P),               intent(in), optional :: clim(2) !< Scalar color range `[vmin, vmax]` (auto if omitted).
    real(R8P),               intent(in), optional :: ambient, diffuse, specular, shininess !< Blinn-Phong params.
    logical,                 intent(in), optional :: two_sided !< Two-sided lighting (default `.true.`).
+   real(R8P),               intent(in), optional :: opacity !< Surface opacity `0..1` (default `1.0`).
    type(mesh3d_item)                             :: item    !< Scene mesh item.
    real(R8P)                                     :: lo, hi  !< Auto clim bounds.
    integer(I4P)                                  :: nv, nt  !< Counts.
@@ -306,6 +312,7 @@ contains
    if (present(specular)) item%mat%specular = real(specular, R4P)
    if (present(shininess)) item%mat%shininess = real(shininess, R4P)
    if (present(two_sided)) item%mat%two_sided = two_sided
+   if (present(opacity)) item%mat%opacity = real(min(max(opacity, 0.0_R8P), 1.0_R8P), R4P)
 
    if (allocated(iso%scalars) .and. (present(palette) .or. .not. present(color))) then
       allocate(item%scalars(nv))
@@ -330,13 +337,14 @@ contains
    call push_mesh(self, item)
    endsubroutine add_isosurface
 
-   subroutine add_plane(self, plane, palette, clim, ambient, diffuse, specular)
+   subroutine add_plane(self, plane, palette, clim, ambient, diffuse, specular, opacity)
    !< Convert an axis-aligned `mesh_plane` into a 3D sheet and add it to the scene.
    class(scene3d_object), intent(inout)        :: self    !< Scene.
    type(mesh_plane),      intent(in)           :: plane   !< Axis-aligned slice.
    character(len=*),      intent(in), optional :: palette !< Named palette (default `'magma'`).
    real(R8P),             intent(in), optional :: clim(2) !< Scalar color range.
    real(R8P),             intent(in), optional :: ambient, diffuse, specular !< Material params.
+   real(R8P),             intent(in), optional :: opacity !< Sheet opacity `0..1` (default `1.0`).
    type(isosurface_object)                     :: sheet   !< Triangulated sheet.
    real(R8P)                                   :: amb, dif, spc
 
@@ -345,19 +353,20 @@ contains
    dif = 0.35_R8P ; if (present(diffuse)) dif = diffuse
    spc = 0.05_R8P ; if (present(specular)) spc = specular
    if (present(palette)) then
-      call self%add_isosurface(sheet, palette=palette, clim=clim, ambient=amb, diffuse=dif, specular=spc)
+      call self%add_isosurface(sheet, palette=palette, clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity)
    else
-      call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc)
+      call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity)
    endif
    endsubroutine add_plane
 
-   subroutine add_oblique(self, oplane, palette, clim, ambient, diffuse, specular)
+   subroutine add_oblique(self, oplane, palette, clim, ambient, diffuse, specular, opacity)
    !< Convert an arbitrary `mesh_oblique_plane` into a 3D sheet and add it to the scene.
    class(scene3d_object),    intent(inout)        :: self    !< Scene.
    type(mesh_oblique_plane), intent(in)           :: oplane  !< Oblique slice.
    character(len=*),         intent(in), optional :: palette !< Named palette (default `'magma'`).
    real(R8P),                intent(in), optional :: clim(2) !< Scalar color range.
    real(R8P),                intent(in), optional :: ambient, diffuse, specular !< Material params.
+   real(R8P),                intent(in), optional :: opacity !< Sheet opacity `0..1` (default `1.0`).
    type(isosurface_object)                        :: sheet   !< Triangulated sheet.
    real(R8P)                                      :: amb, dif, spc
 
@@ -366,9 +375,9 @@ contains
    dif = 0.35_R8P ; if (present(diffuse)) dif = diffuse
    spc = 0.05_R8P ; if (present(specular)) spc = specular
    if (present(palette)) then
-      call self%add_isosurface(sheet, palette=palette, clim=clim, ambient=amb, diffuse=dif, specular=spc)
+      call self%add_isosurface(sheet, palette=palette, clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity)
    else
-      call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc)
+      call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity)
    endif
    endsubroutine add_oblique
 
@@ -456,11 +465,11 @@ contains
    ntiles = ntx * nty
    n_est = 0_I4P
    do m = 1_I4P, self%n_meshes
-      n_est = n_est + self%meshes(m)%n_triangles
+      if (self%meshes(m)%mat%opacity >= 0.999_R4P) n_est = n_est + self%meshes(m)%n_triangles
    enddo
    if (n_est < 1_I4P) return
 
-   call project_scene_triangles(self, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad)
+   call project_scene_triangles(self, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only=.false.)
    if (pt%n < 1_I4P) return
    if (self%ssao_radius > 0.0_R4P) ao_rad = self%ssao_radius
 
@@ -695,15 +704,349 @@ contains
    !$omp end parallel do
    endsubroutine render_opaque
 
+   subroutine render_translucent(self, w, h, rgb, zbuf)
+   !< Rasterize translucent meshes (`0 < opacity < 1`) into a deterministic per-tile K-buffer (`K_TRANS = 8`),
+   !< compositing front-to-back over opaque `(rgb, zbuf)` and depth-interleaving `vol_item` when active.
+   class(scene3d_object), intent(inout) :: self       !< Scene.
+   integer(I4P),          intent(in)    :: w, h       !< Render resolution [px].
+   real(R4P),             intent(inout) :: rgb(3,w,h) !< Shaded RGB (`0..1`), updated in place.
+   real(R4P),             intent(in)    :: zbuf(w,h)  !< Opaque linear view-space depth (`Z_INF` on bg).
+   type(proj_tris_soa)                  :: pt         !< Projected translucent triangles SoA.
+   integer(I4P), allocatable            :: tile_cnt(:), tile_off(:), tile_cur(:), tile_tris(:)
+   integer(I4P), allocatable            :: tcnt(:,:)
+   real(R4P),    allocatable            :: tkz(:,:,:), tkrgb(:,:,:,:), tka(:,:,:)
+   integer(I4P)                         :: ntx, nty, ntiles, it, tx, ty, tid, k, m, n_est, t0, t1, t_idx
+   integer(I4P)                         :: x0, x1, y0, y1, bx0, bx1, by0, by1, px, py, lx, ly, mid, lut_i
+   integer(I4P)                         :: cnt, fk, ins, sh, cut_a1, cut_a2
+   real(R4P)                            :: fy_p, sc_o, inv_fy, inv_so, ao_rad, hw, hh, zn
+   real(R4P)                            :: sx0, sy0, sx1, sy1, sx2, sy2, inv_a, px_c, py_c, w0, w1, w2, iz, zv
+   real(R4P)                            :: nxv, nyv, nzv, nrm, sc, fidx, alb(3), nvec(3), vdir(3), hvec(3)
+   real(R4P)                            :: lkey(3), lfill(3), lrim(3), ndl1, ndl2, ndh, rim, amb, dif, spc, shi, spec_v
+   real(R4P)                            :: r_c, g_c, b_c, a_f, acc_r, acc_g, acc_b, acc_a, one_ma
+   real(R4P)                            :: cpos(3), cr(3), cu(3), cf(3), lkey_w(3), cam_az(2), cos_cut, r_uv
+   real(R4P)                            :: ro(3), rd(3), cos_th, inv_cos, sx_r, sy_r, t_prev, t_cur, t_op
+   logical                              :: is_ortho, do_vol
+
+   n_est = 0_I4P
+   do m = 1_I4P, self%n_meshes
+      if (self%meshes(m)%mat%opacity < 0.999_R4P .and. self%meshes(m)%mat%opacity > 1.0e-4_R4P) then
+         n_est = n_est + self%meshes(m)%n_triangles
+      endif
+   enddo
+   if (n_est < 1_I4P) return
+
+   is_ortho = self%camera%orthographic
+   do_vol = self%vol_item%active .and. self%vol_item%tf%min_visible_u8 <= 255_I4P
+   fy_p = real(0.5_R8P * real(h, R8P) / tan(0.5_R8P * min(max(self%camera%fov_deg, 1.0_R8P), 170.0_R8P) * PI_R8 / 180.0_R8P), R4P)
+   sc_o = real(0.5_R8P * real(h, R8P) / max(self%camera%eff_ortho, 1.0e-12_R8P), R4P)
+   inv_fy = 1.0_R4P / max(fy_p, 1.0e-12_R4P)
+   inv_so = 1.0_R4P / max(sc_o, 1.0e-12_R4P)
+   hw = 0.5_R4P * real(w, R4P) ; hh = 0.5_R4P * real(h, R4P)
+   zn = real(self%camera%eff_near, R4P)
+
+   ntx = (w + TILE_SIZE - 1_I4P) / TILE_SIZE
+   nty = (h + TILE_SIZE - 1_I4P) / TILE_SIZE
+   ntiles = ntx * nty
+
+   call project_scene_triangles(self, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only=.true.)
+   if (pt%n < 1_I4P) then
+      if (do_vol) then
+         call raycast_volume_composite(self%vol_item, self%camera%position, self%camera%right, self%camera%cam_up, &
+                                       self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
+                                       self%camera%eff_ortho, self%camera%eff_near, w, h, rgb, zbuf)
+      endif
+      return
+   endif
+
+   ! Deterministic tile binning in ascending triangle index order
+   allocate(tile_cnt(ntiles), tile_off(ntiles + 1_I4P), tile_cur(ntiles))
+   tile_cnt = 0_I4P
+   do it = 1_I4P, pt%n
+      do ty = pt%ty0(it), pt%ty1(it)
+         do tx = pt%tx0(it), pt%tx1(it)
+            tid = (ty - 1_I4P) * ntx + tx
+            tile_cnt(tid) = tile_cnt(tid) + 1_I4P
+         enddo
+      enddo
+   enddo
+   tile_off(1) = 1_I4P
+   do tid = 1_I4P, ntiles
+      tile_off(tid + 1_I4P) = tile_off(tid) + tile_cnt(tid)
+      tile_cur(tid) = tile_off(tid)
+   enddo
+   allocate(tile_tris(max(tile_off(ntiles + 1_I4P) - 1_I4P, 1_I4P)))
+   do it = 1_I4P, pt%n
+      do ty = pt%ty0(it), pt%ty1(it)
+         do tx = pt%tx0(it), pt%tx1(it)
+            tid = (ty - 1_I4P) * ntx + tx
+            tile_tris(tile_cur(tid)) = it
+            tile_cur(tid) = tile_cur(tid) + 1_I4P
+         enddo
+      enddo
+   enddo
+
+   ! View-space studio lights (matches render_opaque)
+   lkey  = [ 0.42_R4P,  0.55_R4P, -0.72_R4P] ; lkey  = lkey  / sqrt(sum(lkey  * lkey))
+   lfill = [-0.65_R4P, -0.25_R4P, -0.72_R4P] ; lfill = lfill / sqrt(sum(lfill * lfill))
+   lrim  = [ 0.00_R4P,  0.70_R4P,  0.71_R4P] ; lrim  = lrim  / sqrt(sum(lrim  * lrim))
+
+   ! World-space camera + cutaway parameters for depth-interleaved volume raycasting
+   cpos = real(self%camera%position, R4P)
+   cr = real(self%camera%right, R4P) ; cu = real(self%camera%cam_up, R4P) ; cf = real(self%camera%forward, R4P)
+   lkey_w = 0.42_R4P * cr + 0.55_R4P * cu - 0.72_R4P * cf
+   lkey_w = lkey_w / max(sqrt(sum(lkey_w * lkey_w)), 1.0e-20_R4P)
+   select case (self%vol_item%cutaway_axis)
+   case (1_I4P) ; cut_a1 = 2_I4P ; cut_a2 = 3_I4P
+   case (2_I4P) ; cut_a1 = 1_I4P ; cut_a2 = 3_I4P
+   case default ; cut_a1 = 1_I4P ; cut_a2 = 2_I4P
+   endselect
+   cam_az = [cpos(cut_a1), cpos(cut_a2)]
+   r_uv = sqrt(cam_az(1) * cam_az(1) + cam_az(2) * cam_az(2))
+   if (r_uv > 1.0e-12_R4P) then
+      cam_az = cam_az / r_uv
+   else
+      cam_az = [1.0_R4P, 0.0_R4P]
+   endif
+   cos_cut = real(cos(0.5_R8P * real(self%vol_item%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
+
+   !$omp parallel default(none) &
+   !$omp shared(ntiles, ntx, w, h, tile_off, tile_tris, pt, self, is_ortho, do_vol, rgb, zbuf, &
+   !$omp        lkey, lfill, lrim, inv_fy, inv_so, hw, hh, zn, cpos, cr, cu, cf, lkey_w, cam_az, cos_cut, cut_a1, cut_a2) &
+   !$omp private(tcnt, tkz, tkrgb, tka, tid, tx, ty, x0, x1, y0, y1, t0, t1, k, t_idx, &
+   !$omp         sx0, sy0, sx1, sy1, sx2, sy2, inv_a, mid, bx0, bx1, by0, by1, px, py, lx, ly, &
+   !$omp         px_c, py_c, w0, w1, w2, iz, zv, nxv, nyv, nzv, nrm, sc, fidx, lut_i, alb, nvec, vdir, hvec, &
+   !$omp         ndl1, ndl2, ndh, rim, amb, dif, spc, shi, spec_v, r_c, g_c, b_c, a_f, &
+   !$omp         cnt, fk, ins, sh, acc_r, acc_g, acc_b, acc_a, one_ma, &
+   !$omp         ro, rd, cos_th, inv_cos, sx_r, sy_r, t_prev, t_cur, t_op)
+   allocate(tcnt(TILE_SIZE, TILE_SIZE), tkz(K_TRANS, TILE_SIZE, TILE_SIZE), &
+            tkrgb(3, K_TRANS, TILE_SIZE, TILE_SIZE), tka(K_TRANS, TILE_SIZE, TILE_SIZE))
+   !$omp do schedule(dynamic, 1)
+   do tid = 1_I4P, ntiles
+      t0 = tile_off(tid)
+      t1 = tile_off(tid + 1_I4P) - 1_I4P
+      if (t1 < t0 .and. .not. do_vol) cycle
+      ty = (tid - 1_I4P) / ntx + 1_I4P
+      tx = tid - (ty - 1_I4P) * ntx
+      x0 = (tx - 1_I4P) * TILE_SIZE + 1_I4P ; x1 = min(tx * TILE_SIZE, w)
+      y0 = (ty - 1_I4P) * TILE_SIZE + 1_I4P ; y1 = min(ty * TILE_SIZE, h)
+
+      do ly = 1_I4P, y1 - y0 + 1_I4P
+         do lx = 1_I4P, x1 - x0 + 1_I4P
+            tcnt(lx, ly) = 0_I4P
+         enddo
+      enddo
+
+      do k = t0, t1
+         t_idx = tile_tris(k)
+         sx0 = pt%sx0(t_idx) ; sy0 = pt%sy0(t_idx)
+         sx1 = pt%sx1(t_idx) ; sy1 = pt%sy1(t_idx)
+         sx2 = pt%sx2(t_idx) ; sy2 = pt%sy2(t_idx)
+         inv_a = pt%inv_area(t_idx)
+         mid = pt%mat_id(t_idx)
+         a_f = self%meshes(mid)%mat%opacity
+         amb = self%meshes(mid)%mat%ambient
+         dif = self%meshes(mid)%mat%diffuse
+         spc = self%meshes(mid)%mat%specular
+         shi = self%meshes(mid)%mat%shininess
+
+         bx0 = max(x0, int(floor(min(sx0, min(sx1, sx2))), I4P) + 1_I4P)
+         bx1 = min(x1, int(ceiling(max(sx0, max(sx1, sx2))), I4P))
+         by0 = max(y0, int(floor(min(sy0, min(sy1, sy2))), I4P) + 1_I4P)
+         by1 = min(y1, int(ceiling(max(sy0, max(sy1, sy2))), I4P))
+         if (bx1 < bx0 .or. by1 < by0) cycle
+
+         do py = by0, by1
+            ly = py - y0 + 1_I4P
+            py_c = real(py, R4P) - 0.5_R4P
+            do px = bx0, bx1
+               px_c = real(px, R4P) - 0.5_R4P
+               w0 = (sx2 - sx1) * (py_c - sy1) - (sy2 - sy1) * (px_c - sx1)
+               if (w0 < 0.0_R4P) cycle
+               w1 = (sx0 - sx2) * (py_c - sy2) - (sy0 - sy2) * (px_c - sx2)
+               if (w1 < 0.0_R4P) cycle
+               w2 = (sx1 - sx0) * (py_c - sy0) - (sy1 - sy0) * (px_c - sx0)
+               if (w2 < 0.0_R4P) cycle
+
+               w0 = w0 * inv_a ; w1 = w1 * inv_a ; w2 = w2 * inv_a
+               if (is_ortho) then
+                  zv = w0 * pt%iz0(t_idx) + w1 * pt%iz1(t_idx) + w2 * pt%iz2(t_idx)
+               else
+                  iz = w0 * pt%iz0(t_idx) + w1 * pt%iz1(t_idx) + w2 * pt%iz2(t_idx)
+                  if (iz <= 1.0e-20_R4P) cycle
+                  zv = 1.0_R4P / iz
+               endif
+               ! Exact opaque Z-buffer rejection: zero bleed-through behind opaque geometry
+               if (zv >= zbuf(px, py)) cycle
+
+               lx = px - x0 + 1_I4P
+               cnt = tcnt(lx, ly)
+               if (cnt == K_TRANS) then
+                  if (zv >= tkz(K_TRANS, lx, ly)) cycle
+               endif
+
+               if (is_ortho) then
+                  nxv = w0 * pt%n0x(t_idx) + w1 * pt%n1x(t_idx) + w2 * pt%n2x(t_idx)
+                  nyv = w0 * pt%n0y(t_idx) + w1 * pt%n1y(t_idx) + w2 * pt%n2y(t_idx)
+                  nzv = w0 * pt%n0z(t_idx) + w1 * pt%n1z(t_idx) + w2 * pt%n2z(t_idx)
+               else
+                  nxv = (w0 * pt%n0x(t_idx) + w1 * pt%n1x(t_idx) + w2 * pt%n2x(t_idx)) * zv
+                  nyv = (w0 * pt%n0y(t_idx) + w1 * pt%n1y(t_idx) + w2 * pt%n2y(t_idx)) * zv
+                  nzv = (w0 * pt%n0z(t_idx) + w1 * pt%n1z(t_idx) + w2 * pt%n2z(t_idx)) * zv
+               endif
+               nrm = sqrt(nxv * nxv + nyv * nyv + nzv * nzv)
+               if (nrm > 1.0e-20_R4P) then
+                  nvec = [nxv / nrm, nyv / nrm, nzv / nrm]
+               else
+                  nvec = [0.0_R4P, 0.0_R4P, -1.0_R4P]
+               endif
+               if (is_ortho) then
+                  vdir = [0.0_R4P, 0.0_R4P, -1.0_R4P]
+               else
+                  vdir = [-(px_c - hw) * inv_fy, (py_c - hh) * inv_fy, -1.0_R4P]
+                  vdir = vdir / sqrt(sum(vdir * vdir))
+               endif
+               if (self%meshes(mid)%mat%two_sided) then
+                  if (dot_product(nvec, vdir) < 0.0_R4P) nvec = -nvec
+               endif
+
+               if (self%meshes(mid)%mat%use_scalar) then
+                  if (is_ortho) then
+                     sc = w0 * pt%s0(t_idx) + w1 * pt%s1(t_idx) + w2 * pt%s2(t_idx)
+                  else
+                     sc = (w0 * pt%s0(t_idx) + w1 * pt%s1(t_idx) + w2 * pt%s2(t_idx)) * zv
+                  endif
+                  fidx = (sc - self%meshes(mid)%mat%clim(1)) / &
+                         max(self%meshes(mid)%mat%clim(2) - self%meshes(mid)%mat%clim(1), 1.0e-20_R4P)
+                  lut_i = min(255_I4P, max(0_I4P, nint(255.0_R4P * min(1.0_R4P, max(0.0_R4P, fidx)), I4P)))
+                  alb = self%meshes(mid)%mat%lut(:, lut_i)
+               else
+                  alb = self%meshes(mid)%mat%color
+               endif
+
+               ndl1 = max(0.0_R4P, dot_product(nvec, lkey))
+               ndl2 = max(0.0_R4P, dot_product(nvec, lfill))
+               rim  = max(0.0_R4P, dot_product(nvec, lrim))
+               hvec = lkey + vdir
+               hvec = hvec / max(sqrt(sum(hvec * hvec)), 1.0e-20_R4P)
+               ndh  = max(0.0_R4P, dot_product(nvec, hvec))
+               if (ndl1 > 0.0_R4P .and. ndh > 1.0e-3_R4P) then
+                  spec_v = spc * (ndh**shi)
+               else
+                  spec_v = 0.0_R4P
+               endif
+               r_c = amb + dif * (0.78_R4P * ndl1 + 0.22_R4P * ndl2) + 0.08_R4P * rim
+               g_c = min(1.0_R4P, max(0.0_R4P, alb(2) * r_c + spec_v))
+               b_c = min(1.0_R4P, max(0.0_R4P, alb(3) * r_c + spec_v))
+               r_c = min(1.0_R4P, max(0.0_R4P, alb(1) * r_c + spec_v))
+
+               ! Insert fragment into ascending-depth K-buffer (strictly deterministic)
+               ins = cnt + 1_I4P
+               do fk = 1_I4P, cnt
+                  if (zv < tkz(fk, lx, ly)) then
+                     ins = fk
+                     exit
+                  endif
+               enddo
+               if (ins <= K_TRANS) then
+                  cnt = min(cnt + 1_I4P, K_TRANS)
+                  do sh = cnt, ins + 1_I4P, -1_I4P
+                     tkz(sh, lx, ly) = tkz(sh - 1_I4P, lx, ly)
+                     tkrgb(:, sh, lx, ly) = tkrgb(:, sh - 1_I4P, lx, ly)
+                     tka(sh, lx, ly) = tka(sh - 1_I4P, lx, ly)
+                  enddo
+                  tkz(ins, lx, ly) = zv
+                  tkrgb(1, ins, lx, ly) = r_c
+                  tkrgb(2, ins, lx, ly) = g_c
+                  tkrgb(3, ins, lx, ly) = b_c
+                  tka(ins, lx, ly) = a_f
+                  tcnt(lx, ly) = cnt
+               endif
+            enddo
+         enddo
+      enddo
+
+      ! Front-to-back Porter-Duff composite over opaque rgb (interleaved with volume if active)
+      do ly = 1_I4P, y1 - y0 + 1_I4P
+         py = y0 + ly - 1_I4P
+         sy_r = hh - (real(py, R4P) - 0.5_R4P)
+         do lx = 1_I4P, x1 - x0 + 1_I4P
+            px = x0 + lx - 1_I4P
+            cnt = tcnt(lx, ly)
+            if (cnt == 0_I4P .and. .not. do_vol) cycle
+
+            acc_r = 0.0_R4P ; acc_g = 0.0_R4P ; acc_b = 0.0_R4P ; acc_a = 0.0_R4P
+            if (do_vol) then
+               sx_r = (real(px, R4P) - 0.5_R4P) - hw
+               if (is_ortho) then
+                  ro = cpos + (sx_r * inv_so) * cr + (sy_r * inv_so) * cu
+                  rd = cf
+                  inv_cos = 1.0_R4P
+               else
+                  ro = cpos
+                  rd = (sx_r * inv_fy) * cr + (sy_r * inv_fy) * cu + cf
+                  cos_th = 1.0_R4P / sqrt(rd(1) * rd(1) + rd(2) * rd(2) + rd(3) * rd(3))
+                  rd = rd * cos_th
+                  inv_cos = 1.0_R4P / cos_th
+               endif
+               if (zbuf(px, py) < Z_INF * 0.5_R4P) then
+                  t_op = zbuf(px, py) * inv_cos
+               else
+                  t_op = Z_INF
+               endif
+               t_prev = zn * inv_cos
+               do fk = 1_I4P, cnt
+                  t_cur = min(tkz(fk, lx, ly) * inv_cos, t_op)
+                  call raycast_volume_ray(self%vol_item, ro, rd, px, py, t_prev, t_cur, lkey_w, cam_az, cos_cut, &
+                                          cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+                  one_ma = 1.0_R4P - acc_a
+                  a_f = tka(fk, lx, ly)
+                  acc_r = acc_r + one_ma * a_f * tkrgb(1, fk, lx, ly)
+                  acc_g = acc_g + one_ma * a_f * tkrgb(2, fk, lx, ly)
+                  acc_b = acc_b + one_ma * a_f * tkrgb(3, fk, lx, ly)
+                  acc_a = acc_a + one_ma * a_f
+                  t_prev = t_cur
+                  if (acc_a >= 0.995_R4P) exit
+               enddo
+               if (acc_a < 0.995_R4P) then
+                  call raycast_volume_ray(self%vol_item, ro, rd, px, py, t_prev, t_op, lkey_w, cam_az, cos_cut, &
+                                          cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+               endif
+            else
+               do fk = 1_I4P, cnt
+                  one_ma = 1.0_R4P - acc_a
+                  a_f = tka(fk, lx, ly)
+                  acc_r = acc_r + one_ma * a_f * tkrgb(1, fk, lx, ly)
+                  acc_g = acc_g + one_ma * a_f * tkrgb(2, fk, lx, ly)
+                  acc_b = acc_b + one_ma * a_f * tkrgb(3, fk, lx, ly)
+                  acc_a = acc_a + one_ma * a_f
+                  if (acc_a >= 0.995_R4P) exit
+               enddo
+            endif
+
+            if (acc_a > 0.0_R4P) then
+               one_ma = 1.0_R4P - acc_a
+               rgb(1, px, py) = min(1.0_R4P, max(0.0_R4P, acc_r + one_ma * rgb(1, px, py)))
+               rgb(2, px, py) = min(1.0_R4P, max(0.0_R4P, acc_g + one_ma * rgb(2, px, py)))
+               rgb(3, px, py) = min(1.0_R4P, max(0.0_R4P, acc_b + one_ma * rgb(3, px, py)))
+            endif
+         enddo
+      enddo
+   enddo
+   !$omp end do
+   deallocate(tcnt, tkz, tkrgb, tka)
+   !$omp end parallel
+   endsubroutine render_translucent
+
    subroutine render(self, rgba, iostat, iomsg)
    !< Render `self` into 8-bit `rgba(4, width, height)` (with optional 2x2 SSAA).
    class(scene3d_object),         intent(inout) :: self   !< Scene.
    integer(I4P), allocatable,     intent(out)   :: rgba(:,:,:) !< Rendered RGBA pixels (`0..255`).
    integer(I4P),                  intent(out)   :: iostat !< 0 on success.
    character(len=:), allocatable, intent(out)   :: iomsg  !< Error message.
-   integer(I4P)                                 :: w, h, rw, rh, px, py, qx, qy !< Dims & indices.
+   integer(I4P)                                 :: w, h, rw, rh, px, py, qx, qy, m !< Dims & indices.
    real(R4P), allocatable                       :: rgb(:,:,:), zbuf(:,:) !< Frame buffers.
    real(R4P)                                    :: r_a, g_a, b_a         !< SSAA averages.
+   logical                                      :: has_trans             !< Any translucent mesh present.
 
    iostat = 0_I4P
    iomsg = ''
@@ -718,7 +1061,15 @@ contains
    endif
 
    call self%render_opaque(rw, rh, rgb, zbuf)
-   if (self%vol_item%active) then
+   has_trans = .false.
+   do m = 1_I4P, self%n_meshes
+      if (self%meshes(m)%mat%opacity < 0.999_R4P .and. self%meshes(m)%mat%opacity > 1.0e-4_R4P) then
+         has_trans = .true. ; exit
+      endif
+   enddo
+   if (has_trans) then
+      call self%render_translucent(rw, rh, rgb, zbuf)
+   elseif (self%vol_item%active) then
       call raycast_volume_composite(self%vol_item, self%camera%position, self%camera%right, self%camera%cam_up, &
                                     self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
                                     self%camera%eff_ortho, self%camera%eff_near, rw, rh, rgb, zbuf)
@@ -807,21 +1158,24 @@ contains
 
    !--- Projection & Near-Plane Clipping -------------------------------------------------------------------------------
 
-   subroutine project_scene_triangles(scene, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad)
-   !< Transform all scene meshes to view space, clip against near plane, project to screen space, and compute tile bounds.
-   type(scene3d_object), intent(in)  :: scene         !< Scene.
-   integer(I4P),         intent(in)  :: w, h, ntx, nty !< Image & tile dimensions.
-   real(R4P),            intent(in)  :: fy_p, sc_o    !< Perspective focal length & ortho scale.
-   type(proj_tris_soa),  intent(out) :: pt            !< Output projected triangle SoA.
-   real(R4P),            intent(out) :: ao_rad        !< Auto SSAO radius from visible scene extent.
-   real(R4P)                         :: cx, cy, cz, rx, ry, rz, ux, uy, uz, fx, fy, fz, zn, hw, hh
-   real(R4P), allocatable            :: vx(:), vy(:), vz(:), vnx(:), vny(:), vnz(:)
-   real(R4P)                         :: p0(3), p1(3), p2(3), n0(3), n1(3), n2(3), s0, s1, s2
-   real(R4P)                         :: p_in(3, 4), n_in(3, 4), s_in(4), p_out(3, 4), n_out(3, 4), s_out(4)
-   real(R4P)                         :: plo(3), phi(3), diag
-   integer(I4P)                      :: m, nv, nt, iv, t, i1, i2, i3, ntot, nclip, n_out_v, k
-   logical                           :: is_ortho, has_s
+   subroutine project_scene_triangles(scene, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only)
+   !< Transform scene meshes to view space, clip against near plane, project to screen space, and compute tile bounds.
+   type(scene3d_object), intent(in)           :: scene            !< Scene.
+   integer(I4P),         intent(in)           :: w, h, ntx, nty   !< Image & tile dimensions.
+   real(R4P),            intent(in)           :: fy_p, sc_o       !< Perspective focal length & ortho scale.
+   type(proj_tris_soa),  intent(out)          :: pt               !< Output projected triangle SoA.
+   real(R4P),            intent(out)          :: ao_rad           !< Auto SSAO radius from visible scene extent.
+   logical,              intent(in), optional :: translucent_only !< `.true.` translucent only; `.false.` opaque only.
+   real(R4P)                                  :: cx, cy, cz, rx, ry, rz, ux, uy, uz, fx, fy, fz, zn, hw, hh
+   real(R4P), allocatable                     :: vx(:), vy(:), vz(:), vnx(:), vny(:), vnz(:)
+   real(R4P)                                  :: p0(3), p1(3), p2(3), n0(3), n1(3), n2(3), s0, s1, s2
+   real(R4P)                                  :: p_in(3, 4), n_in(3, 4), s_in(4), p_out(3, 4), n_out(3, 4), s_out(4)
+   real(R4P)                                  :: plo(3), phi(3), diag
+   integer(I4P)                               :: m, nv, nt, iv, t, i1, i2, i3, ntot, nclip, n_out_v, k
+   logical                                    :: is_ortho, has_s, want_trans, is_trans
 
+   want_trans = .false.
+   if (present(translucent_only)) want_trans = translucent_only
    cx = real(scene%camera%position(1), R4P)
    cy = real(scene%camera%position(2), R4P)
    cz = real(scene%camera%position(3), R4P)
@@ -835,12 +1189,18 @@ contains
 
    ntot = 0_I4P
    do m = 1_I4P, scene%n_meshes
+      is_trans = scene%meshes(m)%mat%opacity < 0.999_R4P
+      if (is_trans .neqv. want_trans) cycle
+      if (want_trans .and. scene%meshes(m)%mat%opacity <= 1.0e-4_R4P) cycle
       ntot = ntot + scene%meshes(m)%n_triangles
    enddo
    call alloc_proj_soa(pt, max(ntot + 128_I4P, 256_I4P))
 
    plo = huge(1.0_R4P) ; phi = -huge(1.0_R4P)
    do m = 1_I4P, scene%n_meshes
+      is_trans = scene%meshes(m)%mat%opacity < 0.999_R4P
+      if (is_trans .neqv. want_trans) cycle
+      if (want_trans .and. scene%meshes(m)%mat%opacity <= 1.0e-4_R4P) cycle
       nv = scene%meshes(m)%n_vertices
       nt = scene%meshes(m)%n_triangles
       if (nv < 1_I4P .or. nt < 1_I4P) cycle
@@ -1062,7 +1422,7 @@ contains
    character(len=:), allocatable              :: inner, line, words(:), kw
    integer(I4P)                               :: p0, p1, pos, nlen, nw, i, w, h, ax
    real(R8P)                                  :: cpos(3), cfoc(3), cup(3), fov, oscale, lvl, spos, orig(3), norm(3)
-   real(R8P)                                  :: amb, dif, spc, shi, clim(2), rad, str
+   real(R8P)                                  :: amb, dif, spc, shi, opac, clim(2), rad, str
    logical                                    :: ortho, has_clim, has_col, has_pal, has_cfield, rendered, do_render
    character(len=:), allocatable              :: path, fexpr, cexpr, pal, col
    type(surface_object)                       :: surf
@@ -1167,21 +1527,22 @@ contains
             iostat = 1_I4P ; iomsg = 'scene: surface expects STL path' ; return
          endif
          path = trim(words(2))
-         col = '#5a5a5a' ; amb = 0.28_R8P ; dif = 0.68_R8P ; spc = 0.35_R8P ; shi = 32.0_R8P
+         col = '#5a5a5a' ; amb = 0.28_R8P ; dif = 0.68_R8P ; spc = 0.35_R8P ; shi = 32.0_R8P ; opac = 1.0_R8P
          i = 3_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
-            case ('color')     ; col = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('ambient')   ; amb = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('diffuse')   ; dif = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('specular')  ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('shininess') ; shi = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('ambient')          ; amb = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('diffuse')          ; dif = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('shininess')        ; shi = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case default ; i = i + 1_I4P
             endselect
             if (iostat /= 0_I4P) return
          enddo
          call surf%load(path, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         call sc%add_surface(surf, color=col, ambient=amb, diffuse=dif, specular=spc, shininess=shi)
+         call sc%add_surface(surf, color=col, ambient=amb, diffuse=dif, specular=spc, shininess=shi, opacity=opac)
 
       case ('vtp')
          if (nw < 2_I4P) then
@@ -1189,13 +1550,14 @@ contains
          endif
          path = trim(words(2))
          has_col = .false. ; has_pal = .false. ; has_clim = .false.
-         col = '#4c78a8' ; pal = 'viridis' ; spc = 0.25_R8P ; clim = [0.0_R8P, 1.0_R8P]
+         col = '#4c78a8' ; pal = 'viridis' ; spc = 0.25_R8P ; opac = 1.0_R8P ; clim = [0.0_R8P, 1.0_R8P]
          i = 3_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
-            case ('color')    ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
-            case ('palette')  ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
-            case ('specular') ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
+            case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
+            case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('clim')
                clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
@@ -1205,22 +1567,23 @@ contains
             if (iostat /= 0_I4P) return
          enddo
          call iso%read_vtp(path, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc)
+         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
 
       case ('isosurface', 'iso')
          path = '' ; fexpr = '' ; cexpr = '' ; lvl = 0.0_R8P
          has_col = .false. ; has_pal = .false. ; has_clim = .false. ; has_cfield = .false.
-         col = '#4c78a8' ; pal = 'viridis' ; spc = 0.25_R8P ; clim = [0.0_R8P, 1.0_R8P]
+         col = '#4c78a8' ; pal = 'viridis' ; spc = 0.25_R8P ; opac = 1.0_R8P ; clim = [0.0_R8P, 1.0_R8P]
          i = 2_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
-            case ('mesh')        ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('field')       ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('level')       ; lvl = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('color_field') ; cexpr = trim(words(min(i + 1_I4P, nw))) ; has_cfield = .true. ; i = i + 2_I4P
-            case ('palette')     ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
-            case ('color')       ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
-            case ('specular')    ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('mesh')             ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('field')            ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('level')            ; lvl = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('color_field')      ; cexpr = trim(words(min(i + 1_I4P, nw))) ; has_cfield = .true. ; i = i + 2_I4P
+            case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
+            case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
+            case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('clim')
                clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
@@ -1245,20 +1608,21 @@ contains
             endif
          endif
          if (iostat /= 0_I4P) return
-         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc)
+         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
 
       case ('boundary')
          path = '' ; fexpr = ''
          has_col = .false. ; has_pal = .false. ; has_clim = .false. ; has_cfield = .false.
-         col = '#5a5a5a' ; pal = 'viridis' ; spc = 0.25_R8P ; clim = [0.0_R8P, 1.0_R8P]
+         col = '#5a5a5a' ; pal = 'viridis' ; spc = 0.25_R8P ; opac = 1.0_R8P ; clim = [0.0_R8P, 1.0_R8P]
          i = 2_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
-            case ('mesh')     ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('field')    ; fexpr = trim(words(min(i + 1_I4P, nw))) ; has_cfield = .true. ; i = i + 2_I4P
-            case ('palette')  ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
-            case ('color')    ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
-            case ('specular') ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('mesh')             ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('field')            ; fexpr = trim(words(min(i + 1_I4P, nw))) ; has_cfield = .true. ; i = i + 2_I4P
+            case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
+            case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
+            case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('clim')
                clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
@@ -1277,10 +1641,10 @@ contains
             call iso%extract_boundary(umesh, iostat, iomsg)
          endif
          if (iostat /= 0_I4P) return
-         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc)
+         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
 
       case ('slice')
-         path = '' ; fexpr = '' ; ax = 3_I4P ; spos = 0.0_R8P ; pal = 'magma' ; has_clim = .false.
+         path = '' ; fexpr = '' ; ax = 3_I4P ; spos = 0.0_R8P ; pal = 'magma' ; has_clim = .false. ; opac = 1.0_R8P
          i = 2_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
@@ -1293,8 +1657,9 @@ contains
                case default    ; ax = 3_I4P
                endselect
                i = i + 2_I4P
-            case ('pos', 'at') ; spos = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('palette')   ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('pos', 'at')        ; spos = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('clim')
                clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
@@ -1312,13 +1677,14 @@ contains
          endif
          if (iostat /= 0_I4P) return
          if (has_clim) then
-            call sc%add_plane(mpl, palette=pal, clim=clim)
+            call sc%add_plane(mpl, palette=pal, clim=clim, opacity=opac)
          else
-            call sc%add_plane(mpl, palette=pal)
+            call sc%add_plane(mpl, palette=pal, opacity=opac)
          endif
 
       case ('oblique')
-         path = '' ; fexpr = '' ; orig = 0.0_R8P ; norm = [0.0_R8P, 0.0_R8P, 1.0_R8P] ; pal = 'magma' ; has_clim = .false.
+         path = '' ; fexpr = '' ; orig = 0.0_R8P ; norm = [0.0_R8P, 0.0_R8P, 1.0_R8P] ; pal = 'magma'
+         has_clim = .false. ; opac = 1.0_R8P
          i = 2_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
@@ -1328,7 +1694,8 @@ contains
                call parse_vec3(words, i + 1_I4P, nw, orig, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
             case ('normal')
                call parse_vec3(words, i + 1_I4P, nw, norm, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
-            case ('palette') ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('clim')
                clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
@@ -1346,9 +1713,9 @@ contains
          endif
          if (iostat /= 0_I4P) return
          if (has_clim) then
-            call sc%add_oblique(opl, palette=pal, clim=clim)
+            call sc%add_oblique(opl, palette=pal, clim=clim, opacity=opac)
          else
-            call sc%add_oblique(opl, palette=pal)
+            call sc%add_oblique(opl, palette=pal, opacity=opac)
          endif
 
       case ('output', 'save')
@@ -1411,23 +1778,23 @@ contains
 
    !--- Internal Helpers -----------------------------------------------------------------------------------------------
 
-   subroutine add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc)
+   subroutine add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
    type(scene3d_object),    intent(inout) :: sc
    type(isosurface_object), intent(in)    :: iso
    logical,                 intent(in)    :: has_col, has_pal, has_clim
    character(len=*),        intent(in)    :: col, pal
-   real(R8P),               intent(in)    :: clim(2), spc
+   real(R8P),               intent(in)    :: clim(2), spc, opac
 
    if (has_pal .and. has_clim) then
-      call sc%add_isosurface(iso, palette=pal, clim=clim, specular=spc)
+      call sc%add_isosurface(iso, palette=pal, clim=clim, specular=spc, opacity=opac)
    elseif (has_pal) then
-      call sc%add_isosurface(iso, palette=pal, specular=spc)
+      call sc%add_isosurface(iso, palette=pal, specular=spc, opacity=opac)
    elseif (has_col) then
-      call sc%add_isosurface(iso, color=col, specular=spc)
+      call sc%add_isosurface(iso, color=col, specular=spc, opacity=opac)
    elseif (has_clim) then
-      call sc%add_isosurface(iso, clim=clim, specular=spc)
+      call sc%add_isosurface(iso, clim=clim, specular=spc, opacity=opac)
    else
-      call sc%add_isosurface(iso, specular=spc)
+      call sc%add_isosurface(iso, specular=spc, opacity=opac)
    endif
    endsubroutine add_iso_opt
 

@@ -50,6 +50,7 @@ call q_iso%write_vtp('q_criterion.vtp', iostat, iomsg, format='binary')
 - **Perspective & orthographic cameras (`camera3d_object`)** with view-space near-plane clipping.
 - **Deterministic 32×32 screen-space tile binning** in ascending triangle order for **100% bit-identical output across OpenMP thread counts** (1, 8, 16 threads).
 - **Deferred FP32 tile rasterization + studio Blinn-Phong lighting + deterministic SSAO** cavity darkening and optional 2×2 supersampling (`ssaa=.true.`).
+- **Alpha-blended translucent meshes (`opacity < 1.0`)**: deterministic per-tile bounded K-buffer (`K = 8` depth-sorted fragments per pixel) compositing nested translucent isosurfaces, STL shells, and semi-transparent slices front-to-back over opaque geometry with exact opaque Z-buffer rejection and depth-interleaved volume raycasting (`opacity` / `alpha` in `add_surface`, `add_isosurface`, `add_plane`, `add_oblique`, and `scene { ... }`).
 - **Declarative `scene { ... }` DSL** (per decision D4), usable directly from `.gp` scripts via `script_object` or `run_scene_dsl`:
 
 ```gnuplot
@@ -71,6 +72,8 @@ scene {
 ![Headless 3D mixed-cell unstructured Taylor-Green Q-criterion isosurface, streamtubes, and slice](/examples/cb_unstructured_3d.png)
 
 ![Headless 3D helical vortex streamtubes colored by speed](/examples/cb_streamtubes_3d.png)
+
+![Nested translucent 3D isosurfaces and semi-transparent slice over an opaque core](/examples/cb_3d_translucent.png)
 
 ## Direct Volume Raycasting with Z-Buffer Interop and Wedge Cutaway
 

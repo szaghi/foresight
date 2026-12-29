@@ -18,6 +18,7 @@ use penf, only : I1P, I4P, I8P, R4P, R8P
 implicit none
 private
 public :: raycast_volume_composite
+public :: raycast_volume_ray
 public :: transfer_function_object
 public :: volume_render_item
 
@@ -610,4 +611,197 @@ contains
    enddo
    !$omp end parallel do
    endsubroutine raycast_volume_composite
+
+   pure subroutine raycast_volume_ray(vol, ro, rd, px, py, t_from, t_to, lkey_w, cam_az, cos_cut, cut_a1, cut_a2, &
+                                      acc_r, acc_g, acc_b, acc_a)
+   !< March one ray `(ro, rd)` across the volume interval `[t_from, t_to]`, accumulating front-to-back into `(acc_r,g,b,a)`.
+   !< Used by `foresight_render3d` to depth-interleave direct volume raycasting with translucent triangle shells.
+   type(volume_render_item), intent(in)    :: vol
+   real(R4P),                intent(in)    :: ro(3), rd(3), t_from, t_to, lkey_w(3), cam_az(2), cos_cut
+   integer(I4P),             intent(in)    :: px, py, cut_a1, cut_a2
+   real(R4P),                intent(inout) :: acc_r, acc_g, acc_b, acc_a
+   real(R4P)                               :: inv_rd(3), t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, t_st, t_ed
+   real(R4P)                               :: vlo(3), vhi(3), vsp(3), inv_sp(3), bsize_w(3), step_w
+   real(R4P)                               :: jit_f, t, t_next, dt, p(3), fx, fy, fz, blo_w(3), bhi_w(3)
+   real(R4P)                               :: b_ex_x, b_ex_y, b_ex_z, t_skip, tx, ty, tz
+   real(R4P)                               :: s000, s100, s010, s110, s001, s101, s011, s111, sval, sig, alpha_s
+   real(R4P)                               :: c_s(3), gx, gy, gz, g2, inv_g, ndl, hvec(3), ndh, shade_f, spec_f
+   real(R4P)                               :: u_c, v_c, r_uv, one_ma
+   integer(I4P)                            :: nx, ny, nz, nbx, nby, nbz, min_vis, nsteps, st, bx, by, bz
+   integer(I4P)                            :: i0, j0, k0, i1, j1, k1, lut_i, ic, jc, kc, im, ip, jm, jp, km, kp, hval
+   integer(I8P)                            :: h64
+   logical                                 :: do_cut, cut_bow
+
+   if (.not. vol%active .or. vol%tf%min_visible_u8 > 255_I4P .or. acc_a >= 0.995_R4P) return
+   if (t_to <= t_from + 1.0e-6_R4P) return
+
+   nx = vol%nx ; ny = vol%ny ; nz = vol%nz
+   nbx = vol%nbx ; nby = vol%nby ; nbz = vol%nbz
+   vlo = vol%lo ; vhi = vol%hi ; vsp = vol%spacing ; inv_sp = vol%inv_sp
+   bsize_w = real(BRICK_SIZE, R4P) * vsp
+   min_vis = vol%tf%min_visible_u8
+   step_w = vol%sample_step * minval(vsp)
+   do_cut = vol%cutaway .and. vol%cutaway_angle > 0.0_R4P
+   cut_bow = vol%cutaway_bow_only .and. vol%has_bow
+
+   if (abs(rd(1)) > 1.0e-12_R4P) then
+      inv_rd(1) = 1.0_R4P / rd(1)
+      t0x = (vlo(1) - ro(1)) * inv_rd(1) ; t1x = (vhi(1) - ro(1)) * inv_rd(1)
+   else
+      inv_rd(1) = 0.0_R4P
+      if (ro(1) < vlo(1) .or. ro(1) > vhi(1)) return
+      t0x = -Z_INF ; t1x = Z_INF
+   endif
+   if (abs(rd(2)) > 1.0e-12_R4P) then
+      inv_rd(2) = 1.0_R4P / rd(2)
+      t0y = (vlo(2) - ro(2)) * inv_rd(2) ; t1y = (vhi(2) - ro(2)) * inv_rd(2)
+   else
+      inv_rd(2) = 0.0_R4P
+      if (ro(2) < vlo(2) .or. ro(2) > vhi(2)) return
+      t0y = -Z_INF ; t1y = Z_INF
+   endif
+   if (abs(rd(3)) > 1.0e-12_R4P) then
+      inv_rd(3) = 1.0_R4P / rd(3)
+      t0z = (vlo(3) - ro(3)) * inv_rd(3) ; t1z = (vhi(3) - ro(3)) * inv_rd(3)
+   else
+      inv_rd(3) = 0.0_R4P
+      if (ro(3) < vlo(3) .or. ro(3) > vhi(3)) return
+      t0z = -Z_INF ; t1z = Z_INF
+   endif
+   tmin = max(min(t0x, t1x), max(min(t0y, t1y), min(t0z, t1z)))
+   tmax = min(max(t0x, t1x), min(max(t0y, t1y), max(t0z, t1z)))
+   t_st = max(tmin, t_from)
+   t_ed = min(tmax, t_to)
+   if (t_ed <= t_st + 1.0e-6_R4P) return
+
+   if (vol%jitter) then
+      h64 = ieor(int(px, I8P) * 73856093_I8P, int(py, I8P) * 19349663_I8P)
+      h64 = ieor(h64, ishft(h64, -13_I4P))
+      h64 = mod(abs(h64) * 2654435761_I8P, 2147483647_I8P)
+      hval = int(iand(ieor(h64, ishft(h64, -11_I8P)), 65535_I8P), I4P)
+      jit_f = (real(hval, R4P) + 0.5_R4P) / 65536.0_R4P
+   else
+      jit_f = 0.5_R4P
+   endif
+
+   t = t_st
+   nsteps = int((t_ed - t_st) / step_w, I4P) + 4_I4P
+   st = 0_I4P
+   do while (t < t_ed .and. st < nsteps)
+      st = st + 1_I4P
+      if (st == 1_I4P) then
+         t_next = min(t + jit_f * step_w, t_ed)
+      else
+         t_next = min(t + step_w, t_ed)
+      endif
+      dt = t_next - t
+      if (dt <= 1.0e-7_R4P) exit
+
+      p = ro + (t + 0.5_R4P * dt) * rd
+      fx = (p(1) - vlo(1)) * inv_sp(1)
+      fy = (p(2) - vlo(2)) * inv_sp(2)
+      fz = (p(3) - vlo(3)) * inv_sp(3)
+
+      bx = min(max(int(floor(fx), I4P) / BRICK_SIZE + 1_I4P, 1_I4P), nbx)
+      by = min(max(int(floor(fy), I4P) / BRICK_SIZE + 1_I4P, 1_I4P), nby)
+      bz = min(max(int(floor(fz), I4P) / BRICK_SIZE + 1_I4P, 1_I4P), nbz)
+      if (vol%brick_max(bx, by, bz) < min_vis) then
+         blo_w(1) = vlo(1) + real(bx - 1_I4P, R4P) * bsize_w(1)
+         blo_w(2) = vlo(2) + real(by - 1_I4P, R4P) * bsize_w(2)
+         blo_w(3) = vlo(3) + real(bz - 1_I4P, R4P) * bsize_w(3)
+         bhi_w = blo_w + bsize_w
+         b_ex_x = merge((bhi_w(1) - ro(1)) * inv_rd(1), (blo_w(1) - ro(1)) * inv_rd(1), rd(1) >= 0.0_R4P)
+         b_ex_y = merge((bhi_w(2) - ro(2)) * inv_rd(2), (blo_w(2) - ro(2)) * inv_rd(2), rd(2) >= 0.0_R4P)
+         b_ex_z = merge((bhi_w(3) - ro(3)) * inv_rd(3), (blo_w(3) - ro(3)) * inv_rd(3), rd(3) >= 0.0_R4P)
+         if (abs(rd(1)) <= 1.0e-12_R4P) b_ex_x = Z_INF
+         if (abs(rd(2)) <= 1.0e-12_R4P) b_ex_y = Z_INF
+         if (abs(rd(3)) <= 1.0e-12_R4P) b_ex_z = Z_INF
+         t_skip = min(b_ex_x, min(b_ex_y, b_ex_z))
+         t = max(t_next, min(t_skip + 1.0e-4_R4P * step_w, t_ed))
+         cycle
+      endif
+
+      if (do_cut) then
+         u_c = p(cut_a1) ; v_c = p(cut_a2)
+         r_uv = sqrt(u_c * u_c + v_c * v_c)
+         if (r_uv > 1.0e-6_R4P .and. (u_c * cam_az(1) + v_c * cam_az(2)) > r_uv * cos_cut) then
+            if (.not. cut_bow) then
+               t = t_next ; cycle
+            else
+               ic = min(max(int(floor(fx), I4P) + 1_I4P, 1_I4P), nx)
+               jc = min(max(int(floor(fy), I4P) + 1_I4P, 1_I4P), ny)
+               kc = min(max(int(floor(fz), I4P) + 1_I4P, 1_I4P), nz)
+               if (vol%bow_band(ic, jc, kc)) then
+                  t = t_next ; cycle
+               endif
+            endif
+         endif
+      endif
+
+      fx = fx + 0.5_R4P ; fy = fy + 0.5_R4P ; fz = fz + 0.5_R4P
+      i0 = min(max(int(floor(fx), I4P), 1_I4P), nx) ; i1 = min(i0 + 1_I4P, nx)
+      tx = min(max(fx - real(i0, R4P), 0.0_R4P), 1.0_R4P)
+      j0 = min(max(int(floor(fy), I4P), 1_I4P), ny) ; j1 = min(j0 + 1_I4P, ny)
+      ty = min(max(fy - real(j0, R4P), 0.0_R4P), 1.0_R4P)
+      k0 = min(max(int(floor(fz), I4P), 1_I4P), nz) ; k1 = min(k0 + 1_I4P, nz)
+      tz = min(max(fz - real(k0, R4P), 0.0_R4P), 1.0_R4P)
+
+      s000 = real(iand(int(vol%u8(i0, j0, k0), I4P), 255_I4P), R4P)
+      s100 = real(iand(int(vol%u8(i1, j0, k0), I4P), 255_I4P), R4P)
+      s010 = real(iand(int(vol%u8(i0, j1, k0), I4P), 255_I4P), R4P)
+      s110 = real(iand(int(vol%u8(i1, j1, k0), I4P), 255_I4P), R4P)
+      s001 = real(iand(int(vol%u8(i0, j0, k1), I4P), 255_I4P), R4P)
+      s101 = real(iand(int(vol%u8(i1, j0, k1), I4P), 255_I4P), R4P)
+      s011 = real(iand(int(vol%u8(i0, j1, k1), I4P), 255_I4P), R4P)
+      s111 = real(iand(int(vol%u8(i1, j1, k1), I4P), 255_I4P), R4P)
+      sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
+                               ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
+             tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
+                               ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+
+      lut_i = min(255_I4P, max(0_I4P, nint(sval, I4P)))
+      sig = vol%tf%lut_sigma(lut_i)
+      if (sig > 1.0e-6_R4P) then
+         alpha_s = 1.0_R4P - exp(-sig * dt)
+         c_s = vol%tf%lut_rgb(:, lut_i)
+         if (vol%shade) then
+            ic = min(max(nint(fx, I4P), 1_I4P), nx)
+            jc = min(max(nint(fy, I4P), 1_I4P), ny)
+            kc = min(max(nint(fz, I4P), 1_I4P), nz)
+            im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
+            jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
+            km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
+            gx = real(iand(int(vol%u8(ip, jc, kc), I4P), 255_I4P) - iand(int(vol%u8(im, jc, kc), I4P), 255_I4P), R4P)
+            gy = real(iand(int(vol%u8(ic, jp, kc), I4P), 255_I4P) - iand(int(vol%u8(ic, jm, kc), I4P), 255_I4P), R4P)
+            gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
+            g2 = gx * gx + gy * gy + gz * gz
+            if (g2 > 1.0_R4P) then
+               inv_g = 1.0_R4P / sqrt(g2)
+               gx = gx * inv_g ; gy = gy * inv_g ; gz = gz * inv_g
+               if (-(gx * rd(1) + gy * rd(2) + gz * rd(3)) < 0.0_R4P) then
+                  gx = -gx ; gy = -gy ; gz = -gz
+               endif
+               ndl = max(0.0_R4P, gx * lkey_w(1) + gy * lkey_w(2) + gz * lkey_w(3))
+               hvec = lkey_w - rd
+               hvec = hvec / max(sqrt(hvec(1)*hvec(1) + hvec(2)*hvec(2) + hvec(3)*hvec(3)), 1.0e-20_R4P)
+               ndh = max(0.0_R4P, gx * hvec(1) + gy * hvec(2) + gz * hvec(3))
+               shade_f = vol%ambient + vol%diffuse * ndl
+               if (ndl > 0.0_R4P .and. ndh > 1.0e-3_R4P) then
+                  spec_f = vol%specular * (ndh**vol%shininess)
+               else
+                  spec_f = 0.0_R4P
+               endif
+               c_s = min(1.0_R4P, c_s * shade_f + spec_f)
+            endif
+         endif
+         one_ma = 1.0_R4P - acc_a
+         acc_r = acc_r + one_ma * alpha_s * c_s(1)
+         acc_g = acc_g + one_ma * alpha_s * c_s(2)
+         acc_b = acc_b + one_ma * alpha_s * c_s(3)
+         acc_a = acc_a + one_ma * alpha_s
+         if (acc_a >= 0.995_R4P) exit
+      endif
+      t = t_next
+   enddo
+   endsubroutine raycast_volume_ray
 endmodule foresight_volume_render

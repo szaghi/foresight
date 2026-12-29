@@ -31,12 +31,13 @@ call check_beer_lambert_slab(nfail)
 call check_volume_zero_bleed(nfail)
 call check_volume_cutaway(nfail)
 call check_volume_300_benchmark(nfail)
+call check_translucent_porter_duff(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 8 checks passed.'
+print '(A)', 'foresight_render3d_test: all 9 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -533,6 +534,85 @@ contains
             ' time=', elapsed, 's nonbg=', n_nonbg, ' vcksum=', vcksum
    endif
    endsubroutine check_volume_300_benchmark
+
+   subroutine check_translucent_porter_duff(nfail)
+   !< Verify analytical Porter-Duff alpha blending of nested translucent layers (<= 1/255 error, draw-order
+   !< independent), zero opaque bleed-through, and translucent + volume depth interleaving.
+   integer(I4P), intent(inout) :: nfail
+   type(scene3d_object)        :: sc1, sc2, scv
+   type(isosurface_object)     :: q_near, q_mid_op, q_far
+   type(volume_object)         :: vol
+   type(transfer_function_object) :: tf
+   real(R8P)                   :: vn(3, 4), vm(3, 4), vf(3, 4), nf(3, 4)
+   integer(I4P)                :: tris(3, 2), ios, e_r, e_g, e_b, err_max, err_op, err_ord
+   integer(I4P), allocatable   :: r1(:,:,:), r2(:,:,:), rv(:,:,:)
+   character(len=:), allocatable :: msg
+
+   ! Near red translucent quad (z=2, opacity=0.5), far blue translucent quad (z=1, opacity=0.4),
+   ! opaque green occluder on x < 0 at z=1.5 (strictly between z=2 and z=1)
+   vn(:, 1) = [-1.0_R8P, -1.0_R8P, 2.0_R8P] ; vn(:, 2) = [ 1.0_R8P, -1.0_R8P, 2.0_R8P]
+   vn(:, 3) = [ 1.0_R8P,  1.0_R8P, 2.0_R8P] ; vn(:, 4) = [-1.0_R8P,  1.0_R8P, 2.0_R8P]
+   vm(:, 1) = [-1.0_R8P, -1.0_R8P, 1.5_R8P] ; vm(:, 2) = [ 0.0_R8P, -1.0_R8P, 1.5_R8P]
+   vm(:, 3) = [ 0.0_R8P,  1.0_R8P, 1.5_R8P] ; vm(:, 4) = [-1.0_R8P,  1.0_R8P, 1.5_R8P]
+   vf(:, 1) = [-1.0_R8P, -1.0_R8P, 1.0_R8P] ; vf(:, 2) = [ 1.0_R8P, -1.0_R8P, 1.0_R8P]
+   vf(:, 3) = [ 1.0_R8P,  1.0_R8P, 1.0_R8P] ; vf(:, 4) = [-1.0_R8P,  1.0_R8P, 1.0_R8P]
+   nf = 0.0_R8P ; nf(3, :) = 1.0_R8P
+   tris(:, 1) = [1_I4P, 2_I4P, 3_I4P] ; tris(:, 2) = [1_I4P, 3_I4P, 4_I4P]
+   call q_near%set_mesh(vn, tris, normals=nf)
+   call q_mid_op%set_mesh(vm, tris, normals=nf)
+   call q_far%set_mesh(vf, tris, normals=nf)
+
+   ! Order 1: far first, then near (with pure ambient=1, diffuse=0, specular=0 for exact analytical RGB)
+   call sc1%init(width=128_I4P, height=128_I4P, background='#ffffff', ssao=.false.)
+   call sc1%set_camera([0.0_R8P, 0.0_R8P, 5.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], up=[0.0_R8P, 1.0_R8P, 0.0_R8P], &
+                       orthographic=.true., ortho_scale=1.2_R8P)
+   call sc1%add_isosurface(q_far,    color='#0000ff', ambient=1.0_R8P, diffuse=0.0_R8P, specular=0.0_R8P, opacity=0.4_R8P)
+   call sc1%add_isosurface(q_mid_op, color='#00ff00', ambient=1.0_R8P, diffuse=0.0_R8P, specular=0.0_R8P, opacity=1.0_R8P)
+   call sc1%add_isosurface(q_near,   color='#ff0000', ambient=1.0_R8P, diffuse=0.0_R8P, specular=0.0_R8P, opacity=0.5_R8P)
+   call sc1%render(r1, ios, msg)
+
+   ! Order 2: near first, then far (must match Order 1 bit-identically)
+   call sc2%init(width=128_I4P, height=128_I4P, background='#ffffff', ssao=.false.)
+   call sc2%set_camera([0.0_R8P, 0.0_R8P, 5.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], up=[0.0_R8P, 1.0_R8P, 0.0_R8P], &
+                       orthographic=.true., ortho_scale=1.2_R8P)
+   call sc2%add_isosurface(q_near,   color='#ff0000', ambient=1.0_R8P, diffuse=0.0_R8P, specular=0.0_R8P, opacity=0.5_R8P)
+   call sc2%add_isosurface(q_mid_op, color='#00ff00', ambient=1.0_R8P, diffuse=0.0_R8P, specular=0.0_R8P, opacity=1.0_R8P)
+   call sc2%add_isosurface(q_far,    color='#0000ff', ambient=1.0_R8P, diffuse=0.0_R8P, specular=0.0_R8P, opacity=0.4_R8P)
+   call sc2%render(r2, ios, msg)
+
+   ! Right interior pixel (90, 64): red(0.5) over blue(0.4) over white -> (204, 77, 128)
+   e_r = abs(r1(1, 90, 64) - 204_I4P)
+   e_g = abs(r1(2, 90, 64) - 77_I4P)
+   e_b = abs(r1(3, 90, 64) - 128_I4P)
+   err_max = max(e_r, max(e_g, e_b))
+
+   ! Left interior pixel (38, 64): red(0.5) over opaque green (blue at z=1 occluded!) -> (128, 128, 0)
+   err_op = max(abs(r1(1, 38, 64) - 128_I4P), max(abs(r1(2, 38, 64) - 128_I4P), abs(r1(3, 38, 64))))
+   err_ord = maxval(abs(r1 - r2))
+
+   ! Volume + translucent depth interop: uniform translucent volume slab + translucent quad in front
+   call vol%init(16_I4P, 16_I4P, 16_I4P, [-1.0_R8P, -1.0_R8P, 0.5_R8P], [2.0_R8P/16.0_R8P, 2.0_R8P/16.0_R8P, 1.0_R8P/16.0_R8P])
+   allocate(vol%u8(16, 16, 16)) ; vol%u8 = -1_I1P ! 255
+   call tf%set_extinction(1.0_R8P, palette='magma')
+   tf%lut_rgb(1, :) = 0.0_R4P ; tf%lut_rgb(2, :) = 0.0_R4P ; tf%lut_rgb(3, :) = 1.0_R4P
+   call scv%init(width=64_I4P, height=64_I4P, background='#ffffff', ssao=.false.)
+   call scv%set_camera([0.0_R8P, 0.0_R8P, 5.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], up=[0.0_R8P, 1.0_R8P, 0.0_R8P], &
+                       orthographic=.true., ortho_scale=1.2_R8P)
+   call scv%add_isosurface(q_near, color='#ff0000', ambient=1.0_R8P, diffuse=0.0_R8P, specular=0.0_R8P, opacity=0.5_R8P)
+   call scv%add_volume(vol, tf, sample_step=0.5_R8P, shade=.false., jitter=.false.)
+   call scv%render(rv, ios, msg)
+   ! Center pixel: red(0.5) over blue slab (alpha = 1 - exp(-1) = 0.6321) over white -> R=174, G=47, B=128
+   err_max = max(err_max, max(abs(rv(1, 32, 32) - 174_I4P), max(abs(rv(2, 32, 32) - 47_I4P), abs(rv(3, 32, 32) - 128_I4P))))
+
+   if (ios /= 0_I4P .or. err_max > 1_I4P .or. err_op > 1_I4P .or. err_ord /= 0_I4P) then
+      print '(A,4I6)', 'FAIL check_translucent_porter_duff:', ios, err_max, err_op, err_ord
+      print '(A,3I5,A,3I5,A,3I5)', '  r1(right)=', r1(1:3, 90, 64), ' r1(left)=', r1(1:3, 38, 64), ' rv=', rv(1:3, 32, 32)
+      nfail = nfail + 1_I4P
+   else
+      print '(A,3I4)', '  ok translucent Porter-Duff + opaque occlusion + volume interop: err_pd,err_op,err_ord=', &
+            err_max, err_op, err_ord
+   endif
+   endsubroutine check_translucent_porter_duff
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)

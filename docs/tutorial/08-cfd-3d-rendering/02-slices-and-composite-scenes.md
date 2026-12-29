@@ -11,10 +11,11 @@ shock shells inside one headless 3D scene, then embed it in a `figure_object` wi
 
 `scene3d_object` composites arbitrary mixes of triangle meshes in a single Z-buffered pass:
 
-- **`sc%add_surface(surf, color, ambient, diffuse, specular, shininess)`** — opaque STL (`surface_object`) immersed body.
-- **`sc%add_plane(plane, palette, clim)`** — converts any axis-aligned `mesh_plane` (`slice_field` or
+- **`sc%add_surface(surf, color, ambient, diffuse, specular, shininess, opacity)`** — STL (`surface_object`) immersed body (opaque by default, or alpha-blended when `opacity < 1.0`).
+- **`sc%add_isosurface(iso, ..., opacity)`** — solid or scalar-colored isosurface, optionally translucent via the deterministic per-tile K-buffer (`K = 8` sorted fragments per pixel, depth-interleaved with volume raycasting).
+- **`sc%add_plane(plane, palette, clim, opacity)`** — converts any axis-aligned `mesh_plane` (`slice_field` or
   `slice_unstructured`) into a 3D colored sheet via `plane_to_mesh`.
-- **`sc%add_oblique(oplane, palette, clim)`** — converts any arbitrary oblique cut (`slice_oblique_field` or
+- **`sc%add_oblique(oplane, palette, clim, opacity)`** — converts any arbitrary oblique cut (`slice_oblique_field` or
   `slice_oblique_unstructured`) into a 3D colored sheet via `oblique_to_mesh`.
 - **`sc%embed_in_figure(fig)`** — renders the 3D scene and embeds it directly into a `figure_object` panel so you can
   overlay `plate_colorbar_pill`, titles, and callout annotations.
@@ -35,6 +36,16 @@ Combining a real triangulated CAD body (`body.stl`) with a 3D $Q$-criterion wake
 instant 3D flow topology on the CPU (rendered in `30 ms` at `1280×720` on 8 OpenMP threads):
 
 <Plot name="fig-259-3d-q-wake" png :width="1280" :height="720" />
+
+## Nested Translucent Isosurfaces and Semi-Transparent Slices
+
+Passing `opacity` in `(0, 1)` to `add_isosurface`, `add_surface`, `add_plane`, or `add_oblique` renders layered
+translucent shells in exact front-to-back Porter–Duff order over opaque bodies (draw-order independent, 0 bleed-through
+behind opaque surfaces):
+
+<<< @/examples/snippets/cb_3d_translucent-translucent.f90{fortran}
+
+<Plot name="cb_3d_translucent" png :width="960" :height="640" />
 
 ## Pitfalls
 

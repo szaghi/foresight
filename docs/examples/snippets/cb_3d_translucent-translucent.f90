@@ -1,0 +1,7 @@
+call sc%init(width=960_I4P, height=640_I4P, background='#f8f9fb', ssao=.true., ssaa=.true.)
+call sc%set_camera([4.6_R8P, -4.4_R8P, 2.8_R8P], [0.0_R8P, 0.0_R8P, -0.1_R8P], fov_deg=32.0_R8P)
+call sc%add_plane(pl, palette='magma', clim=[-2.0_R8P, 2.0_R8P], opacity=0.85_R8P)
+call sc%add_isosurface(iso_core,  color='#3a404a', specular=0.45_R8P, opacity=1.0_R8P)
+call sc%add_isosurface(iso_mid,   palette='vik', clim=[-1.5_R8P, 1.5_R8P], specular=0.35_R8P, opacity=0.48_R8P)
+call sc%add_isosurface(iso_outer, color='#2c8ec8', specular=0.50_R8P, opacity=0.22_R8P)
+call sc%save('cb_3d_translucent.png', iostat=ios, iomsg=msg)

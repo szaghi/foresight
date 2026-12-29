@@ -54,12 +54,12 @@ scene {
 | `ssao` | `on\|off [radius R] [strength S]` | Screen-Space Ambient Occlusion |
 | `ssaa` | `on\|off` | 2×2 supersampling anti-aliasing |
 | `camera` | `pos X Y Z focal X Y Z [up X Y Z] [fov DEG] [ortho [SCALE]]` | Perspective or orthographic projection |
-| `surface` / `stl` | `'FILE' [color C] [ambient A] [diffuse D] [specular S] [shininess P]` | Opaque triangulated STL surface |
-| `vtp` | `'FILE' [color C] [palette P] [clim LO HI] [specular S]` | VTK PolyData `.vtp` or `.vtkhdf` |
-| `isosurface` / `iso` | `mesh 'FILE' field 'EXPR' level V [color_field 'E'] [palette P] [clim LO HI] [color C] [specular S]` | Auto-dispatches Marching Cubes (structured/AMR) or Marching Tetrahedra (unstructured) |
-| `boundary` | `mesh 'FILE' [field 'EXPR'] [palette P] [clim LO HI] [color C] [specular S]` | Exterior boundary surface of a 3D unstructured mesh |
-| `slice` | `mesh 'FILE' field 'EXPR' axis x\|y\|z pos P [palette PAL] [clim LO HI]` | Axis-aligned 3D colored sheet (structured & unstructured) |
-| `oblique` | `mesh 'FILE' field 'EXPR' origin X,Y,Z normal NX,NY,NZ [palette PAL] [clim LO HI]` | Arbitrary oblique 3D sheet (structured & unstructured) |
+| `surface` / `stl` | `'FILE' [color C] [ambient A] [diffuse D] [specular S] [shininess P] [opacity A]` | Triangulated STL surface (opaque or translucent) |
+| `vtp` | `'FILE' [color C] [palette P] [clim LO HI] [specular S] [opacity A]` | VTK PolyData `.vtp` or `.vtkhdf` |
+| `isosurface` / `iso` | `mesh 'FILE' field 'EXPR' level V [color_field 'E'] [palette P] [clim LO HI] [color C] [specular S] [opacity A]` | Auto-dispatches Marching Cubes (structured/AMR) or Marching Tetrahedra (unstructured) |
+| `boundary` | `mesh 'FILE' [field 'EXPR'] [palette P] [clim LO HI] [color C] [specular S] [opacity A]` | Exterior boundary surface of a 3D unstructured mesh |
+| `slice` | `mesh 'FILE' field 'EXPR' axis x\|y\|z pos P [palette PAL] [clim LO HI] [opacity A]` | Axis-aligned 3D colored sheet (structured & unstructured) |
+| `oblique` | `mesh 'FILE' field 'EXPR' origin X,Y,Z normal NX,NY,NZ [palette PAL] [clim LO HI] [opacity A]` | Arbitrary oblique 3D sheet (structured & unstructured) |
 | `volume` | `mesh 'FILE' field 'EXPR' [palette PAL] [spacing S] [step DS] [cutaway [ANG]] [linear]` | Direct 3D volume raycasting with Z-buffer interop |
 | `output` / `save` | `'FILE.png'` | Renders and writes standalone PNG |
 
