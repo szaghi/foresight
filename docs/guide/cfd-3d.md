@@ -126,11 +126,23 @@ Build modes in `fobos`:
 
 ## FUNDAL GPU Offload (OpenACC & OpenMP Target)
 
-3D GPU acceleration uses **[FUNDAL](https://github.com/szaghi/FUNDAL)** (`#include "fundal.H"`) with paired OpenACC (`DEV_OAC`) and OpenMP target (`DEV_OMP`) directives in module-level FP32 `*_dev` kernels (`foresight_volume_render_kernels.F90`, managed by `foresight_gpu.F90`):
+3D GPU acceleration uses **[FUNDAL](https://github.com/szaghi/FUNDAL)** (`#include "fundal.H"`) with paired OpenACC (`DEV_OAC`) and OpenMP target (`DEV_OMP`) directives in module-level FP32 `*_dev` kernels (`foresight_volume_render_kernels.F90`, `foresight_render3d_kernels.F90`, `foresight_isosurface_kernels.F90`, managed by `foresight_gpu.F90`):
 
 - **Zero GPU overhead in serial builds**: when neither `DEV_OAC` nor `DEV_OMP` is defined (`foresight-gnu`, `foresight-intel`, `fpm`), FUNDAL compiles in CPU fallback mode with zero CUDA/OpenACC/OpenMP-offload runtime libraries linked.
-- **Persistent GPU buffers across orbits**: `volume_render_item%upload_device()` keeps the quantized 3D volume, 8×8×8 brick-skipping grid, bow-band mask, transfer-function LUTs, and scratch framebuffers resident on device across all frames of `render_orbit`, and releases them automatically via a Fortran `final`izer (`live_allocs = 0`).
+- **Persistent GPU buffers across orbits**: `volume_render_item%upload_device()` and `render3d_gpu_cache` keep quantized volumes, 8×8×8 brick grids, transfer-function LUTs, and G-buffers resident on device across multi-frame `render_orbit` loops, releasing them automatically via Fortran `final`izers (`live_allocs = 0`).
+- **Two-pass atomic-free isosurfaces**: Marching Cubes (`extract_grid_gpu_mc`) and pure-tet Marching Tetrahedra (`extract_tets_gpu_mt`) count active cells/tets in Pass 1, prefix-sum a compact active list, and emit triangles in Pass 2 with zero GPU atomics — guaranteeing exact triangle counts, surface area parity ($\le 3.1 \times 10^{-8}$), and 0 bit differences across runs.
 - **Runtime toggle & synchronization**: set `FORESIGHT_NO_GPU=1` or call `gpu_set_enabled(.false.)` to force CPU execution for bit-level parity checks; call `gpu_sync()` before `system_clock` reads for wait-bracketed GPU timing.
+
+Measured wait-bracketed performance on **NVIDIA GeForce RTX 4070 (`sm_89`, Ada, NVHPC 26.9)** vs `i9-13900KF` CPU (`foresight_gpu_bench`, all checks `<= 1/255` on `100.0000%` of pixels, `0` 2-run diffs, `live_allocs = 0`):
+
+| Kernel (`foresight_gpu_bench`) | CPU 1T | CPU 16T | RTX 4070 OpenACC | RTX 4070 OpenMP-target | Peak speedup | Parity vs CPU |
+| :--- | ---: | ---: | ---: | ---: | ---: | :---: |
+| Volume raycast (`256³`, `1280×720`, 5-band + cutaway) | 2.280 s | 0.220 s | **0.0243 s** | **0.0219 s** | **104× (10.0× vs 16T)** | `100.00% <= 1/255` |
+| Marching Cubes (`160³`, 77,828 tris + scalar) | 0.168 s | 0.177 s | **0.0310 s** | **0.0300 s** | **5.9×** | exact tris, `3.1e-8` area |
+| Deferred shading + SSAO + 3×3 PCF (`1280×720`) | 0.0666 s | 0.0114 s | 0.0276 s | 0.0144 s | **2.4× vs 1T** (PCIe-bound) | `100.00% <= 1/255` |
+| Marching Tetrahedra (`135k` tets, 7,232 tris) | 0.0370 s | 0.0104 s | 0.0362 s | 0.0233 s | PCIe/WLS-bound at 135k | exact tris, `3.3e-9` area |
+
+<Plot name="cb_gpu_speedup" svg :width="740" :height="360" />
 
 Measured scaling on an 8-core / 16-thread CPU (`i9-13900KF`, 64-block $20^3$ 3D mesh + $1280\times 720$ composite volume/isosurface render, `gfortran 16.2.0 -O2 -fopenmp`):
 

@@ -24,6 +24,7 @@ use foresight_mesh_xh5f, only : STEP_LAST, xh5f_object
 use foresight_palette, only : gnuplot_color, palette_object, palette_words
 use foresight_png, only : png_write
 use foresight_render3d_annot, only : axes_box3d_object, draw_scene3d_annotations, scalebar3d_object, triad3d_object
+use foresight_render3d_kernels, only : render3d_gpu_cache, shade_deferred_gpu
 use foresight_surface, only : surface_object
 use foresight_unstructured, only : unstructured_mesh_object
 use foresight_unstructured_ops, only : slice_oblique_unstructured, slice_unstructured
@@ -129,6 +130,7 @@ type :: scene3d_object
    integer(I4P)                    :: n_meshes = 0_I4P
    type(mesh3d_item),  allocatable :: meshes(:)
    type(volume_render_item)        :: vol_item
+   type(render3d_gpu_cache)        :: gpu_cache
    type(axes_box3d_object)         :: axes_box
    type(triad3d_object)            :: triad
    type(scalebar3d_object)         :: scalebar
@@ -208,6 +210,7 @@ contains
 
    self%n_meshes = 0_I4P
    call self%vol_item%free()
+   call self%gpu_cache%release()
    self%axes_box = axes_box3d_object()
    self%triad = triad3d_object()
    self%scalebar = scalebar3d_object()
@@ -551,6 +554,8 @@ contains
    real(R4P)                             :: lr_w(3), lu_w(3), lf_w(3), sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag
    real(R4P)                             :: cpos(3), cr(3), cu(3), cf(3), hw, hh, inv_so, xv_p, yv_p, pw(3)
    real(R4P)                             :: su_f, sv_f, sd_f, sh_slope, sh_bias, sh_f
+   real(R4P),    allocatable             :: mat_props(:,:)
+   logical                               :: shaded_gpu
    real(R4P), parameter                  :: SSAO_ANG(12) = [ &
       0.000_R4P, 0.524_R4P, 1.047_R4P, 1.571_R4P, 2.094_R4P, 2.618_R4P, &
       3.142_R4P, 3.665_R4P, 4.189_R4P, 4.712_R4P, 5.236_R4P, 5.760_R4P]
@@ -756,6 +761,25 @@ contains
       if (.not. allocated(smap)) do_shad = .false.
    endif
    if (.not. allocated(smap)) allocate(smap(1, 1))
+
+   shaded_gpu = .false.
+   if (self%n_meshes > 0_I4P) then
+      allocate(mat_props(5, self%n_meshes))
+      do m = 1_I4P, self%n_meshes
+         mat_props(1, m) = self%meshes(m)%mat%ambient
+         mat_props(2, m) = self%meshes(m)%mat%diffuse
+         mat_props(3, m) = self%meshes(m)%mat%specular
+         mat_props(4, m) = self%meshes(m)%mat%shininess
+         mat_props(5, m) = merge(1.0_R4P, 0.0_R4P, self%meshes(m)%mat%two_sided)
+      enddo
+      call shade_deferred_gpu(self%gpu_cache, w, h, self%n_meshes, sm_n, rgb, zbuf, nbuf, abuf, mbuf, smap, mat_props, &
+                              SSAO_ANG, SSAO_RAD, do_ssao, ao_rad, self%ssao_strength, fy_p, sc_o, inv_fy, inv_so, &
+                              hw, hh, is_ortho, lkey, lfill, lrim, do_shad, self%shadow_bias, self%shadow_strength, &
+                              lr_w, lu_w, lf_w, sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag, cpos, cr, cu, cf, &
+                              shaded_gpu)
+      deallocate(mat_props)
+   endif
+   if (shaded_gpu) return
 
    !$omp parallel do default(none) &
    !$omp shared(w, h, rgb, zbuf, nbuf, abuf, mbuf, self, do_ssao, ao_rad, fy_p, sc_o, inv_fy, inv_so, hw, hh, &

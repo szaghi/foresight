@@ -249,3 +249,8 @@ main = "foresight_batch_test.F90"
 name = "foresight_unstructured_test"
 source-dir = "src/tests"
 main = "foresight_unstructured_test.F90"
+
+[[test]]
+name = "foresight_gpu_bench"
+source-dir = "src/tests"
+main = "foresight_gpu_bench.F90"

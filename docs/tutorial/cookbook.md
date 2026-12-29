@@ -2630,3 +2630,13 @@ physical scale bar directly onto any `scene3d_object` render using `set_axes_box
 <<< @/examples/snippets/cb_3d_annotated-annotate.f90{fortran}
 
 <Plot name="cb_3d_annotated" png :width="960" :height="640" caption="Annotated 3D Taylor-Green Q-criterion isosurface with bounding-box axes, corner XYZ triad, and physical scale bar" />
+
+### FUNDAL GPU vs CPU wall-time benchmark chart
+
+Log-scale clustered bar chart comparing wait-bracketed NVIDIA RTX 4070 (`DEV_OAC` OpenACC and `DEV_OMP` OpenMP-target)
+against 1-thread and 16-thread CPU timings from `foresight_gpu_bench`. See
+[FUNDAL GPU Offload](/guide/cfd-3d#fundal-gpu-offload-openacc-openmp-target).
+
+<<< @/examples/snippets/cb_gpu_speedup.gp{gnuplot}
+
+<Plot name="cb_gpu_speedup" svg :width="740" :height="360" caption="FUNDAL GPU (RTX 4070 OpenACC & OpenMP-target) vs CPU wall-time benchmark" />

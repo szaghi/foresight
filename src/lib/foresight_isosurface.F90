@@ -15,6 +15,8 @@ module foresight_isosurface
 !< - pure-Fortran `.vtp` (VTK XML PolyData) and `.vtkhdf` PolyData export and round-trip import via `VTKFortran`.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use foresight_format, only : int_str
+use foresight_gpu, only : gpu_is_available
+use foresight_isosurface_kernels, only : extract_grid_gpu_mc, extract_tets_gpu_mt
 use foresight_mesh, only : BLOCK_CURVILINEAR, BLOCK_RECTILINEAR, mesh_block, mesh_object
 use foresight_mesh_fields, only : field_expression
 use foresight_surface, only : surface_object
@@ -22,7 +24,7 @@ use foresight_unstructured, only : VTK_HEXAHEDRON, VTK_PYRAMID, VTK_QUAD, VTK_TE
                                    unstructured_mesh_object
 use foresight_unstructured_ops, only : eval_unstructured_field, nodal_gradient
 use foresight_voxel_tables, only : CUBE_EDGE_FLAGS, TRIANGLE_TABLE, VERTEX_OFFSET
-use penf, only : I4P, I8P, R8P
+use penf, only : I4P, I8P, R4P, R8P
 use vtk_fortran, only : vtk_file
 
 implicit none
@@ -258,12 +260,53 @@ contains
    real(R8P), allocatable                         :: x(:), y(:), z(:)     !< Axis coordinates.
    integer(I4P)                                   :: i, j, k              !< Counters.
    character(len=:), allocatable                  :: cname                !< Color name.
+   real(R4P), allocatable                         :: vg(:,:,:), ng(:,:,:), sg(:,:) !< GPU output triangles.
+   integer(I4P)                                   :: n_gpu_tris, t_k, v0  !< GPU triangle counters.
+   logical                                        :: ran_gpu, has_c       !< GPU dispatch flags.
 
    call self%free()
    nx = size(field, 1, kind=I4P)
    ny = size(field, 2, kind=I4P)
    nz = size(field, 3, kind=I4P)
    if (nx < 2_I4P .or. ny < 2_I4P .or. nz < 2_I4P) return
+
+   cname = 'scalar'
+   if (present(color_name)) then
+      if (len_trim(color_name) > 0) cname = trim(color_name)
+   endif
+
+   if (gpu_is_available() .and. .not. present(mask) .and. int(nx, I8P) * int(ny, I8P) * int(nz, I8P) >= 16384_I8P) then
+      has_c = present(color_field)
+      call extract_grid_gpu_mc(field, lo, spacing, level, vg, ng, sg, n_gpu_tris, has_c, color_field, ran_gpu)
+      if (ran_gpu) then
+         self%n_triangles = n_gpu_tris
+         self%n_vertices  = 3_I4P * n_gpu_tris
+         allocate(self%vertices(3, self%n_vertices), self%normals(3, self%n_vertices), self%triangles(3, n_gpu_tris))
+         if (has_c) then
+            allocate(self%scalars(self%n_vertices))
+            self%scalar_name = cname
+         endif
+         do t_k = 1_I4P, n_gpu_tris
+            v0 = 3_I4P * (t_k - 1_I4P)
+            self%vertices(:, v0 + 1_I4P) = real(vg(:, 1, t_k), R8P)
+            self%vertices(:, v0 + 2_I4P) = real(vg(:, 2, t_k), R8P)
+            self%vertices(:, v0 + 3_I4P) = real(vg(:, 3, t_k), R8P)
+            self%normals(:,  v0 + 1_I4P) = real(ng(:, 1, t_k), R8P)
+            self%normals(:,  v0 + 2_I4P) = real(ng(:, 2, t_k), R8P)
+            self%normals(:,  v0 + 3_I4P) = real(ng(:, 3, t_k), R8P)
+            self%triangles(1, t_k) = v0 + 1_I4P
+            self%triangles(2, t_k) = v0 + 2_I4P
+            self%triangles(3, t_k) = v0 + 3_I4P
+            if (has_c) then
+               self%scalars(v0 + 1_I4P) = real(sg(1, t_k), R8P)
+               self%scalars(v0 + 2_I4P) = real(sg(2, t_k), R8P)
+               self%scalars(v0 + 3_I4P) = real(sg(3, t_k), R8P)
+            endif
+         enddo
+         call self%update_bounds()
+         return
+      endif
+   endif
 
    allocate(x(nx), y(ny), z(nz))
    do i = 1_I4P, nx
@@ -1097,6 +1140,10 @@ contains
    real(R8P)                                            :: e1(3), e2(3), fn(3), navg(3)            !< Orientation.
    character(len=:), allocatable                        :: cname                                   !< Color name.
    integer(I8P)                                         :: stride                                  !< Hash key stride.
+   integer(I4P), allocatable                            :: tet_conn(:,:)                           !< Pure-tet connectivity.
+   real(R4P),    allocatable                            :: vg(:,:,:), ng(:,:,:), sg(:,:)           !< GPU output tris.
+   integer(I4P)                                         :: n_gpu_tris, t_k, v0                     !< GPU counters.
+   logical                                              :: all_tets, ran_gpu                       !< GPU flags.
 
    call self%free()
    iostat = 0_I4P
@@ -1125,6 +1172,54 @@ contains
             if (len_trim(color_name) > 0) cname = trim(color_name)
          endif
          if (len_trim(cname) == 0) cname = trim(adjustl(color_expr))
+      endif
+   endif
+
+   ! Fast atomic-free FUNDAL GPU path for pure-tetrahedral meshes
+   if (gpu_is_available() .and. mesh%n_cells >= 2048_I4P) then
+      all_tets = all(mesh%cell_types(1:mesh%n_cells) == VTK_TETRA)
+      if (all_tets) then
+         allocate(tet_conn(4, mesh%n_cells))
+         do c = 1_I4P, mesh%n_cells
+            cs = mesh%cell_start(c)
+            tet_conn(1:4, c) = mesh%conn(cs:cs + 3_I4P)
+         enddo
+         if (has_col) then
+            call extract_tets_gpu_mt(mesh%xyz, tet_conn, fvals, gx, gy, gz, level, vg, ng, sg, n_gpu_tris, &
+                                     .true., cvals, ran_gpu)
+         else
+            call extract_tets_gpu_mt(mesh%xyz, tet_conn, fvals, gx, gy, gz, level, vg, ng, sg, n_gpu_tris, &
+                                     .false., ran_on_gpu=ran_gpu)
+         endif
+         deallocate(tet_conn)
+         if (ran_gpu) then
+            self%n_triangles = n_gpu_tris
+            self%n_vertices  = 3_I4P * n_gpu_tris
+            allocate(self%vertices(3, self%n_vertices), self%normals(3, self%n_vertices), self%triangles(3, n_gpu_tris))
+            if (has_col) then
+               allocate(self%scalars(self%n_vertices))
+               self%scalar_name = cname
+            endif
+            do t_k = 1_I4P, n_gpu_tris
+               v0 = 3_I4P * (t_k - 1_I4P)
+               self%vertices(:, v0 + 1_I4P) = real(vg(:, 1, t_k), R8P)
+               self%vertices(:, v0 + 2_I4P) = real(vg(:, 2, t_k), R8P)
+               self%vertices(:, v0 + 3_I4P) = real(vg(:, 3, t_k), R8P)
+               self%normals(:,  v0 + 1_I4P) = real(ng(:, 1, t_k), R8P)
+               self%normals(:,  v0 + 2_I4P) = real(ng(:, 2, t_k), R8P)
+               self%normals(:,  v0 + 3_I4P) = real(ng(:, 3, t_k), R8P)
+               self%triangles(1, t_k) = v0 + 1_I4P
+               self%triangles(2, t_k) = v0 + 2_I4P
+               self%triangles(3, t_k) = v0 + 3_I4P
+               if (has_col) then
+                  self%scalars(v0 + 1_I4P) = real(sg(1, t_k), R8P)
+                  self%scalars(v0 + 2_I4P) = real(sg(2, t_k), R8P)
+                  self%scalars(v0 + 3_I4P) = real(sg(3, t_k), R8P)
+               endif
+            enddo
+            call self%update_bounds()
+            return
+         endif
       endif
    endif
 
