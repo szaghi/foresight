@@ -272,6 +272,31 @@ symmetry axis:
 | Oblique knife (`45°`) or `rainbow` schlieren | Mirror **`r` (`even`) first**, then apply `optical schlieren` | Computes $(g_x, g_y)$ across the joined plane with exact symmetry |
 | Infinite/finite interferogram | Mirror **`r` (`even`) first**, then apply `optical interferogram` | Preserves continuous carrier phase across $y = 0$ |
 
+## Engine Internals, Execution Model & Physical Boundaries
+
+```mermaid
+flowchart LR
+    M["Structured / AMR / Curvilinear / Unstructured Mesh"] --> EX["Extraction<br/>slice_field · slice_oblique_field<br/>los_field · mpi_insitu_optical"]
+    EX --> MIR["Optional symmetry mirror<br/>plane%mirror (even / odd)"]
+    MIR --> PRE["Pre-conditioning<br/>body_mask · gaussian_blur (reflect)"]
+    PRE --> OPT["Optical preset (pure FP64)<br/>shadowgraph · schlieren · interferogram"]
+    OPT --> POST["Post-stages<br/>gamma · invert · SplitMix64 film_grain · vignette"]
+    POST --> OUT["plate_split / figure_object / backend_png"]
+```
+
+### Numerical & Implementation Details
+
+- **3D-to-2D line-of-sight integration (`los_field` / `foresight_mesh_slice`)**: `plan_los` builds a uniform finest-level 2D grid; each AMR block is integrated along the viewing axis into a thread-local 2D slab (`compute_los_slab`, OpenMP block-parallel) and deterministically upsampled onto the target grid (`add_los_slab`), guaranteeing **0 bit diffs** across OpenMP thread counts. Under MPI (`mpi_insitu_optical`), local LOS slabs reduce across ranks via exact additive `MPI_SUM` before filtering on rank 0.
+- **Exact percentile & Gaussian parity**: `optical_percentile` packs finite unmasked pixels and sorts via `foresight_sort::sort_r8` with linear index interpolation (matching NumPy's `nanpercentile` to $\le 10^{-12}$). `gaussian_blur` applies two separable 1D passes with `rad = nint(4*sigma)` and mirrored index reflection (`d c b a | a b c d | d c b a`), matching `scipy.ndimage.gaussian_filter(..., mode='reflect', truncate=4.0)`.
+- **Compiler-independent grain**: `film_grain` draws two 53-bit uniforms per pixel from a pure 64-bit SplitMix64 generator (`splitmix64_next`) to form zero-mean triangular noise in `[-amplitude, +amplitude]`, producing byte-identical plates across `gfortran`, `ifx`, and `nvfortran`.
+- **Precision & safety**: all procedures in `foresight_optical` are `pure` FP64 (`R8P`), propagate non-finite pixels safely without IEEE traps, and zero masked solid cells before percentile normalization.
+
+### Current Physical & Implementation Boundaries
+
+1. **Paraxial straight-ray (linear-optics) model**: optical observables are computed by integrating $\rho$, $\nabla\rho$, or $\nabla^2\rho$ along straight rays (`los_field`) rather than tracing curved rays through refractive index $n = 1 + K\rho$. Finite beam-deflection caustics and ray crossing in extreme hypersonic density gradients are not modeled.
+2. **Axis-aligned LOS integration**: `los_field` and `mpi_insitu_optical` integrate along coordinate axes `1` ($x$), `2` ($y$), or `3` ($z$); arbitrary oblique viewing-angle line-of-sight integration is not yet implemented (arbitrary oblique *slices* are supported via `slice_oblique_field`).
+3. **CPU-serial 2D filter stage**: while 3D mesh extraction and `los_field` slab integration are OpenMP/MPI parallel, the 2D array filters in `foresight_optical` (`gaussian_blur`, `optical_percentile`, tone mapping) currently execute serially on CPU in FP64.
+
 ## Parameter Tuning Guide
 
 1. **Always mask the immersed body first (`mask=mask`)**: sharp density jumps at solid boundaries dominate the 99th

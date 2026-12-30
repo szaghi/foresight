@@ -48,16 +48,18 @@ to rear keeps the interior cross-section open toward the viewer in every frame:
 
 ## Customizing Transfer Functions (`transfer_function_object`)
 
-- **`tf%set_iris_shock_preset(palette='magma')`** — ready-made 5-band Gaussian opacity ramp tuned for bow shocks on a
-  white background.
-- **`tf%init(palette, unit_distance)` + `tf%set_piecewise(vals, alphas)` + `tf%add_gaussian_band(center, width, peak)`**
-  — build any multi-shell opacity transfer function (e.g. separate shells for bow shock, shear layer, and Mach disk).
-- **`tf%set_extinction(sigma_t)`** — exact Beer–Lambert attenuation for semi-transparent volumetric clouds.
+- **`tf%set_iris_shock_preset(palette='magma', unit_distance=0.06_R8P)`** — ready-made 5-band Gaussian opacity ramp (`0.50..0.90`, `peak=0.75`, `width=0.012`) tuned for bow shocks on a white background.
+- **`tf%init(palette, unit_distance)` + `tf%set_piecewise(knots_x, knots_op)` + `tf%add_gaussian_band(center, peak, width)`** — build any multi-shell opacity transfer function (e.g. separate shells for bow shock, shear layer, and Mach disk; note argument order: normalized `center`, `peak` opacity, Gaussian `width`).
+- **`tf%set_extinction(sigma_max, palette)`** — exact linear Beer–Lambert extinction $\sigma(u_8) = \sigma_{\max}\,u_8/255$ for semi-transparent volumetric clouds.
+
+See [Direct Volume Raycasting internals](/guide/cfd-3d#direct-volume-raycasting-with-z-buffer-interop-and-wedge-cutaway) for the full Beer–Lambert formulation, default lighting parameters, FUNDAL GPU vs. CPU K-buffer execution paths, and engine boundaries.
 
 ## Pitfalls
 
 - **Ray step (`sample_step`):** Default `0.5` voxels balances crisp shock shells and speed; reduce to `0.25` for very
   thin shock sheets (cost scales linearly with `1/sample_step`).
+- **Argument order of `add_gaussian_band`:** The signature is `(center, peak, width)` — passing a narrow width (`0.012`)
+  as the second argument will produce a nearly invisible shell.
 - **Background color choice:** On white backgrounds (`#ffffff`), keep low-density opacity strictly `0.0` below your
   noise floor (`v < 0.12`) so freestream voxels never tint the canvas gray.
 

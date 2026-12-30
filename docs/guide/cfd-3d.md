@@ -1,6 +1,6 @@
 # 3D CFD Extraction and Headless Rendering
 
-`foresight` extracts 3D flow structures directly from block-structured AMR, rectilinear, curvilinear (`mesh_object`), and unstructured 3D meshes (`unstructured_mesh_object`: tetrahedra, hexahedra, wedges, pyramids) and exports them as VTK PolyData (`.vtp` / `.vtkhdf`) or renders them headlessly on the CPU without Python, ParaView, or OpenGL/EGL.
+`foresight` extracts 3D flow structures directly from block-structured AMR, rectilinear, curvilinear (`mesh_object`), and unstructured 3D meshes (`unstructured_mesh_object`: tetrahedra, hexahedra, wedges, pyramids) and exports them as VTK PolyData (`.vtp` / `.vtkhdf`) or renders them headlessly on CPU (OpenMP) or GPU ([FUNDAL](https://github.com/szaghi/FUNDAL) OpenACC / OpenMP-target) without Python, ParaView, or OpenGL/EGL.
 
 ## Marching Cubes and Marching Tetrahedra 3D Isosurfaces
 
@@ -85,11 +85,60 @@ scene {
 
 `transfer_function_object` (`foresight_volume_render`, re-exported by `foresight_render3d` and `foresight`) and `scene3d_object%add_volume` composite translucent 3D scalar volumes directly against the opaque Z-buffer produced by the mesh rasterizer:
 
-- **Piecewise + Gaussian-band transfer functions**: `set_piecewise`, `add_gaussian_band`, `set_iris_shock_preset` (reproducing IRIS's 5-band `magma` shock ramp on white), and `set_extinction` (exact Beer–Lambert extinction).
-- **8×8×8 brick empty-space skipping**: skips freestream bricks via slab intersection and terminates early at $\alpha \ge 0.995$.
-- **Exact Z-buffer termination**: rays stop strictly at `zbuf(px, py) / cos_theta`, guaranteeing zero bleed-through behind opaque STL bodies and $Q$-criterion isosurfaces.
-- **Camera-azimuth wedge cutaway**: opens a configurable wedge (default 90°) toward the camera about the symmetry axis, optionally restricted to `vol%bow_band` so inner wake structures stay whole.
-- **Gradient shading & deterministic jitter**: central-difference 3D volume normals with two-sided Blinn–Phong lighting and thread-independent per-pixel jitter.
+```mermaid
+flowchart LR
+    M["AMR mesh_object / 2D slice"] --> V["volume_object<br/>pool_mesh / revolve_slice<br/>clean_body · blur · to_u8 · bow_band"]
+    V --> I["volume_render_item<br/>u8(nx,ny,nz) + 8×8×8 brick_max<br/>256-entry TF (lut_rgb, lut_sigma)"]
+    I --> D{"Scene mode"}
+    D -->|"Opaque + Volume"| GPU["raycast_volume_composite<br/>FUNDAL GPU (FP32) or OpenMP CPU"]
+    D -->|"Translucent K=8 + Volume"| CPU["render_translucent<br/>CPU OpenMP per-interval raycast_volume_ray"]
+    D -->|"MPI In-Situ"| MPI["mpi_insitu_render3d<br/>O(log P) Z-buf + depth-sorted Porter–Duff"]
+    GPU --> OUT["RGBA + 3D annotations → PNG"]
+    CPU --> OUT
+    MPI --> OUT
+```
+
+### Optical & Shading Formulation
+
+- **Transfer function (`transfer_function_object`)**: 256-entry lookup tables `lut_rgb(3, 0:255)` (sampled from any named `foresight` palette) and opacity `lut_alpha(0:255)`, built via piecewise-linear knots (`set_piecewise`), contour-like Gaussian opacity bands (`add_gaussian_band(center, peak, width)` overlaying $\max(\alpha,\, p\exp(-\tfrac{1}{2}((x-c)/w)^2))$), IRIS's 5-band shock preset (`set_iris_shock_preset`: bands at `0.50, 0.60, 0.70, 0.80, 0.90` with `peak=0.75, width=0.012`), or direct linear Beer–Lambert extinction (`set_extinction`).
+- **Beer–Lambert extinction & front-to-back compositing**:
+  $$\sigma_i = -\frac{\ln(1 - \alpha_i)}{d_{\text{unit}}}, \qquad \alpha_s = 1 - e^{-\sigma\,\Delta t}$$
+  Along each camera ray (perspective or orthographic, midpoint step $\Delta t = \text{sample\_step}\cdot\min(\Delta x, \Delta y, \Delta z)$), trilinearly interpolated `u8` samples accumulate front-to-back via Porter–Duff `OVER`:
+  $$\mathbf{C} \leftarrow \mathbf{C} + (1 - A)\,\alpha_s\,\mathbf{c}_s, \qquad A \leftarrow A + (1 - A)\,\alpha_s$$
+  terminating early once $A \ge 0.995$.
+- **Exact Z-buffer termination**: rays intersect the volume AABB $[v_{\text{lo}}, v_{\text{hi}}]$ safely (zero-component guarded under FP traps) and stop strictly at
+  $$t_{\text{end}} = \min\!\left(t_{\text{exit}},\; \frac{z_{\text{buf}}(p_x, p_y)}{\cos\theta}\right)$$
+  guaranteeing zero bleed-through behind opaque STL bodies, slices, or $Q$-criterion isosurfaces.
+- **8×8×8 brick empty-space skipping**: `volume_render_item%setup` builds a brick max-value grid `brick_max` (`BRICK_SIZE = 8`, padded by `+1` voxel on every face to bound the trilinear footprint). Whenever `brick_max(bx, by, bz) < min_visible_u8`, the ray computes the brick's exact slab exit $t_{\text{skip}}$ and jumps directly past empty space.
+- **Deterministic SplitMix64 ray jitter**: each pixel's first step is offset by a 64-bit SplitMix hash of `(px, py)` (`jit_f * step_w`), eliminating wood-grain slicing artifacts while remaining **100% bit-identical across thread counts and repeated runs**.
+- **Zero-trig camera-azimuth wedge cutaway**: projects sample point $\mathbf{p}$ onto the plane perpendicular to `cutaway_axis` (`1=x, 2=y, 3=z`) and tests $(u_c, v_c)\cdot\hat{\mathbf{a}}_{\text{cam}} > r_{uv}\cos(\theta_{\text{cut}}/2)$ (default `90°`). When `cutaway_bow_only = .true.`, only voxels inside `vol%bow_band` are skipped so interior wake cores stay intact.
+- **Two-sided 3D gradient Blinn–Phong shading**: central-difference gradient of `u8` (oriented toward the viewer $-\mathbf{r}_d$) lit by the scene's upper-right key light.
+
+### Parameters & Defaults (`transfer_function_object`, `volume_render_item`)
+
+| Parameter | Default | Meaning |
+| :--- | :--- | :--- |
+| `unit_distance` | `0.06` | Reference optical length $d_{\text{unit}}$ converting `lut_alpha` to Beer–Lambert extinction $\sigma$ |
+| `sample_step` | `0.5` voxels | Ray-marching step multiplier (clamped $\ge 0.05$; use `0.25` for very thin shocks) |
+| `BRICK_SIZE` | `8` voxels | Empty-space skipping brick size (`brick_max` padded by `+1` voxel for trilinear safety) |
+| `shade` | `.true.` | Enable two-sided central-difference 3D gradient Blinn–Phong shading |
+| `ambient`, `diffuse`, `specular`, `shininess` | `0.50`, `0.55`, `0.12`, `20.0` | Volume Blinn–Phong lighting coefficients (matching IRIS VTK defaults) |
+| `jitter` | `.true.` | Deterministic 64-bit SplitMix per-pixel ray-start jitter |
+| `cutaway`, `cutaway_axis`, `cutaway_angle` | `.false.`, `1` (`x`), `90.0°` | Camera-azimuth wedge cutaway settings |
+| `cutaway_bow_only` | `.true.` (if `bow_band` present) | Restrict cutaway wedge to the detected outer bow-shock shell |
+
+### Execution Paths & Current Engine Boundaries
+
+- **Opaque meshes + volume (CPU or FUNDAL GPU)**: dispatches to `raycast_volume_composite` — running `raycast_volume_composite_dev` in FP32 on GPU (`DEV_OAC` / `DEV_OMP`, with persistent `upload_device()` buffers reused across orbit frames and freed automatically by Fortran `final :: volume_render_item_finalize`) or OpenMP CPU (`default(none)`, `schedule(dynamic, 1)`).
+- **Translucent meshes (`opacity < 1`) + volume**: dispatches to `render_translucent` on CPU OpenMP, collecting up to `K_TRANS = 8` depth-sorted mesh fragments per pixel and invoking `raycast_volume_ray` across every depth interval $[t_{\text{prev}}, t_{\text{frag}}]$ between translucent shells.
+- **Distributed MPI sort-last (`mpi_insitu_render3d`)**: reduces opaque Z-buffers in $O(\log P)$ stages, broadcasts the global `zbuf` to every rank, raycasts each rank's sub-volume via `raycast_volume_ray`, sorts ranks front-to-back by sub-volume centroid depth, and merges via $O(\log P)$ binary-tree Porter–Duff `OVER` ($O(W\cdot H)$ memory/communication per rank).
+
+**Current engine boundaries:**
+1. **Single active `volume_render_item` per `scene3d_object`** (multi-volume scenes require pooling into one grid or compositing across MPI ranks).
+2. **8-bit quantized voxel storage (`u8`)**: compact and fast on GPU/CPU, relying on `volume_object%to_u8` log-compression up front rather than raw FP32 dynamic range inside the ray loop.
+3. **Local gradient shading only**: no volumetric self-shadowing or multiple scattering (the directional shadow map applies to opaque surfaces, not volume extinction).
+4. **Mixed K-buffer translucent meshes + volume runs on CPU OpenMP** (GPU offload accelerates the opaque + volume path).
+5. **MPI sort-last volume compositing assumes convex, non-overlapping rank sub-volumes** whose visibility order is well-defined by centroid depth.
 
 ![Headless 3D shock volume with 5-band magma transfer function, opaque body, and 90-degree wedge cutaway](/examples/cb_volume_shock.png)
 
