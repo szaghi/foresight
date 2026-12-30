@@ -4,6 +4,31 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.28.0] — 2026-12-30
+### Added
+- **render3d**: Add alpha-blended translucent meshes via per-tile K-buffer
+
+- **render3d**: Add orthographic key-light soft shadows with 3x3 PCF
+
+- **render3d**: Add 3D bounding-box axes, XYZ triad gizmo, and scale bar
+
+- **gpu**: Integrate FUNDAL and offload 3D volume raycasting to GPU
+
+- **gpu**: Offload 3D deferred shading and two-pass Marching Cubes/Tets via FUNDAL
+
+- **mpi**: Add zero-copy CPU views, FUNDAL GPU-resident ADAM slicer, and MPI 2D/optical in-situ bridge
+
+- **mpi**: Add sort-last 3D MPI compositing, cadence step helper, and in-situ tutorial
+
+
+### Changed
+- **lib,docs**: Split near-4k LOC modules below 3.5k, update guide docs, and pass full v0.28.0 Gate G4
+
+
+### Documentation
+- **optical**: Add dark-theme PNG companions for themed optical plates
+
+
 ## [0.27.0] — 2026-12-28
 ### Added
 - **figure**: Draw a figure on a device given by the caller
