@@ -111,3 +111,15 @@ OMP_NUM_THREADS=8 mpirun -np 4 bin-mpi/foresight-mpi \
 - Every rank renders its strided subset of frames (`me + 1, n_frames, nprocs`), producing PNGs **byte-for-byte identical** to a serial run.
 - After `MPI_Barrier`, rank 0 writes the complete `frames.txt` manifest and invokes `ffmpeg` for `--encode`.
 - For shared multi-GB XH5F v1 checkpoints, `foresight_mpi_batch:mpi_load_xh5f_shared` opens the file collectively via `HDFor` `mpi_store(comm)` (rank 0 reads & broadcasts HDF5 metadata once; each rank reads its own assigned blocks via independent MPI-IO).
+
+## Temporal Statistics, Welch PSD and Snapshot POD
+
+`foresight_temporal` (re-exported by `foresight`, zero external runtime libraries — no FFTW or LAPACK) performs unsteady statistical and modal post-processing directly on transient checkpoint series or in-memory snapshot arrays:
+
+- **Streaming Chan–Welford statistics (`temporal_stats_object`, `temporal_stats_series`)**: computes time-mean, RMS, full symmetric Reynolds stress tensor $(\overline{u'u'}, \overline{v'v'}, \overline{w'w'}, \overline{u'v'}, \overline{u'w'}, \overline{v'w'})$, and turbulent kinetic energy $k = \frac{1}{2}(\overline{u'u'} + \overline{v'v'} + \overline{w'w'})$ in a single streaming pass with $O(N_{\text{dof}})$ memory — immune to catastrophic cancellation even under $10^6$ DC offsets. `temporal_stats_series` streams XH5F or VTK checkpoints discovered via `discover_checkpoints` directly into `mesh_plane` outputs.
+- **Pure-Fortran FFT & Welch PSD (`fft_1d`, `welch_psd`)**: $O(N\log N)$ 1D complex FFT using iterative radix-2 Cooley–Tukey for $N = 2^m$ and exact Bluestein chirp-$z$ convolution for arbitrary $N \ge 1$ (including primes), plus Welch's overlapped windowed (`hann`, `hamming`, `blackman`, `rect`) one-sided Power Spectral Density $S_{xx}(f)$ satisfying Parseval variance conservation.
+- **Weighted Sirovich Snapshot POD (`pod_result_object`, `pod_snapshots`)**: constructs the weighted $M \times M$ snapshot correlation matrix $C_{ij} = \langle \mathbf{u}'(t_i), \mathbf{u}'(t_j)\rangle_W$ in OpenMP, solves the symmetric eigenproblem via pure-Fortran cyclic Jacobi with modified Gram–Schmidt $W$-reorthogonalization ($\|\Phi^T W \Phi - I\|_\infty \le 10^{-13}$), and exports spatial modes directly to `mesh_plane` (`mode_to_plane`), `volume_object` (`mode_to_volume`), or VTK `.vti`/`.vtkhdf` (`write_mode_vtk`).
+
+<Plot name="cb_temporal_pod_psd" png dark :width="1080" :height="680" />
+
+<<< @/examples/snippets/cb_temporal_pod_psd-temporal.f90{fortran}

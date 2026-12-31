@@ -2692,3 +2692,13 @@ and FUNDAL GPU. See [Direct 3D Volume Raycasting](./08-cfd-3d-rendering/03-volum
 <<< @/examples/snippets/cb_3d_vol_shadows-vol_shadows.f90{fortran}
 
 <Plot name="cb_3d_vol_shadows" png :width="960" :height="640" caption="Volumetric self-shadowing, opaque sphere shadow tunnel, and Henyey-Greenstein forward scattering on a turbulent plume" />
+
+### Sirovich snapshot POD and Welch PSD of an unsteady wake
+
+Extract $W$-orthonormal POD spatial modes, modal energy spectrum, and Welch one-sided Power Spectral Density $S_{xx}(f)$
+from an unsteady shedding wake in pure Fortran with zero external linear-algebra or FFT libraries. See
+[Temporal Statistics, Welch PSD and Snapshot POD](/guide/animations#temporal-statistics-welch-psd-and-snapshot-pod).
+
+<<< @/examples/snippets/cb_temporal_pod_psd-temporal.f90{fortran}
+
+<Plot name="cb_temporal_pod_psd" png dark :width="1080" :height="680" caption="Sirovich snapshot POD spatial modes, cumulative modal energy, and Welch PSD of a synthetic von Karman wake" />
