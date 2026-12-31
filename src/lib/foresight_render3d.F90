@@ -15,6 +15,7 @@ module foresight_render3d
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use foresight_figure, only : figure_object
 use foresight_format, only : int_str, real_from_decimal
+use foresight_gpu, only : gpu_is_available
 use foresight_io_vtk, only : is_unstructured_vtk, is_vtk_file, read_vtk, read_vtk_unstructured
 use foresight_isosurface, only : isosurface_object
 use foresight_mesh, only : mesh_object
@@ -26,7 +27,7 @@ use foresight_optical_ray, only : optical_ray_result, optical_ray_spec, optical_
 use foresight_palette, only : gnuplot_color, palette_object, palette_words
 use foresight_png, only : png_write
 use foresight_render3d_annot, only : axes_box3d_object, draw_scene3d_annotations, scalebar3d_object, triad3d_object
-use foresight_render3d_kernels, only : render3d_gpu_cache, shade_deferred_gpu
+use foresight_render3d_kernels, only : render3d_gpu_cache, render_opaque_gpu, shade_deferred_gpu
 use foresight_surface, only : surface_object
 use foresight_unstructured, only : unstructured_mesh_object
 use foresight_unstructured_ops, only : slice_oblique_unstructured, slice_unstructured
@@ -53,7 +54,8 @@ public :: scene3d_object
 public :: transfer_function_object
 public :: triad3d_object
 
-integer(I4P), parameter :: TILE_SIZE = 32_I4P !< Screen tile size in pixels (L1-cache resident).
+integer(I4P), parameter :: TILE_SIZE     = 32_I4P !< Screen tile size in pixels (L1-cache resident on CPU).
+integer(I4P), parameter :: GPU_TILE_SIZE = 16_I4P !< Fine tile bin size in pixels on GPU (L1-resident bins).
 integer(I4P), parameter :: K_TRANS   = 8_I4P  !< Max depth-sorted translucent fragments per pixel (per-tile K-buffer).
 real(R8P),    parameter :: PI_R8     = acos(-1.0_R8P)
 real(R4P),    parameter :: Z_INF     = 1.0e30_R4P !< Empty Z-buffer sentinel.
@@ -618,7 +620,7 @@ contains
    real(R4P),    allocatable             :: nbuf(:,:,:), abuf(:,:,:) !< View-space normals & albedo G-buffer.
    integer(I4P), allocatable             :: mbuf(:,:) !< Material index per pixel (0 = bg).
    integer(I4P), allocatable             :: tile_cnt(:), tile_off(:), tile_cur(:), tile_tris(:) !< Tile bins.
-   integer(I4P)                          :: ntx, nty, ntiles, it, tx, ty, tid, k, n_est !< Tile dims.
+   integer(I4P)                          :: ntx, nty, ntiles, it, tx, ty, tid, k, n_est, ts !< Tile dims.
    integer(I4P)                          :: px, py, x0, x1, y0, y1, m, t0, t1, t_idx !< Loop vars.
    integer(I4P)                          :: bx0, bx1, by0, by1, lx, ly, mid !< Local raster vars.
    real(R4P)                             :: tz(TILE_SIZE, TILE_SIZE), tn(3, TILE_SIZE, TILE_SIZE)
@@ -631,13 +633,16 @@ contains
    real(R4P)                             :: ndl1, ndl2, ndh, rim, ao, amb, dif, spc, shi, spec_v, r_c, g_c, b_c
    integer(I4P)                          :: lut_i, i_m, s_k, sx_o, sy_o
    real(R4P)                             :: z0_s, z_s, dz_s, rad_px, ang_off, rr_s, ox, oy, occ, range_w
-   logical                               :: is_ortho, do_ssao, do_shad, need_smap
+   logical                               :: is_ortho, do_ssao, do_shad, need_smap, need_smap_host
    real(R4P),    allocatable             :: smap(:,:)
    integer(I4P)                          :: sm_n, pcf_dx, pcf_dy, sm_ix, sm_iy, sm_vis
+   integer(I4P)                          :: sm_ntx, sm_ntiles, sm_ntri, sm_n_ttris, n_ttris
    real(R4P)                             :: lr_w(3), lu_w(3), lf_w(3), sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag
    real(R4P)                             :: cpos(3), cr(3), cu(3), cf(3), hw, hh, inv_so, xv_p, yv_p, pw(3)
    real(R4P)                             :: su_f, sv_f, sd_f, sh_slope, sh_bias, sh_f
-   real(R4P),    allocatable             :: mat_props(:,:)
+   real(R4P),    allocatable             :: mat_props(:,:), mat_col(:,:), mat_clim(:,:), mat_lut(:,:,:)
+   integer(I4P), allocatable             :: mat_usesc(:), sm_toff(:), sm_ttris(:)
+   real(R4P),    allocatable             :: tri_xy(:,:), tri_attr(:,:), sm_tri(:,:)
    logical                               :: shaded_gpu
    real(R4P), parameter                  :: SSAO_ANG(12) = [ &
       0.000_R4P, 0.524_R4P, 1.047_R4P, 1.571_R4P, 2.094_R4P, 2.618_R4P, &
@@ -647,7 +652,9 @@ contains
       0.35_R4P, 0.65_R4P, 0.90_R4P, 0.45_R4P, 0.75_R4P, 0.95_R4P]
 
    call self%camera%compute_basis()
-   allocate(rgb(3, w, h), zbuf(w, h), nbuf(3, w, h), abuf(3, w, h), mbuf(w, h))
+   self%gpu_cache%has_dev_frame = .false.
+   self%gpu_cache%has_dev_smap  = .false.
+   allocate(rgb(3, w, h), zbuf(w, h))
    bg = self%background
    is_ortho = self%camera%orthographic
    do_ssao = self%ssao
@@ -655,32 +662,51 @@ contains
    sc_o = real(0.5_R8P * real(h, R8P) / max(self%camera%eff_ortho, 1.0e-12_R8P), R4P)
    inv_fy = 1.0_R4P / max(fy_p, 1.0e-12_R4P)
 
-   !$omp parallel do default(none) shared(w, h, rgb, zbuf, mbuf, bg) private(px, py) schedule(static)
-   do py = 1_I4P, h
-      do px = 1_I4P, w
-         rgb(1, px, py) = bg(1)
-         rgb(2, px, py) = bg(2)
-         rgb(3, px, py) = bg(3)
-         zbuf(px, py) = Z_INF
-         mbuf(px, py) = 0_I4P
+   if (self%n_meshes < 1_I4P) then
+      !$omp parallel do default(none) shared(w, h, rgb, zbuf, bg) private(px, py) schedule(static)
+      do py = 1_I4P, h
+         do px = 1_I4P, w
+            rgb(1, px, py) = bg(1) ; rgb(2, px, py) = bg(2) ; rgb(3, px, py) = bg(3)
+            zbuf(px, py) = Z_INF
+         enddo
       enddo
-   enddo
-   !$omp end parallel do
-
-   if (self%n_meshes < 1_I4P) return
+      !$omp end parallel do
+      return
+   endif
 
    ! 1. Project & near-clip all triangles into compact SoA
-   ntx = (w + TILE_SIZE - 1_I4P) / TILE_SIZE
-   nty = (h + TILE_SIZE - 1_I4P) / TILE_SIZE
+   ts = merge(GPU_TILE_SIZE, TILE_SIZE, gpu_is_available())
+   ntx = (w + ts - 1_I4P) / ts
+   nty = (h + ts - 1_I4P) / ts
    ntiles = ntx * nty
    n_est = 0_I4P
    do m = 1_I4P, self%n_meshes
       if (self%meshes(m)%mat%opacity >= 0.999_R4P) n_est = n_est + self%meshes(m)%n_triangles
    enddo
-   if (n_est < 1_I4P) return
+   if (n_est < 1_I4P) then
+      !$omp parallel do default(none) shared(w, h, rgb, zbuf, bg) private(px, py) schedule(static)
+      do py = 1_I4P, h
+         do px = 1_I4P, w
+            rgb(1, px, py) = bg(1) ; rgb(2, px, py) = bg(2) ; rgb(3, px, py) = bg(3)
+            zbuf(px, py) = Z_INF
+         enddo
+      enddo
+      !$omp end parallel do
+      return
+   endif
 
-   call project_scene_triangles(self, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only=.false.)
-   if (pt%n < 1_I4P) return
+   call project_scene_triangles(self, w, h, ts, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only=.false.)
+   if (pt%n < 1_I4P) then
+      !$omp parallel do default(none) shared(w, h, rgb, zbuf, bg) private(px, py) schedule(static)
+      do py = 1_I4P, h
+         do px = 1_I4P, w
+            rgb(1, px, py) = bg(1) ; rgb(2, px, py) = bg(2) ; rgb(3, px, py) = bg(3)
+            zbuf(px, py) = Z_INF
+         enddo
+      enddo
+      !$omp end parallel do
+      return
+   endif
    if (self%ssao_radius > 0.0_R4P) ao_rad = self%ssao_radius
 
    ! 2. Deterministic tile binning (ascending triangle index order)
@@ -699,7 +725,8 @@ contains
       tile_off(tid + 1_I4P) = tile_off(tid) + tile_cnt(tid)
       tile_cur(tid) = tile_off(tid)
    enddo
-   allocate(tile_tris(max(tile_off(ntiles + 1_I4P) - 1_I4P, 1_I4P)))
+   n_ttris = tile_off(ntiles + 1_I4P) - 1_I4P
+   allocate(tile_tris(max(n_ttris, 1_I4P)))
    do it = 1_I4P, pt%n
       do ty = pt%ty0(it), pt%ty1(it)
          do tx = pt%tx0(it), pt%tx1(it)
@@ -710,7 +737,120 @@ contains
       enddo
    enddo
 
-   ! 3. OpenMP-parallel tile rasterization into G-buffer (disjoint 32x32 tiles -> zero races, bit-identical)
+   ! Studio view-space lights & shadow-map setup (shared by GPU and CPU paths)
+   cpos = real(self%camera%position, R4P)
+   cr = real(self%camera%right, R4P) ; cu = real(self%camera%cam_up, R4P) ; cf = real(self%camera%forward, R4P)
+   if (self%custom_light) then
+      lkey = [dot_product(self%custom_light_dir, cr), dot_product(self%custom_light_dir, cu), &
+              dot_product(self%custom_light_dir, cf)]
+      lkey = lkey / max(sqrt(sum(lkey * lkey)), 1.0e-20_R4P)
+   else
+      lkey = [ 0.42_R4P,  0.55_R4P, -0.72_R4P]
+      lkey = lkey / sqrt(sum(lkey * lkey))
+   endif
+   lfill = [-0.65_R4P, -0.25_R4P, -0.72_R4P]
+   lfill = lfill / sqrt(sum(lfill * lfill))
+   lrim  = [ 0.00_R4P,  0.70_R4P,  0.71_R4P]
+   lrim  = lrim / sqrt(sum(lrim * lrim))
+
+   hw = 0.5_R4P * real(w, R4P) ; hh = 0.5_R4P * real(h, R4P)
+   inv_so = 1.0_R4P / max(sc_o, 1.0e-12_R4P)
+   do_shad = self%shadows .and. self%shadow_strength > 1.0e-5_R4P
+   self%has_last_smap = .false.
+   if (allocated(self%last_smap)) deallocate(self%last_smap)
+   sm_n = 1_I4P ; sm_umin = 0.0_R4P ; sm_vmin = 0.0_R4P ; sm_inv_s = 1.0_R4P ; sm_tex_w = 0.0_R4P ; sm_diag = 1.0_R4P
+   lr_w = 0.0_R4P ; lu_w = 0.0_R4P ; lf_w = 0.0_R4P
+   need_smap_host = .false.
+   if (allocated(self%volumes)) then
+      if (self%n_volumes > 0_I4P) need_smap_host = any(self%volumes(1:self%n_volumes)%vol_shadows)
+   endif
+   need_smap = do_shad .or. need_smap_host
+
+   ! 2b. Full GPU path: rasterize tiles + optional shadow map + deferred shade entirely on device
+   shaded_gpu = .false.
+   if (gpu_is_available() .and. self%n_meshes > 0_I4P) then
+      allocate(tri_xy(7, pt%n), tri_attr(15, pt%n))
+      !$omp parallel do default(none) shared(pt, tri_xy, tri_attr) private(it) schedule(static)
+      do it = 1_I4P, pt%n
+         tri_xy(1, it) = pt%sx0(it)      ; tri_xy(2, it) = pt%sy0(it)
+         tri_xy(3, it) = pt%sx1(it)      ; tri_xy(4, it) = pt%sy1(it)
+         tri_xy(5, it) = pt%sx2(it)      ; tri_xy(6, it) = pt%sy2(it)
+         tri_xy(7, it) = pt%inv_area(it)
+         tri_attr(1, it)  = pt%iz0(it) ; tri_attr(2, it)  = pt%iz1(it) ; tri_attr(3, it)  = pt%iz2(it)
+         tri_attr(4, it)  = pt%n0x(it) ; tri_attr(5, it)  = pt%n0y(it) ; tri_attr(6, it)  = pt%n0z(it)
+         tri_attr(7, it)  = pt%n1x(it) ; tri_attr(8, it)  = pt%n1y(it) ; tri_attr(9, it)  = pt%n1z(it)
+         tri_attr(10, it) = pt%n2x(it) ; tri_attr(11, it) = pt%n2y(it) ; tri_attr(12, it) = pt%n2z(it)
+         tri_attr(13, it) = pt%s0(it)  ; tri_attr(14, it) = pt%s1(it)  ; tri_attr(15, it) = pt%s2(it)
+      enddo
+      !$omp end parallel do
+
+      allocate(mat_props(5, self%n_meshes), mat_col(3, self%n_meshes), mat_clim(2, self%n_meshes), &
+               mat_usesc(self%n_meshes), mat_lut(3, 256, self%n_meshes))
+      do m = 1_I4P, self%n_meshes
+         mat_props(1, m) = self%meshes(m)%mat%ambient
+         mat_props(2, m) = self%meshes(m)%mat%diffuse
+         mat_props(3, m) = self%meshes(m)%mat%specular
+         mat_props(4, m) = self%meshes(m)%mat%shininess
+         mat_props(5, m) = merge(1.0_R4P, 0.0_R4P, self%meshes(m)%mat%two_sided)
+         mat_col(:, m)   = self%meshes(m)%mat%color
+         mat_clim(:, m)  = self%meshes(m)%mat%clim
+         mat_usesc(m)    = merge(1_I4P, 0_I4P, self%meshes(m)%mat%use_scalar)
+         mat_lut(:, 1:256, m) = self%meshes(m)%mat%lut(:, 0:255)
+      enddo
+
+      sm_ntx = 1_I4P ; sm_ntiles = 1_I4P ; sm_ntri = 0_I4P ; sm_n_ttris = 0_I4P
+      if (need_smap) then
+         sm_n = self%shadow_size
+         call project_shadow_map_tiles(self, lkey, sm_n, ts, sm_ntx, sm_ntiles, sm_ntri, sm_n_ttris, &
+                                       sm_tri, sm_toff, sm_ttris, lr_w, lu_w, lf_w, sm_umin, sm_vmin, &
+                                       sm_inv_s, sm_tex_w, sm_diag)
+      endif
+      if (.not. allocated(sm_tri))   allocate(sm_tri(10, 1))
+      if (.not. allocated(sm_toff))  allocate(sm_toff(2))
+      if (.not. allocated(sm_ttris)) allocate(sm_ttris(1))
+      if (need_smap_host .and. sm_ntri > 0_I4P) then
+         allocate(smap(sm_n, sm_n))
+      else
+         allocate(smap(1, 1))
+      endif
+
+      call render_opaque_gpu(self%gpu_cache, w, h, ts, ntx, ntiles, pt%n, n_ttris, self%n_meshes, bg, &
+                             tri_xy, tri_attr, pt%mat_id(1:pt%n), tile_off, tile_tris, &
+                             mat_props, mat_col, mat_clim, mat_usesc, mat_lut, &
+                             need_smap, sm_n, ts, sm_ntx, sm_ntiles, sm_ntri, sm_n_ttris, sm_tri, sm_toff, sm_ttris, &
+                             need_smap_host .and. sm_ntri > 0_I4P, smap, &
+                             SSAO_ANG, SSAO_RAD, do_ssao, ao_rad, self%ssao_strength, fy_p, sc_o, inv_fy, inv_so, &
+                             hw, hh, is_ortho, lkey, lfill, lrim, do_shad, self%shadow_bias, self%shadow_strength, &
+                             lr_w, lu_w, lf_w, sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag, cpos, cr, cu, cf, &
+                             rgb, zbuf, shaded_gpu)
+      if (shaded_gpu) then
+         if (need_smap .and. sm_ntri > 0_I4P) then
+            self%last_sm_lr = lr_w ; self%last_sm_lu = lu_w ; self%last_sm_lf = lf_w
+            self%last_sm_umin = sm_umin ; self%last_sm_vmin = sm_vmin ; self%last_sm_inv_s = sm_inv_s
+            self%last_sm_bias = max(self%shadow_bias * sm_diag, 1.5_R4P * sm_tex_w)
+            if (need_smap_host) then
+               allocate(self%last_smap(sm_n, sm_n))
+               self%last_smap = smap
+               self%has_last_smap = .true.
+            endif
+         endif
+         return
+      endif
+      if (allocated(smap)) deallocate(smap)
+      deallocate(tri_xy, tri_attr, mat_props, mat_col, mat_clim, mat_usesc, mat_lut)
+   endif
+
+   ! 3. OpenMP-parallel CPU tile rasterization into G-buffer (disjoint 32x32 tiles -> zero races, bit-identical)
+   allocate(nbuf(3, w, h), abuf(3, w, h), mbuf(w, h))
+   !$omp parallel do default(none) shared(w, h, rgb, zbuf, mbuf, bg) private(px, py) schedule(static)
+   do py = 1_I4P, h
+      do px = 1_I4P, w
+         rgb(1, px, py) = bg(1) ; rgb(2, px, py) = bg(2) ; rgb(3, px, py) = bg(3)
+         zbuf(px, py) = Z_INF
+         mbuf(px, py) = 0_I4P
+      enddo
+   enddo
+   !$omp end parallel do
    !$omp parallel do default(none) &
    !$omp shared(ntiles, ntx, w, h, tile_off, tile_tris, pt, self, is_ortho, zbuf, nbuf, abuf, mbuf) &
    !$omp private(tid, tx, ty, x0, x1, y0, y1, tz, tn, ta, tm, t0, t1, k, t_idx, &
@@ -822,34 +962,7 @@ contains
    enddo
    !$omp end parallel do
 
-   ! 4. Deferred Blinn-Phong studio lighting + deterministic SSAO + optional 3x3 PCF shadows (parallel over rows)
-   ! View-space lights (camera looks along +z_view, viewer direction V = -ray ~ (0, 0, -1))
-   cpos = real(self%camera%position, R4P)
-   cr = real(self%camera%right, R4P) ; cu = real(self%camera%cam_up, R4P) ; cf = real(self%camera%forward, R4P)
-   if (self%custom_light) then
-      lkey = [dot_product(self%custom_light_dir, cr), dot_product(self%custom_light_dir, cu), &
-              dot_product(self%custom_light_dir, cf)]
-      lkey = lkey / max(sqrt(sum(lkey * lkey)), 1.0e-20_R4P)
-   else
-      lkey = [ 0.42_R4P,  0.55_R4P, -0.72_R4P]
-      lkey = lkey / sqrt(sum(lkey * lkey))
-   endif
-   lfill = [-0.65_R4P, -0.25_R4P, -0.72_R4P]
-   lfill = lfill / sqrt(sum(lfill * lfill))
-   lrim  = [ 0.00_R4P,  0.70_R4P,  0.71_R4P]
-   lrim  = lrim / sqrt(sum(lrim * lrim))
-
-   hw = 0.5_R4P * real(w, R4P) ; hh = 0.5_R4P * real(h, R4P)
-   inv_so = 1.0_R4P / max(sc_o, 1.0e-12_R4P)
-   do_shad = self%shadows .and. self%shadow_strength > 1.0e-5_R4P
-   self%has_last_smap = .false.
-   if (allocated(self%last_smap)) deallocate(self%last_smap)
-   sm_n = 1_I4P ; sm_umin = 0.0_R4P ; sm_vmin = 0.0_R4P ; sm_inv_s = 1.0_R4P ; sm_tex_w = 0.0_R4P ; sm_diag = 1.0_R4P
-   lr_w = 0.0_R4P ; lu_w = 0.0_R4P ; lf_w = 0.0_R4P
-   need_smap = do_shad
-   if (.not. need_smap .and. allocated(self%volumes)) then
-      if (self%n_volumes > 0_I4P) need_smap = any(self%volumes(1:self%n_volumes)%vol_shadows)
-   endif
+   ! 4. Deferred Blinn-Phong studio lighting + deterministic SSAO + optional 3x3 PCF shadows (CPU path)
    if (need_smap) then
       sm_n = self%shadow_size
       call build_shadow_map(self, lkey, sm_n, smap, lr_w, lu_w, lf_w, sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag)
@@ -865,25 +978,6 @@ contains
       endif
    endif
    if (.not. allocated(smap)) allocate(smap(1, 1))
-
-   shaded_gpu = .false.
-   if (self%n_meshes > 0_I4P) then
-      allocate(mat_props(5, self%n_meshes))
-      do m = 1_I4P, self%n_meshes
-         mat_props(1, m) = self%meshes(m)%mat%ambient
-         mat_props(2, m) = self%meshes(m)%mat%diffuse
-         mat_props(3, m) = self%meshes(m)%mat%specular
-         mat_props(4, m) = self%meshes(m)%mat%shininess
-         mat_props(5, m) = merge(1.0_R4P, 0.0_R4P, self%meshes(m)%mat%two_sided)
-      enddo
-      call shade_deferred_gpu(self%gpu_cache, w, h, self%n_meshes, sm_n, rgb, zbuf, nbuf, abuf, mbuf, smap, mat_props, &
-                              SSAO_ANG, SSAO_RAD, do_ssao, ao_rad, self%ssao_strength, fy_p, sc_o, inv_fy, inv_so, &
-                              hw, hh, is_ortho, lkey, lfill, lrim, do_shad, self%shadow_bias, self%shadow_strength, &
-                              lr_w, lu_w, lf_w, sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag, cpos, cr, cu, cf, &
-                              shaded_gpu)
-      deallocate(mat_props)
-   endif
-   if (shaded_gpu) return
 
    !$omp parallel do default(none) &
    !$omp shared(w, h, rgb, zbuf, nbuf, abuf, mbuf, self, do_ssao, ao_rad, fy_p, sc_o, inv_fy, inv_so, hw, hh, &
@@ -1003,21 +1097,26 @@ contains
    !$omp end parallel do
    endsubroutine render_opaque
 
-   subroutine build_shadow_map(scene, lkey_v, sm_n, smap, lr_w, lu_w, lf_w, umin, vmin, inv_s, tex_w, diag_w)
-   !< Rasterize all opaque scene meshes into an orthographic `sm_n x sm_n` key-light depth map (OpenMP tile-deterministic).
-   type(scene3d_object),   intent(in)  :: scene
-   real(R4P),              intent(in)  :: lkey_v(3)
-   integer(I4P),           intent(in)  :: sm_n
-   real(R4P), allocatable, intent(out) :: smap(:,:)
-   real(R4P),              intent(out) :: lr_w(3), lu_w(3), lf_w(3), umin, vmin, inv_s, tex_w, diag_w
-   real(R8P)                           :: l_to(3), lf8(3), lr8(3), lu8(3), nrm
-   real(R4P)                           :: umax, vmax, dmin, dmax, span, pad
-   real(R4P), allocatable              :: u0(:), v0(:), u1(:), v1(:), u2(:), v2(:), d0(:), d1(:), d2(:), inv_a(:)
-   real(R4P), allocatable              :: vu(:), vv(:), vd(:), tz(:,:)
-   integer(I4P), allocatable           :: tx0(:), tx1(:), ty0(:), ty1(:), tcnt(:), toff(:), tcur(:), ttris(:)
-   integer(I4P)                        :: m, nv, nt, ntot, ntri, iv, t, i1, i2, i3, ntx, nty, ntiles, tid, tx, ty
-   integer(I4P)                        :: x0, x1, y0, y1, t0, t1, k, idx, bx0, bx1, by0, by1, px, py, lx, ly
-   real(R4P)                           :: sx0, sy0, sx1, sy1, sx2, sy2, dd0, dd1, dd2, area, tmp, px_c, py_c, w0, w1, w2, dv
+   subroutine project_shadow_map_tiles(scene, lkey_v, sm_n, tile_sz, ntx, ntiles, ntri, n_ttris, sm_tri, toff, ttris, &
+                                       lr_w, lu_w, lf_w, umin, vmin, inv_s, tex_w, diag_w)
+   !< Project all opaque scene triangles into orthographic key-light space and bin into deterministic tiles.
+   type(scene3d_object),      intent(in)  :: scene
+   real(R4P),                 intent(in)  :: lkey_v(3)
+   integer(I4P),              intent(in)  :: sm_n, tile_sz
+   integer(I4P),              intent(out) :: ntx, ntiles, ntri, n_ttris
+   real(R4P),    allocatable, intent(out) :: sm_tri(:,:)
+   integer(I4P), allocatable, intent(out) :: toff(:), ttris(:)
+   real(R4P),                 intent(out) :: lr_w(3), lu_w(3), lf_w(3), umin, vmin, inv_s, tex_w, diag_w
+   real(R8P)                              :: l_to(3), lf8(3), lr8(3), lu8(3), nrm
+   real(R4P)                              :: umax, vmax, dmin, dmax, span, pad
+   real(R4P),    allocatable              :: vu(:), vv(:), vd(:)
+   integer(I4P), allocatable              :: tx0(:), tx1(:), ty0(:), ty1(:), tcnt(:), tcur(:)
+   integer(I4P)                           :: m, nv, nt, ntot, iv, t, i1, i2, i3, nty, tid, tx, ty, k
+   real(R4P)                              :: sx0, sy0, sx1, sy1, sx2, sy2, dd0, dd1, dd2, area, tmp
+
+   ntx = 1_I4P ; ntiles = 1_I4P ; ntri = 0_I4P ; n_ttris = 0_I4P
+   lr_w = 0.0_R4P ; lu_w = 0.0_R4P ; lf_w = 0.0_R4P
+   umin = 0.0_R4P ; vmin = 0.0_R4P ; inv_s = 1.0_R4P ; tex_w = 0.0_R4P ; diag_w = 1.0_R4P
 
    ntot = 0_I4P
    do m = 1_I4P, scene%n_meshes
@@ -1025,7 +1124,6 @@ contains
    enddo
    if (ntot < 1_I4P) return
 
-   ! Light ray forward direction in world space = -l_to_light
    l_to = real(lkey_v(1), R8P) * scene%camera%right + real(lkey_v(2), R8P) * scene%camera%cam_up + &
           real(lkey_v(3), R8P) * scene%camera%forward
    nrm = sqrt(dot_product(l_to, l_to))
@@ -1041,7 +1139,6 @@ contains
    lu8 = lu8 / max(sqrt(dot_product(lu8, lu8)), 1.0e-30_R8P)
    lr_w = real(lr8, R4P) ; lu_w = real(lu8, R4P) ; lf_w = real(lf8, R4P)
 
-   ! Tight orthographic light-space bounding box over all opaque vertices
    umin = huge(1.0_R4P) ; umax = -huge(1.0_R4P)
    vmin = huge(1.0_R4P) ; vmax = -huge(1.0_R4P)
    dmin = huge(1.0_R4P) ; dmax = -huge(1.0_R4P)
@@ -1067,11 +1164,10 @@ contains
    tex_w = span / real(sm_n, R4P)
    diag_w = sqrt((umax - umin)**2 + (vmax - vmin)**2 + (dmax - dmin)**2)
 
-   ntx = (sm_n + TILE_SIZE - 1_I4P) / TILE_SIZE
+   ntx = (sm_n + tile_sz - 1_I4P) / tile_sz
    nty = ntx
    ntiles = ntx * nty
-   allocate(u0(ntot), v0(ntot), u1(ntot), v1(ntot), u2(ntot), v2(ntot), d0(ntot), d1(ntot), d2(ntot), inv_a(ntot))
-   allocate(tx0(ntot), tx1(ntot), ty0(ntot), ty1(ntot))
+   allocate(sm_tri(10, ntot), tx0(ntot), tx1(ntot), ty0(ntot), ty1(ntot))
    ntri = 0_I4P
    do m = 1_I4P, scene%n_meshes
       if (scene%meshes(m)%mat%opacity < 0.999_R4P) cycle
@@ -1099,20 +1195,18 @@ contains
             area = -area
          endif
          ntri = ntri + 1_I4P
-         u0(ntri) = sx0 ; v0(ntri) = sy0 ; d0(ntri) = dd0
-         u1(ntri) = sx1 ; v1(ntri) = sy1 ; d1(ntri) = dd1
-         u2(ntri) = sx2 ; v2(ntri) = sy2 ; d2(ntri) = dd2
-         inv_a(ntri) = 1.0_R4P / area
-         tx0(ntri) = max(1_I4P, int(floor(min(sx0, min(sx1, sx2))), I4P) / TILE_SIZE + 1_I4P)
-         tx1(ntri) = min(ntx,   int(floor(max(sx0, max(sx1, sx2))), I4P) / TILE_SIZE + 1_I4P)
-         ty0(ntri) = max(1_I4P, int(floor(min(sy0, min(sy1, sy2))), I4P) / TILE_SIZE + 1_I4P)
-         ty1(ntri) = min(nty,   int(floor(max(sy0, max(sy1, sy2))), I4P) / TILE_SIZE + 1_I4P)
+         sm_tri(1, ntri)  = sx0 ; sm_tri(2, ntri) = sy0
+         sm_tri(3, ntri)  = sx1 ; sm_tri(4, ntri) = sy1
+         sm_tri(5, ntri)  = sx2 ; sm_tri(6, ntri) = sy2
+         sm_tri(7, ntri)  = dd0 ; sm_tri(8, ntri) = dd1 ; sm_tri(9, ntri) = dd2
+         sm_tri(10, ntri) = 1.0_R4P / area
+         tx0(ntri) = max(1_I4P, int(floor(min(sx0, min(sx1, sx2))), I4P) / tile_sz + 1_I4P)
+         tx1(ntri) = min(ntx,   int(floor(max(sx0, max(sx1, sx2))), I4P) / tile_sz + 1_I4P)
+         ty0(ntri) = max(1_I4P, int(floor(min(sy0, min(sy1, sy2))), I4P) / tile_sz + 1_I4P)
+         ty1(ntri) = min(nty,   int(floor(max(sy0, max(sy1, sy2))), I4P) / tile_sz + 1_I4P)
       enddo
       deallocate(vu, vv, vd)
    enddo
-
-   allocate(smap(sm_n, sm_n))
-   smap = Z_INF
    if (ntri < 1_I4P) return
 
    allocate(tcnt(ntiles), toff(ntiles + 1_I4P), tcur(ntiles))
@@ -1130,7 +1224,8 @@ contains
       toff(tid + 1_I4P) = toff(tid) + tcnt(tid)
       tcur(tid) = toff(tid)
    enddo
-   allocate(ttris(max(toff(ntiles + 1_I4P) - 1_I4P, 1_I4P)))
+   n_ttris = toff(ntiles + 1_I4P) - 1_I4P
+   allocate(ttris(max(n_ttris, 1_I4P)))
    do k = 1_I4P, ntri
       do ty = ty0(k), ty1(k)
          do tx = tx0(k), tx1(k)
@@ -1140,9 +1235,30 @@ contains
          enddo
       enddo
    enddo
+   endsubroutine project_shadow_map_tiles
+
+   subroutine build_shadow_map(scene, lkey_v, sm_n, smap, lr_w, lu_w, lf_w, umin, vmin, inv_s, tex_w, diag_w)
+   !< Rasterize all opaque scene meshes into an orthographic `sm_n x sm_n` key-light depth map (OpenMP tile-deterministic).
+   type(scene3d_object),   intent(in)  :: scene
+   real(R4P),              intent(in)  :: lkey_v(3)
+   integer(I4P),           intent(in)  :: sm_n
+   real(R4P), allocatable, intent(out) :: smap(:,:)
+   real(R4P),              intent(out) :: lr_w(3), lu_w(3), lf_w(3), umin, vmin, inv_s, tex_w, diag_w
+   real(R4P),    allocatable           :: sm_tri(:,:), tz(:,:)
+   integer(I4P), allocatable           :: toff(:), ttris(:)
+   integer(I4P)                        :: ntx, ntiles, ntri, n_ttris, tid, tx, ty
+   integer(I4P)                        :: x0, x1, y0, y1, t0, t1, k, idx, bx0, bx1, by0, by1, px, py, lx, ly
+   real(R4P)                           :: sx0, sy0, sx1, sy1, sx2, sy2, dd0, dd1, dd2, area, px_c, py_c, w0, w1, w2, dv
+
+   call project_shadow_map_tiles(scene, lkey_v, sm_n, TILE_SIZE, ntx, ntiles, ntri, n_ttris, sm_tri, toff, ttris, &
+                                 lr_w, lu_w, lf_w, umin, vmin, inv_s, tex_w, diag_w)
+   if (ntri < 1_I4P) return
+
+   allocate(smap(sm_n, sm_n))
+   smap = Z_INF
 
    !$omp parallel default(none) &
-   !$omp shared(ntiles, ntx, sm_n, toff, ttris, u0, v0, u1, v1, u2, v2, d0, d1, d2, inv_a, smap) &
+   !$omp shared(ntiles, ntx, sm_n, toff, ttris, sm_tri, smap) &
    !$omp private(tz, tid, tx, ty, x0, x1, y0, y1, t0, t1, k, idx, sx0, sy0, sx1, sy1, sx2, sy2, dd0, dd1, dd2, area, &
    !$omp         bx0, bx1, by0, by1, px, py, lx, ly, px_c, py_c, w0, w1, w2, dv)
    allocate(tz(TILE_SIZE, TILE_SIZE))
@@ -1157,10 +1273,11 @@ contains
       tz = Z_INF
       do k = t0, t1
          idx = ttris(k)
-         sx0 = u0(idx) ; sy0 = v0(idx) ; dd0 = d0(idx)
-         sx1 = u1(idx) ; sy1 = v1(idx) ; dd1 = d1(idx)
-         sx2 = u2(idx) ; sy2 = v2(idx) ; dd2 = d2(idx)
-         area = inv_a(idx)
+         sx0 = sm_tri(1, idx) ; sy0 = sm_tri(2, idx)
+         sx1 = sm_tri(3, idx) ; sy1 = sm_tri(4, idx)
+         sx2 = sm_tri(5, idx) ; sy2 = sm_tri(6, idx)
+         dd0 = sm_tri(7, idx) ; dd1 = sm_tri(8, idx) ; dd2 = sm_tri(9, idx)
+         area = sm_tri(10, idx)
          bx0 = max(x0, int(floor(min(sx0, min(sx1, sx2))), I4P) + 1_I4P)
          bx1 = min(x1, int(ceiling(max(sx0, max(sx1, sx2))), I4P))
          by0 = max(y0, int(floor(min(sy0, min(sy1, sy2))), I4P) + 1_I4P)
@@ -1241,7 +1358,7 @@ contains
    nty = (h + TILE_SIZE - 1_I4P) / TILE_SIZE
    ntiles = ntx * nty
 
-   call project_scene_triangles(self, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only=.true.)
+   call project_scene_triangles(self, w, h, TILE_SIZE, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only=.true.)
    if (pt%n < 1_I4P) then
       if (do_vol) then
          if (self%n_volumes == 1_I4P) then
@@ -1754,10 +1871,10 @@ contains
 
    !--- Projection & Near-Plane Clipping -------------------------------------------------------------------------------
 
-   subroutine project_scene_triangles(scene, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only)
+   subroutine project_scene_triangles(scene, w, h, tile_sz, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only)
    !< Transform scene meshes to view space, clip against near plane, project to screen space, and compute tile bounds.
    type(scene3d_object), intent(in)           :: scene            !< Scene.
-   integer(I4P),         intent(in)           :: w, h, ntx, nty   !< Image & tile dimensions.
+   integer(I4P),         intent(in)           :: w, h, tile_sz, ntx, nty !< Image & tile dimensions.
    real(R4P),            intent(in)           :: fy_p, sc_o       !< Perspective focal length & ortho scale.
    type(proj_tris_soa),  intent(out)          :: pt               !< Output projected triangle SoA.
    real(R4P),            intent(out)          :: ao_rad           !< Auto SSAO radius from visible scene extent.
@@ -1767,7 +1884,11 @@ contains
    real(R4P)                                  :: p0(3), p1(3), p2(3), n0(3), n1(3), n2(3), s0, s1, s2
    real(R4P)                                  :: p_in(3, 4), n_in(3, 4), s_in(4), p_out(3, 4), n_out(3, 4), s_out(4)
    real(R4P)                                  :: plo(3), phi(3), diag
-   integer(I4P)                               :: m, nv, nt, iv, t, i1, i2, i3, ntot, nclip, n_out_v, k
+   real(R4P)                                  :: iz0, iz1, iz2, sx0, sy0, sx1, sy1, sx2, sy2, area, tmp
+   real(R4P)                                  :: minx, maxx, miny, maxy, rw, rh, inv_ts
+   real(R4P)                                  :: a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, q0, q1, q2
+   integer(I4P)                               :: m, nv, nt, iv, t, i1, i2, i3, ntot, nclip, n_out_v, k, idx
+   integer(I4P)                               :: tx0, tx1, ty0, ty1
    logical                                    :: is_ortho, has_s, want_trans, is_trans
 
    want_trans = .false.
@@ -1782,6 +1903,8 @@ contains
    is_ortho = scene%camera%orthographic
    hw = 0.5_R4P * real(w, R4P)
    hh = 0.5_R4P * real(h, R4P)
+   rw = real(w, R4P) ; rh = real(h, R4P)
+   inv_ts = 1.0_R4P / real(tile_sz, R4P)
 
    ntot = 0_I4P
    do m = 1_I4P, scene%n_meshes
@@ -1839,17 +1962,67 @@ contains
          i2 = scene%meshes(m)%triangles(2, t)
          i3 = scene%meshes(m)%triangles(3, t)
          if (vz(i1) < zn .and. vz(i2) < zn .and. vz(i3) < zn) cycle
-         p0 = [vx(i1), vy(i1), vz(i1)] ; p1 = [vx(i2), vy(i2), vz(i2)] ; p2 = [vx(i3), vy(i3), vz(i3)]
-         n0 = [vnx(i1), vny(i1), vnz(i1)] ; n1 = [vnx(i2), vny(i2), vnz(i2)] ; n2 = [vnx(i3), vny(i3), vnz(i3)]
          if (has_s) then
             s0 = scene%meshes(m)%scalars(i1) ; s1 = scene%meshes(m)%scalars(i2) ; s2 = scene%meshes(m)%scalars(i3)
          else
             s0 = 0.0_R4P ; s1 = 0.0_R4P ; s2 = 0.0_R4P
          endif
 
-         if (p0(3) >= zn .and. p1(3) >= zn .and. p2(3) >= zn) then
-            call emit_projected_tri(pt, p0, p1, p2, n0, n1, n2, s0, s1, s2, m, w, h, ntx, nty, hw, hh, fy_p, sc_o, is_ortho)
+         if (vz(i1) >= zn .and. vz(i2) >= zn .and. vz(i3) >= zn) then
+            ! Inlined unclipped fast path (99.9% of triangles: zero subroutine call or temp-array overhead)
+            if (is_ortho) then
+               iz0 = vz(i1) ; iz1 = vz(i2) ; iz2 = vz(i3)
+               sx0 = hw + sc_o * vx(i1) ; sy0 = hh - sc_o * vy(i1)
+               sx1 = hw + sc_o * vx(i2) ; sy1 = hh - sc_o * vy(i2)
+               sx2 = hw + sc_o * vx(i3) ; sy2 = hh - sc_o * vy(i3)
+               a0x = vnx(i1) ; a0y = vny(i1) ; a0z = vnz(i1)
+               a1x = vnx(i2) ; a1y = vny(i2) ; a1z = vnz(i2)
+               a2x = vnx(i3) ; a2y = vny(i3) ; a2z = vnz(i3)
+               q0 = s0 ; q1 = s1 ; q2 = s2
+            else
+               iz0 = 1.0_R4P / vz(i1) ; iz1 = 1.0_R4P / vz(i2) ; iz2 = 1.0_R4P / vz(i3)
+               sx0 = hw + fy_p * vx(i1) * iz0 ; sy0 = hh - fy_p * vy(i1) * iz0
+               sx1 = hw + fy_p * vx(i2) * iz1 ; sy1 = hh - fy_p * vy(i2) * iz1
+               sx2 = hw + fy_p * vx(i3) * iz2 ; sy2 = hh - fy_p * vy(i3) * iz2
+               a0x = vnx(i1) * iz0 ; a0y = vny(i1) * iz0 ; a0z = vnz(i1) * iz0
+               a1x = vnx(i2) * iz1 ; a1y = vny(i2) * iz1 ; a1z = vnz(i2) * iz1
+               a2x = vnx(i3) * iz2 ; a2y = vny(i3) * iz2 ; a2z = vnz(i3) * iz2
+               q0 = s0 * iz0 ; q1 = s1 * iz1 ; q2 = s2 * iz2
+            endif
+            minx = min(sx0, min(sx1, sx2)) ; maxx = max(sx0, max(sx1, sx2))
+            miny = min(sy0, min(sy1, sy2)) ; maxy = max(sy0, max(sy1, sy2))
+            if (maxx < 0.0_R4P .or. minx >= rw .or. maxy < 0.0_R4P .or. miny >= rh) cycle
+            area = (sx1 - sx0) * (sy2 - sy0) - (sy1 - sy0) * (sx2 - sx0)
+            if (abs(area) < 1.0e-6_R4P) cycle
+            if (area < 0.0_R4P) then
+               tmp = sx1 ; sx1 = sx2 ; sx2 = tmp ; tmp = sy1 ; sy1 = sy2 ; sy2 = tmp
+               tmp = iz1 ; iz1 = iz2 ; iz2 = tmp ; tmp = q1  ; q1  = q2  ; q2  = tmp
+               tmp = a1x ; a1x = a2x ; a2x = tmp ; tmp = a1y ; a1y = a2y ; a2y = tmp
+               tmp = a1z ; a1z = a2z ; a2z = tmp
+               area = -area
+            endif
+            tx0 = max(1_I4P, int(floor(minx * inv_ts), I4P) + 1_I4P)
+            tx1 = min(ntx,   int(floor(maxx * inv_ts), I4P) + 1_I4P)
+            ty0 = max(1_I4P, int(floor(miny * inv_ts), I4P) + 1_I4P)
+            ty1 = min(nty,   int(floor(maxy * inv_ts), I4P) + 1_I4P)
+            if (tx1 < tx0 .or. ty1 < ty0) cycle
+            if (pt%n >= pt%cap) call grow_proj_soa(pt)
+            pt%n = pt%n + 1_I4P
+            idx = pt%n
+            pt%sx0(idx) = sx0 ; pt%sy0(idx) = sy0
+            pt%sx1(idx) = sx1 ; pt%sy1(idx) = sy1
+            pt%sx2(idx) = sx2 ; pt%sy2(idx) = sy2
+            pt%iz0(idx) = iz0 ; pt%iz1(idx) = iz1 ; pt%iz2(idx) = iz2
+            pt%n0x(idx) = a0x ; pt%n0y(idx) = a0y ; pt%n0z(idx) = a0z
+            pt%n1x(idx) = a1x ; pt%n1y(idx) = a1y ; pt%n1z(idx) = a1z
+            pt%n2x(idx) = a2x ; pt%n2y(idx) = a2y ; pt%n2z(idx) = a2z
+            pt%s0(idx) = q0 ; pt%s1(idx) = q1 ; pt%s2(idx) = q2
+            pt%inv_area(idx) = 1.0_R4P / area
+            pt%tx0(idx) = tx0 ; pt%tx1(idx) = tx1 ; pt%ty0(idx) = ty0 ; pt%ty1(idx) = ty1
+            pt%mat_id(idx) = m
          else
+            p0 = [vx(i1), vy(i1), vz(i1)] ; p1 = [vx(i2), vy(i2), vz(i2)] ; p2 = [vx(i3), vy(i3), vz(i3)]
+            n0 = [vnx(i1), vny(i1), vnz(i1)] ; n1 = [vnx(i2), vny(i2), vnz(i2)] ; n2 = [vnx(i3), vny(i3), vnz(i3)]
             p_in(:, 1) = p0 ; p_in(:, 2) = p1 ; p_in(:, 3) = p2
             n_in(:, 1) = n0 ; n_in(:, 2) = n1 ; n_in(:, 3) = n2
             s_in(1) = s0    ; s_in(2) = s1    ; s_in(3) = s2
@@ -1858,7 +2031,7 @@ contains
                call emit_projected_tri(pt, p_out(:, 1), p_out(:, k + 1_I4P), p_out(:, k + 2_I4P), &
                                        n_out(:, 1), n_out(:, k + 1_I4P), n_out(:, k + 2_I4P), &
                                        s_out(1), s_out(k + 1_I4P), s_out(k + 2_I4P), &
-                                       m, w, h, ntx, nty, hw, hh, fy_p, sc_o, is_ortho)
+                                       m, w, h, tile_sz, ntx, nty, hw, hh, fy_p, sc_o, is_ortho)
             enddo
          endif
       enddo
@@ -1874,11 +2047,11 @@ contains
    nclip = pt%n
    endsubroutine project_scene_triangles
 
-   subroutine emit_projected_tri(pt, p0, p1, p2, n0, n1, n2, s0, s1, s2, mid, w, h, ntx, nty, hw, hh, fy_p, sc_o, is_ortho)
+   subroutine emit_projected_tri(pt, p0, p1, p2, n0, n1, n2, s0, s1, s2, mid, w, h, tile_sz, ntx, nty, hw, hh, fy_p, sc_o, is_ortho)
    !< Project one near-clipped triangle to screen space, orient positively, and append to SoA if on-screen.
    type(proj_tris_soa), intent(inout) :: pt
    real(R4P),           intent(in)    :: p0(3), p1(3), p2(3), n0(3), n1(3), n2(3), s0, s1, s2
-   integer(I4P),        intent(in)    :: mid, w, h, ntx, nty
+   integer(I4P),        intent(in)    :: mid, w, h, tile_sz, ntx, nty
    real(R4P),           intent(in)    :: hw, hh, fy_p, sc_o
    logical,             intent(in)    :: is_ortho
    real(R4P)                          :: iz0, iz1, iz2, sx0, sy0, sx1, sy1, sx2, sy2, area
@@ -1920,10 +2093,10 @@ contains
       area = -area
    endif
 
-   tx0 = max(1_I4P, int(floor(minx), I4P) / TILE_SIZE + 1_I4P)
-   tx1 = min(ntx,   int(floor(maxx), I4P) / TILE_SIZE + 1_I4P)
-   ty0 = max(1_I4P, int(floor(miny), I4P) / TILE_SIZE + 1_I4P)
-   ty1 = min(nty,   int(floor(maxy), I4P) / TILE_SIZE + 1_I4P)
+   tx0 = max(1_I4P, int(floor(minx), I4P) / tile_sz + 1_I4P)
+   tx1 = min(ntx,   int(floor(maxx), I4P) / tile_sz + 1_I4P)
+   ty0 = max(1_I4P, int(floor(miny), I4P) / tile_sz + 1_I4P)
+   ty1 = min(nty,   int(floor(maxy), I4P) / tile_sz + 1_I4P)
    if (tx1 < tx0 .or. ty1 < ty0) return
 
    if (pt%n >= pt%cap) call grow_proj_soa(pt)
@@ -2552,7 +2725,8 @@ contains
             if (do_render .and. len_trim(oout) > 0) then
                select case (trim(omode))
                case ('schlieren')
-                  call schlieren_filter(hypot(ores%eps_u, ores%eps_v), img_o, exp_map=.true., gain=5.0_R8P, invert=.true.)
+                  call schlieren_filter(hypot(ores%eps_u, ores%eps_v), img_o, &
+                                        exp_map=.true., gain=5.0_R8P, invert=.true.)
                   vmin_o = 0.0_R8P ; vmax_o = 1.0_R8P
                case ('interferogram')
                   vmin_o = max(maxval(abs(ores%opl)) / 8.0_R8P, 1.0e-8_R8P)

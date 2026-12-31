@@ -34,6 +34,7 @@ call bench_adam_device_slice(nfail)
 call bench_fp32_volume_raycast(nfail)
 call bench_vol_shadows_scattering(nfail)
 call bench_optical_raytrace(nfail)
+call bench_opaque_raster_500k(nfail)
 
 call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
 if (n_live /= 0_I8P) then
@@ -45,7 +46,7 @@ if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_gpu_bench: FAILED (', nfail, ' failures)'
    error stop 'foresight_gpu_bench failed'
 endif
-print '(A,I0)', 'foresight_gpu_bench: all 8 GPU/CPU checks passed. live_allocs=', n_live
+print '(A,I0)', 'foresight_gpu_bench: all 9 GPU/CPU checks passed. live_allocs=', n_live
 
 contains
    subroutine bench_volume_raycast(nfail)
@@ -685,6 +686,138 @@ contains
             ' 2run_diff=', ndiff, ' t_gpu=', t_gpu, 's t_cpu=', t_cpu, 's speedup=', t_cpu / max(t_gpu, 1.0e-6_R8P), 'x'
    endif
    endsubroutine bench_optical_raytrace
+
+   subroutine bench_opaque_raster_500k(nfail)
+   !< 500k-tri scalar-colored opaque mesh + shadow map + SSAO at 1280x720: GPU vs CPU parity (persp & ortho) & speedup.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P)                :: ng, w, h, nrep, i, j, iv, it, ios, px, py, ndiff, n_gt1, max_err, n_gt1_o, max_err_o
+   type(isosurface_object)     :: iso
+   type(scene3d_object)        :: sc
+   integer(I4P), allocatable   :: r_cpu(:,:,:), r_g1(:,:,:), r_g2(:,:,:), ro_cpu(:,:,:), ro_gpu(:,:,:)
+   real(R8P)                   :: u, v, x, y, z, gx, gy, nrm, t_cpu, t_gpu, frac_ok, frac_ok_o
+   real(R8P)                   :: times(5), tmp
+   integer(I8P)                :: c0, c1, crate
+   character(len=:), allocatable :: msg
+
+   if (gpu_is_available()) then
+      ng = 251_I4P ; w = 1280_I4P ; h = 720_I4P ; nrep = 5_I4P
+   else
+      ng = 31_I4P  ; w = 320_I4P  ; h = 180_I4P ; nrep = 1_I4P
+   endif
+
+   ! Build 4 stacked wavy scalar-colored CFD vortex layers: 4 * 2*(ng-1)^2 = 500,000 triangles with 3D depth overdraw
+   iso%n_vertices  = ng * ng
+   iso%n_triangles = 2_I4P * (ng - 1_I4P) * (ng - 1_I4P)
+   allocate(iso%vertices(3, iso%n_vertices), iso%normals(3, iso%n_vertices), iso%scalars(iso%n_vertices))
+   allocate(iso%triangles(3, iso%n_triangles))
+   it = 0_I4P
+   do j = 1_I4P, ng - 1_I4P
+      do i = 1_I4P, ng - 1_I4P
+         iv = (j - 1_I4P) * ng + i
+         it = it + 1_I4P
+         iso%triangles(:, it) = [iv, iv + 1_I4P, iv + ng + 1_I4P]
+         it = it + 1_I4P
+         iso%triangles(:, it) = [iv, iv + ng + 1_I4P, iv + ng]
+      enddo
+   enddo
+
+   call sc%init(width=w, height=h, background='#ffffff', ssao=.true., shadows=.true., shadow_size=1024_I4P, ssaa=.true.)
+   call sc%set_camera([2.6_R8P, -2.4_R8P, 2.2_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=34.0_R8P)
+   do px = 1_I4P, 4_I4P
+      iv = 0_I4P
+      do j = 1_I4P, ng
+         v = -1.4_R8P + 2.8_R8P * real(j - 1_I4P, R8P) / real(ng - 1_I4P, R8P)
+         do i = 1_I4P, ng
+            u = -1.4_R8P + 2.8_R8P * real(i - 1_I4P, R8P) / real(ng - 1_I4P, R8P)
+            iv = iv + 1_I4P
+            x = u ; y = v
+            z = -0.60_R8P + 0.40_R8P * real(px - 1_I4P, R8P) + &
+                0.22_R8P * sin(3.0_R8P * u + 0.6_R8P * real(px, R8P)) * cos(3.0_R8P * v) + &
+                0.10_R8P * exp(-(u * u + v * v))
+            gx = 0.66_R8P * cos(3.0_R8P * u + 0.6_R8P * real(px, R8P)) * cos(3.0_R8P * v) - &
+                 0.20_R8P * u * exp(-(u * u + v * v))
+            gy = -0.66_R8P * sin(3.0_R8P * u + 0.6_R8P * real(px, R8P)) * sin(3.0_R8P * v) - &
+                 0.20_R8P * v * exp(-(u * u + v * v))
+            nrm = sqrt(gx * gx + gy * gy + 1.0_R8P)
+            iso%vertices(:, iv) = [x, y, z]
+            iso%normals(:, iv)  = [-gx / nrm, -gy / nrm, 1.0_R8P / nrm]
+            iso%scalars(iv)     = z + 0.3_R8P * u
+         enddo
+      enddo
+      call sc%add_isosurface(iso, palette='viridis', specular=0.30_R8P)
+   enddo
+
+   if (.not. gpu_is_available()) then
+      call sc%render(r_cpu, ios, msg)
+      call sc%free()
+      if (ios /= 0_I4P) then ; nfail = nfail + 1_I4P ; else ; print '(A)', '  ok opaque raster 500k (CPU fallback)' ; endif
+      return
+   endif
+
+   call sc%render(r_g1, ios, msg) ! Warmup
+   times = 0.0_R8P
+   do i = 1_I4P, nrep
+      call gpu_sync()
+      call system_clock(c0, crate)
+      call sc%render(r_g1, ios, msg)
+      call gpu_sync()
+      call system_clock(c1)
+      times(i) = real(c1 - c0, R8P) / real(max(crate, 1_I8P), R8P)
+   enddo
+   ! Median of 5 runs
+   do i = 1_I4P, nrep - 1_I4P
+      do j = i + 1_I4P, nrep
+         if (times(j) < times(i)) then ; tmp = times(i) ; times(i) = times(j) ; times(j) = tmp ; endif
+      enddo
+   enddo
+   t_gpu = times((nrep + 1_I4P) / 2_I4P)
+
+   call sc%render(r_g2, ios, msg)
+   ndiff = count(r_g1 /= r_g2)
+
+   call gpu_set_enabled(.false.)
+   call system_clock(c0, crate)
+   call sc%render(r_cpu, ios, msg)
+   call system_clock(c1)
+   t_cpu = real(c1 - c0, R8P) / real(max(crate, 1_I8P), R8P)
+   call gpu_set_enabled(.true.)
+
+   max_err = 0_I4P ; n_gt1 = 0_I4P
+   do py = 1_I4P, h
+      do px = 1_I4P, w
+         if (any(abs(r_g1(1:3, px, py) - r_cpu(1:3, px, py)) > 1_I4P)) n_gt1 = n_gt1 + 1_I4P
+         max_err = max(max_err, maxval(abs(r_g1(1:3, px, py) - r_cpu(1:3, px, py))))
+      enddo
+   enddo
+   frac_ok = 1.0_R8P - real(n_gt1, R8P) / real(w * h, R8P)
+
+   ! Also verify orthographic parity
+   call sc%set_camera([2.6_R8P, -2.4_R8P, 2.2_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], orthographic=.true., ortho_scale=1.6_R8P)
+   call sc%render(ro_gpu, ios, msg)
+   call gpu_set_enabled(.false.)
+   call sc%render(ro_cpu, ios, msg)
+   call gpu_set_enabled(.true.)
+   max_err_o = 0_I4P ; n_gt1_o = 0_I4P
+   do py = 1_I4P, h
+      do px = 1_I4P, w
+         if (any(abs(ro_gpu(1:3, px, py) - ro_cpu(1:3, px, py)) > 1_I4P)) n_gt1_o = n_gt1_o + 1_I4P
+         max_err_o = max(max_err_o, maxval(abs(ro_gpu(1:3, px, py) - ro_cpu(1:3, px, py))))
+      enddo
+   enddo
+   frac_ok_o = 1.0_R8P - real(n_gt1_o, R8P) / real(w * h, R8P)
+   call sc%free()
+
+   if (ios /= 0_I4P .or. ndiff /= 0_I4P .or. n_gt1 /= 0_I4P .or. n_gt1_o /= 0_I4P) then
+      print '(A,5I8,2F10.6)', 'FAIL bench_opaque_raster_500k:', ios, ndiff, n_gt1, n_gt1_o, &
+            max(max_err, max_err_o), frac_ok, frac_ok_o
+      nfail = nfail + 1_I4P
+   else
+      print '(A,I0,A,I0,A,I0,A,F8.4,A,I2,A,I0,A,F7.4,A,F7.4,A,F6.2,A)', &
+            '  ok GPU opaque raster ', 4_I4P * iso%n_triangles / 1000_I4P, 'k ', w, 'x', h, ': <=1/255=', 100.0_R8P * frac_ok, &
+            '% max_err=', max(max_err, max_err_o), ' 2run_diff=', ndiff, ' t_gpu=', t_gpu, 's t_cpu=', t_cpu, &
+            's speedup=', t_cpu / max(t_gpu, 1.0e-6_R8P), 'x'
+   endif
+   endsubroutine bench_opaque_raster_500k
 
    pure subroutine add_tet(conn, cstart, ctypes, c, v1, v2, v3, v4)
    integer(I4P), intent(inout) :: conn(:), cstart(:), ctypes(:), c

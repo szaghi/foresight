@@ -188,21 +188,23 @@ Build modes in `fobos`:
 3D GPU acceleration uses **[FUNDAL](https://github.com/szaghi/FUNDAL)** (`#include "fundal.H"`) with paired OpenACC (`DEV_OAC`) and OpenMP target (`DEV_OMP`) directives in module-level FP32 `*_dev` kernels (`foresight_volume_render_kernels.F90`, `foresight_render3d_kernels.F90`, `foresight_isosurface_kernels.F90`, managed by `foresight_gpu.F90`):
 
 - **Zero GPU overhead in serial builds**: when neither `DEV_OAC` nor `DEV_OMP` is defined (`foresight-gnu`, `foresight-intel`, `fpm`), FUNDAL compiles in CPU fallback mode with zero CUDA/OpenACC/OpenMP-offload runtime libraries linked.
-- **Persistent GPU buffers across orbits**: `volume_render_item%upload_device()` and `render3d_gpu_cache` keep quantized volumes, 8×8×8 brick grids, transfer-function LUTs, and G-buffers resident on device across multi-frame `render_orbit` loops, releasing them automatically via Fortran `final`izers (`live_allocs = 0`).
+- **Zero-atomic GPU tile & shadow-map rasterization**: `render_opaque_gpu` bins projected triangles on CPU into deterministic `16×16` screen-space tiles in ascending ID order and rasterizes the opaque FP32 G-buffer (`rasterize_tiles_dev`), directional shadow map (`rasterize_shadow_map_dev`), and deferred Blinn-Phong + 12-tap SSAO + 3×3 PCF shading (`shade_deferred_dev`) entirely on device — eliminating `W×H` host-to-device G-buffer/shadow-map PCIe uploads.
+- **Persistent GPU buffers across orbits**: `volume_render_item%upload_device()` and `render3d_gpu_cache` keep quantized volumes, 8×8×8 brick grids, transfer-function LUTs, projected triangle SoAs, and G-buffers resident on device across multi-frame `render_orbit` loops, releasing them automatically via Fortran `final`izers (`live_allocs = 0`).
 - **Two-pass atomic-free isosurfaces**: Marching Cubes (`extract_grid_gpu_mc`) and pure-tet Marching Tetrahedra (`extract_tets_gpu_mt`) count active cells/tets in Pass 1, prefix-sum a compact active list, and emit triangles in Pass 2 with zero GPU atomics — guaranteeing exact triangle counts, surface area parity ($\le 3.1 \times 10^{-8}$), and 0 bit differences across runs.
 - **Runtime toggle & synchronization**: set `FORESIGHT_NO_GPU=1` or call `gpu_set_enabled(.false.)` to force CPU execution for bit-level parity checks; call `gpu_sync()` before `system_clock` reads for wait-bracketed GPU timing.
 
-Measured wait-bracketed performance on **NVIDIA GeForce RTX 4070 (`sm_89`, Ada, NVHPC 26.9)** vs `i9-13900KF` CPU (`foresight_gpu_bench`, all 8 checks `<= 1/255` on `100.0000%` of pixels, `0` 2-run diffs, `live_allocs = 0`):
+Measured wait-bracketed performance on **NVIDIA GeForce RTX 4070 (`sm_89`, Ada, NVHPC 26.9)** vs `i9-13900KF` CPU (`foresight_gpu_bench`, all 9 checks `<= 1/255` on `100.0000%` of pixels, `0` 2-run diffs, `live_allocs = 0`):
 
 | Kernel (`foresight_gpu_bench`) | CPU 1T | CPU 4T | RTX 4070 OpenACC | RTX 4070 OpenMP-target | Peak speedup | Parity vs CPU |
 | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
-| Volume raycast `u8` (`256³`, `1280×720`, 5-band + cutaway) | 2.466 s | 0.651 s | **0.0253 s** | **0.0180 s** | **137× (36.3× vs 4T)** | `100.00% <= 1/255` |
-| Direct FP32 volume raycast (`256³`, `1280×720`) | 2.599 s | 0.692 s | **0.0132 s** | **0.0084 s** | **309× (82.2× vs 4T)** | `100.00% <= 1/255` |
-| Volumetric `T_light` shadows + HG scattering (`256³`, `1280×720`) | 4.867 s | 1.213 s | **0.0175 s** | **0.0132 s** | **369× (92.1× vs 4T)** | `100.00% <= 1/255` |
-| Curved-ray Gladstone–Dale optical (`128³`, `512×512` RK4) | 6.814 s | 1.815 s | **0.0453 s** | **0.0187 s** | **364× (97.2× vs 4T)** | **`0.00` bit-exact** |
-| Marching Cubes (`160³`, 77,828 tris + scalar) | 0.173 s | 0.177 s | **0.0305 s** | **0.0289 s** | **6.1×** | exact tris, `3.1e-8` area |
-| Deferred shading + SSAO + 3×3 PCF (`1280×720`) | 0.0674 s | 0.0226 s | **0.0258 s** | **0.0134 s** | **5.0× vs 1T** (PCIe-bound) | `100.00% <= 1/255` |
-| Marching Tetrahedra (`135k` tets, 7,232 tris) | 0.0374 s | 0.0125 s | **0.0359 s** | **0.0118 s** | PCIe/WLS-bound at 135k | exact tris, `3.3e-9` area |
+| Volume raycast `u8` (`256³`, `1280×720`, 5-band + cutaway) | 2.416 s | 0.636 s | **0.0161 s** | **0.0121 s** | **200× (52.6× vs 4T)** | `100.00% <= 1/255` |
+| Direct FP32 volume raycast (`256³`, `1280×720`) | 2.582 s | 0.679 s | **0.0126 s** | **0.0085 s** | **304× (80.4× vs 4T)** | `100.00% <= 1/255` |
+| Volumetric `T_light` shadows + HG scattering (`256³`, `1280×720`) | 4.817 s | 1.205 s | **0.0427 s** | **0.0144 s** | **335× (83.9× vs 4T)** | `100.00% <= 1/255` |
+| Curved-ray Gladstone–Dale optical (`128³`, `512×512` RK4) | 6.704 s | 1.792 s | **0.0519 s** | **0.0194 s** | **346× (92.4× vs 4T)** | **`0.00` bit-exact** |
+| Opaque tile raster + shadow map (`500k` tris, `720p` 2×2 SSAA) | 0.676 s | 0.195 s | **0.0779 s** | **0.0640 s** | **10.6× (3.05× vs 4T)** | `100.00% <= 1/255` |
+| Marching Cubes (`160³`, 77,828 tris + scalar) | 0.173 s | 0.180 s | **0.0302 s** | **0.0340 s** | **5.7×** | exact tris, `3.1e-8` area |
+| Deferred shading + SSAO + 3×3 PCF (`1280×720`, device G-buf) | 0.0668 s | 0.0206 s | **0.0078 s** | **0.0045 s** | **14.8× (4.57× vs 4T)** | `100.00% <= 1/255` |
+| Marching Tetrahedra (`135k` tets, 7,232 tris) | 0.0364 s | 0.0125 s | **0.0351 s** | **0.0119 s** | **3.1×** | exact tris, `3.3e-9` area |
 
 <Plot name="cb_gpu_speedup" svg :width="880" :height="380" />
 

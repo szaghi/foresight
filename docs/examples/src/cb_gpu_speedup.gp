@@ -1,18 +1,19 @@
 set terminal svg size 880,380; set output 'cb_gpu_speedup.svg'
-# FUNDAL GPU (RTX 4070 sm_89: OpenACC & OpenMP target) vs CPU wall-time benchmark (v0.29.0, wait-bracketed)
+# FUNDAL GPU (RTX 4070 sm_89: OpenACC & OpenMP target) vs CPU wall-time benchmark (v0.30.0, wait-bracketed)
 $gpu << EOD
-"Volume u8\n256^3 720p"        2.4659 0.6513 0.0253 0.0180
-"Volume FP32\n256^3 720p"      2.5993 0.6920 0.0132 0.0084
-"Vol Shadows+HG\n256^3 720p"   4.8670 1.2130 0.0175 0.0132
-"Curved-Ray\n128^3 512^2"      6.8143 1.8148 0.0453 0.0187
-"Marching Cubes\n160^3"        0.1733 0.1769 0.0305 0.0289
-"Deferred+SSAO\n720p"          0.0674 0.0226 0.0258 0.0134
+"Volume u8\n256^3 720p"        2.4158 0.6361 0.0161 0.0121
+"Volume FP32\n256^3 720p"      2.5817 0.6793 0.0126 0.0085
+"Vol Shadows+HG\n256^3 720p"   4.8172 1.2050 0.0427 0.0144
+"Curved-Ray\n128^3 512^2"      6.7043 1.7917 0.0519 0.0194
+"Opaque 500k\n720p SSAA"       0.6757 0.1951 0.0779 0.0640
+"Marching Cubes\n160^3"        0.1734 0.1801 0.0302 0.0340
+"Deferred+SSAO\n720p"          0.0668 0.0206 0.0078 0.0045
 EOD
 
 set title 'FUNDAL GPU vs CPU Wall Time (RTX 4070 sm\_89, wait-bracketed)'
 set ylabel 'wall time [s] (log scale, lower is better)'
 set logscale y
-set yrange [0.005:12]
+set yrange [0.003:12]
 set grid ytics
 set style data histograms
 set style histogram clustered gap 1.5
