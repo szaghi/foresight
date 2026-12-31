@@ -631,7 +631,7 @@ contains
    real(R4P)                             :: ndl1, ndl2, ndh, rim, ao, amb, dif, spc, shi, spec_v, r_c, g_c, b_c
    integer(I4P)                          :: lut_i, i_m, s_k, sx_o, sy_o
    real(R4P)                             :: z0_s, z_s, dz_s, rad_px, ang_off, rr_s, ox, oy, occ, range_w
-   logical                               :: is_ortho, do_ssao, do_shad
+   logical                               :: is_ortho, do_ssao, do_shad, need_smap
    real(R4P),    allocatable             :: smap(:,:)
    integer(I4P)                          :: sm_n, pcf_dx, pcf_dy, sm_ix, sm_iy, sm_vis
    real(R4P)                             :: lr_w(3), lu_w(3), lf_w(3), sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag
@@ -846,20 +846,22 @@ contains
    if (allocated(self%last_smap)) deallocate(self%last_smap)
    sm_n = 1_I4P ; sm_umin = 0.0_R4P ; sm_vmin = 0.0_R4P ; sm_inv_s = 1.0_R4P ; sm_tex_w = 0.0_R4P ; sm_diag = 1.0_R4P
    lr_w = 0.0_R4P ; lu_w = 0.0_R4P ; lf_w = 0.0_R4P
-   if (do_shad .or. (allocated(self%volumes) .and. self%n_volumes > 0_I4P)) then
-      if (do_shad .or. any(self%volumes(1:self%n_volumes)%vol_shadows)) then
-         sm_n = self%shadow_size
-         call build_shadow_map(self, lkey, sm_n, smap, lr_w, lu_w, lf_w, sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag)
-         if (allocated(smap)) then
-            allocate(self%last_smap(sm_n, sm_n))
-            self%last_smap = smap
-            self%last_sm_lr = lr_w ; self%last_sm_lu = lu_w ; self%last_sm_lf = lf_w
-            self%last_sm_umin = sm_umin ; self%last_sm_vmin = sm_vmin ; self%last_sm_inv_s = sm_inv_s
-            self%last_sm_bias = max(self%shadow_bias * sm_diag, 1.5_R4P * sm_tex_w)
-            self%has_last_smap = .true.
-         else
-            do_shad = .false.
-         endif
+   need_smap = do_shad
+   if (.not. need_smap .and. allocated(self%volumes)) then
+      if (self%n_volumes > 0_I4P) need_smap = any(self%volumes(1:self%n_volumes)%vol_shadows)
+   endif
+   if (need_smap) then
+      sm_n = self%shadow_size
+      call build_shadow_map(self, lkey, sm_n, smap, lr_w, lu_w, lf_w, sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag)
+      if (allocated(smap)) then
+         allocate(self%last_smap(sm_n, sm_n))
+         self%last_smap = smap
+         self%last_sm_lr = lr_w ; self%last_sm_lu = lu_w ; self%last_sm_lf = lf_w
+         self%last_sm_umin = sm_umin ; self%last_sm_vmin = sm_vmin ; self%last_sm_inv_s = sm_inv_s
+         self%last_sm_bias = max(self%shadow_bias * sm_diag, 1.5_R4P * sm_tex_w)
+         self%has_last_smap = .true.
+      else
+         do_shad = .false.
       endif
    endif
    if (.not. allocated(smap)) allocate(smap(1, 1))
