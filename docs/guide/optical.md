@@ -255,6 +255,23 @@ plot 'run.h5' mesh field 'r' slice z 0 optical interferogram fringe 0.12 ref 1.0
 | `grain AMP` | Deterministic film grain amplitude | `0` |
 | `vignette STR` | Radial vignette strength | `0` |
 
+### Synthetic BOS tokens
+
+```gnuplot
+# Flow-distorted BOS speckle plate, direct |flow - ref| difference, or displacement magnitude:
+plot 'run.h5' mesh field 'r' los z optical bos standoff 0.8 gd 0.02 dot_radius 1.4 density 0.07 mode diff
+plot 'run.h5' mesh field 'r' los z optical bos standoff 0.8 gd 0.02 mode flow
+```
+
+| Token | Meaning | Default |
+|---|---|---|
+| `standoff L` | Background standoff distance $Z_D > 0$ | `1.0` |
+| `gd K` (or `k K`) | Gladstone–Dale factor scaling 2D gradient | `1.0` |
+| `dot_radius R` (or `radius R`) | 1-sigma Gaussian speckle dot radius [px] | `1.5` |
+| `density P` | Mean speckle dots per pixel in `(0, 0.4]` | `0.08` |
+| `seed S` | Deterministic SplitMix64 background seed | `2718281828` |
+| `mode flow\|ref\|diff\|disp` | Output plate (`flow`, reference `ref`, `|flow-ref|` `diff`, shift `|du,dv|` `disp`) | `flow` |
+
 ---
 
 ## Symmetry-Mirroring Parity Rules

@@ -1234,13 +1234,14 @@ contains
    type(scene3d_object)        :: sc_api
    type(script_object)         :: scr
    real(R8P),    allocatable   :: f1(:,:,:), f2(:,:,:)
-   integer(I4P), allocatable   :: dec_dsl(:,:,:), dec_api(:,:,:)
+   integer(I4P), allocatable   :: dec_dsl(:,:,:), dec_api(:,:,:), dec_opt(:,:,:)
    real(R8P)                   :: mlo(3), mhi(3), sp(3), x, y, z, r1, r2, vsp
-   integer(I4P)                :: i, j, k, ios, ndiff
+   integer(I4P)                :: i, j, k, ios, ndiff, ios_opt
    integer(I8P)                :: n_live, b_live
-   character(len=:), allocatable :: msg, script_txt
+   character(len=:), allocatable :: msg, script_txt, opt_txt
    character(len=*), parameter :: FVTI = 'foresight_dsl_mvol.vti'
    character(len=*), parameter :: FPNG = 'foresight_dsl_mvol.png'
+   character(len=*), parameter :: FOPT = 'foresight_dsl_optray.png'
 
    allocate(f1(N, N, N), f2(N, N, N))
    mlo = [-1.0_R8P, -1.0_R8P, -1.0_R8P]
@@ -1309,8 +1310,18 @@ contains
       call sc_api%free()
    endif
 
+   ! Also verify `optical_raytrace` directive inside `scene { ... }` DSL
+   opt_txt = 'scene {' // new_line('a') // &
+             '   optical_raytrace mesh "' // FVTI // '" field "s1" origin 0,0,-2 dir 0,0,1 width 2.0 height 2.0 ' // &
+             'nu 48 nv 48 spacing 0.125 gd 0.04 ref 0.0 step 0.5 screen 1.0 mode irradiance palette "inferno" ' // &
+             'output "' // FOPT // '"' // new_line('a') // &
+             '}'
+   call scr%run_text(opt_txt, ios_opt, msg)
+   if (ios_opt == 0_I4P) call png_read(FOPT, dec_opt, ios_opt, msg)
+
    call delete_if_exists(FVTI)
    call delete_if_exists(FPNG)
+   call delete_if_exists(FOPT)
    call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
 
    ndiff = -1_I4P
@@ -1318,11 +1329,12 @@ contains
       ndiff = count(dec_dsl /= dec_api)
    endif
 
-   if (ios /= 0_I4P .or. ndiff /= 0_I4P .or. n_live /= 0_I8P) then
-      print '(A,I4,2I8)', 'FAIL check_scene_dsl_volume_upgrades: '//trim(msg), ios, ndiff, n_live
+   if (ios /= 0_I4P .or. ios_opt /= 0_I4P .or. .not. allocated(dec_opt) .or. ndiff /= 0_I4P .or. n_live /= 0_I8P) then
+      print '(A,2I4,2I8)', 'FAIL check_scene_dsl_volume_upgrades: '//trim(msg), ios, ios_opt, ndiff, n_live
       nfail = nfail + 1_I4P
    else
-      print '(A,I0,A,I0)', '  ok scene DSL multi-vol FP32 + vol_shadows + HG parity: diff=', ndiff, ' live_allocs=', n_live
+      print '(A,I0,A,I0,A,I0)', '  ok scene DSL multi-vol FP32 + vol_shadows + HG + optical_raytrace: diff=', ndiff, &
+            ' opt_px=', size(dec_opt, 2), 'x', size(dec_opt, 3), ' live_allocs=', n_live
    endif
    endsubroutine check_scene_dsl_volume_upgrades
 

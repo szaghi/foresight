@@ -283,6 +283,18 @@ call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghost
                   'los z optical interferogram fringe 0.08 ref 0.0 finite carrier_spacing 0.2 carrier_angle 90 '// &
                   'phase 0.5 contrast 0.85 blur 0.5 grain 0.01 vignette 0.1', ios, msg)
 passed(16) = passed(16) .and. ios == 0_I4P
+call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghosts 2 field "f" '// &
+                  'los z optical bos standoff 0.5 gd 0.01 dot_radius 1.4 density 0.07 mode diff', ios, msg)
+passed(16) = passed(16) .and. ios == 0_I4P
+call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghosts 2 field "f" '// &
+                  'los z optical bos standoff 0.5 mode flow', ios, msg)
+passed(16) = passed(16) .and. ios == 0_I4P
+call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghosts 2 field "f" '// &
+                  'los z optical bos mode ref', ios, msg)
+passed(16) = passed(16) .and. ios == 0_I4P
+call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghosts 2 field "f" '// &
+                  'los z optical bos standoff 0.5 mode disp', ios, msg)
+passed(16) = passed(16) .and. ios == 0_I4P
 
 ! 17-20. Nonlinear curved-ray Gladstone-Dale 3D optical raytracer & oblique paraxial LOS (D2/D3)
 block

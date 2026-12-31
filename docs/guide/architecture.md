@@ -81,11 +81,15 @@ flowchart TD
   single-pass velocity-gradient operators (`q_criterion`, `lambda2`, `omega_criterion`, `curl_*`, `vorticity`,
   `helicity`, `div`, `strain_rate`) block by block with OpenMP parallelism; `foresight_mesh_slice` composes
   axis-aligned slices, oblique planes, lines, and 3D-to-2D line-of-sight integrals with deterministic ordering.
-- **2D optical flow, streamlines & plates** (`foresight_optical`, `foresight_streamlines`, `foresight_plates`):
-  customizable shadowgraph, schlieren, infinite-fringe interferogram, Gaussian blur, percentile clipping, tone mapping,
-  film grain, and vignette filters; 2D/3D normalized arc-length RK4 streamlines (power-clustered inflow rakes,
-  Jobard–Lefer even wake seeding, and Bishop-frame 3D streamtubes); and full-bleed publication plate helpers (split
-  views, multi-level color-coded AMR grids, translucent colorbar pills, body overlays, and zoomed callout insets).
+- **2D & 3D optical flow, streamlines & plates** (`foresight_optical`, `foresight_optical_ray`,
+  `foresight_optical_ray_kernels`, `foresight_streamlines`, `foresight_plates`):
+  OpenMP-parallel customizable shadowgraph, directional/darkfield/rainbow schlieren, infinite/finite-fringe
+  interferogram, synthetic Background-Oriented Schlieren (BOS), Gaussian blur, percentile clipping, tone mapping,
+  film grain, and vignette filters; nonlinear curved-ray Gladstone–Dale RK4 eikonal raytracing & arbitrary oblique
+  paraxial LOS on CPU OpenMP and FUNDAL GPU (`DEV_OAC` / `DEV_OMP`); 2D/3D normalized arc-length RK4 streamlines
+  (power-clustered inflow rakes, Jobard–Lefer even wake seeding, and Bishop-frame 3D streamtubes); and full-bleed
+  publication plate helpers (split views, multi-level color-coded AMR grids, translucent colorbar pills, body
+  overlays, and zoomed callout insets).
 - **3D CFD extraction, rendering, GPU offload & MPI in-situ/batch HPC** (`foresight_isosurface`,
   `foresight_isosurface_kernels`, `foresight_volume`, `foresight_render3d`, `foresight_render3d_annot`,
   `foresight_render3d_kernels`, `foresight_volume_render`, `foresight_volume_render_kernels`, `foresight_gpu`,
@@ -95,11 +99,13 @@ flowchart TD
   max/avg volume pooling, 3D Gaussian blur, bow-shock detection, and axisymmetric slice revolution; deterministic OpenMP
   32×32 tiled Z-buffer mesh rasterizer (Blinn–Phong, SSAO, 3×3 PCF directional soft shadows, per-tile K=8 translucent
   compositing, 3D bounding-box/triad/scalebar annotations, 2×2 SSAA) interleaved with an 8×8×8 brick-skipping direct
-  volume raycaster supporting camera-azimuth wedge cutaways and declarative `scene { ... }` DSL blocks; FUNDAL GPU
-  offload (`DEV_OAC` OpenACC & `DEV_OMP` OpenMP-target, zero GPU runtime deps in serial builds) for volume raycasting,
-  deferred shading, atomic-free Marching Cubes/Tets, and GPU-resident ADAM `q_gpu` slicing; and optional MPI batch &
-  in-situ solver bridging (`HDFor` `mpi_store`, zero-copy `set_field_view`, `O(W·H)` distributed 2D/optical reductions,
-  and `O(log P)` sort-last 3D opaque + volume compositing, strictly excluded from serial builds).
+  FP32 & `u8` simultaneous multi-volume (`<= 4`) raycaster supporting precomputed 3D `T_light` self-shadowing,
+  opaque-to-volume shadow shafts, Henyey–Greenstein single scattering, camera-azimuth wedge cutaways, and declarative
+  `scene { ... }` DSL blocks; FUNDAL GPU offload (`DEV_OAC` OpenACC & `DEV_OMP` OpenMP-target, zero GPU runtime deps
+  in serial builds) for FP32/`u8` multi-volume raycasting, `T_light` shadows, curved-ray optics, deferred shading,
+  atomic-free Marching Cubes/Tets, and GPU-resident ADAM `q_gpu` slicing; and optional MPI batch & in-situ solver
+  bridging (`HDFor` `mpi_store`, zero-copy `set_field_view`, `O(W·H)` distributed 2D/optical reductions, and
+  `O(log P)` sort-last 3D opaque + volume compositing, strictly excluded from serial builds).
 - **Devices & fonts** (`foresight_backend`, `foresight_backend_svg`, `foresight_backend_html`, `foresight_backend_png`,
   `foresight_backend_pdf`, `foresight_texpicture`, `foresight_backend_dumb`, `foresight_backend_block`, `foresight_png`,
   `foresight_deflate`, `foresight_font`, `foresight_fontdata*`, `foresight_math`, `foresight_mathfont*`,

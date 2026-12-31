@@ -26,8 +26,8 @@ use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : accumulate_plane_los, field_expression, paint_plane, sample_line
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object
-use foresight_optical, only : interferogram_filter, interferogram_finite, schlieren_directional, schlieren_filter, &
-                              schlieren_rainbow, shadowgraph_filter
+use foresight_optical, only : bos_background_pattern, bos_from_deflections, interferogram_filter, interferogram_finite, &
+                              schlieren_directional, schlieren_filter, schlieren_rainbow, shadowgraph_filter
 use foresight_streamlines, only : seed_inflow_rake, streamline_set, trace_streamlines, trace_streamlines_even
 use foresight_tokens, only : token_object, TOKEN_COMMA, TOKEN_STRING
 use foresight_unstructured, only : unstructured_mesh_object
@@ -48,6 +48,7 @@ integer(I4P), parameter :: OPT_NONE     = 0_I4P !< No optical post-filter.
 integer(I4P), parameter :: OPT_SHADOW   = 1_I4P !< Shadowgraph filter.
 integer(I4P), parameter :: OPT_SCHLIER  = 2_I4P !< Schlieren filter.
 integer(I4P), parameter :: OPT_INTERF   = 3_I4P !< Interferogram filter.
+integer(I4P), parameter :: OPT_BOS      = 4_I4P !< Synthetic Background-Oriented Schlieren (BOS).
 
 type :: mesh_item
    !< An item of `plot` on a mesh: what it asks for, then its rows.
@@ -84,6 +85,7 @@ type :: mesh_item
    logical                       :: opt_alt = .false.     !< Alternate tone mode (tanh for shadow, linear for schlieren).
    logical                       :: opt_invert = .false.  !< Invert bright/dark polarity.
    logical                       :: opt_has_gain = .false. !< Explicit `gain` supplied.
+   integer(I8P)                  :: opt_seed = 2718281828_I8P !< BOS speckle PRNG seed.
    real(R8P)                     :: ends(3,2) = 0.0_R8P   !< Ends of the line.
    integer(I4P)                  :: points = 0_I4P        !< Points along an axis or the line, 0 if not given.
    type(contour_object)          :: contour               !< Levels.
@@ -647,8 +649,82 @@ contains
                   exit
                endselect
             enddo
+         case ('bos')
+            self%optical = OPT_BOS
+            self%opt_mode = 'flow'
+            self%opt_p1 = 1.0_R8P ; self%opt_p2 = 1.0_R8P
+            self%opt_blur = 1.5_R8P ; self%opt_cutoff = 0.08_R8P
+            self%opt_seed = 2718281828_I8P
+            do while (i < n)
+               if (tokens(i + 1_I4P)%kind == TOKEN_COMMA .or. tokens(i + 1_I4P)%kind == TOKEN_STRING) exit
+               select case (tokens(i + 1_I4P)%text)
+               case ('standoff')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical bos standoff needs a positive distance', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P) then
+                     call fail('mesh: optical bos standoff needs a positive distance', iostat, iomsg) ; return
+                  endif
+                  self%opt_p1 = v(1)
+               case ('gd', 'k')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical bos gd needs a positive constant', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P) then
+                     call fail('mesh: optical bos gd needs a positive constant', iostat, iomsg) ; return
+                  endif
+                  self%opt_p2 = v(1)
+               case ('dot_radius', 'radius')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical bos dot_radius needs a positive radius', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P) then
+                     call fail('mesh: optical bos dot_radius needs a positive radius', iostat, iomsg) ; return
+                  endif
+                  self%opt_blur = v(1)
+               case ('density')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical bos density needs a value in (0, 0.4]', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P .or. v(1) > 0.4_R8P) then
+                     call fail('mesh: optical bos density needs a value in (0, 0.4]', iostat, iomsg) ; return
+                  endif
+                  self%opt_cutoff = v(1)
+               case ('seed')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical bos seed needs an integer', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+                  if (iostat /= 0_I4P .or. size(v) /= 1) then
+                     call fail('mesh: optical bos seed needs an integer', iostat, iomsg) ; return
+                  endif
+                  self%opt_seed = nint(v(1), I8P)
+               case ('mode')
+                  if (i + 2_I4P > n) then
+                     call fail('mesh: optical bos mode needs flow, ref, diff or disp', iostat, iomsg) ; return
+                  endif
+                  i = i + 2_I4P
+                  select case (tokens(i)%text)
+                  case ('flow', 'ref', 'diff', 'disp')
+                     self%opt_mode = tokens(i)%text
+                  case default
+                     call fail('mesh: optical bos mode unknown: '//tokens(i)%text, iostat, iomsg) ; return
+                  endselect
+               case default
+                  exit
+               endselect
+            enddo
          case default
-            call fail('mesh: optical takes shadowgraph, schlieren or interferogram, not '//value, iostat, iomsg)
+            call fail('mesh: optical takes shadowgraph, schlieren, interferogram or bos, not '//value, iostat, iomsg)
             return
          endselect
       case ('line')
@@ -1042,6 +1118,30 @@ contains
                                    grain=self%opt_grain, vignette_strength=self%opt_vignette)
       endif
       call move_alloc(filtered, plane%values)
+
+   case (OPT_BOS)
+      block
+         real(R8P), allocatable :: bg_ref(:,:), du_b(:,:), dv_b(:,:)
+         integer(I4P)           :: nbx, nby
+         nbx = size(plane%values, 1, kind=I4P) ; nby = size(plane%values, 2, kind=I4P)
+         call bos_background_pattern(nbx, nby, bg_ref, dot_radius=self%opt_blur, density=self%opt_cutoff, &
+                                     seed=self%opt_seed)
+         if (trim(self%opt_mode) == 'ref') then
+            call move_alloc(bg_ref, plane%values)
+         else
+            call plane_gradient_2d(plane%values, plane%spacing, gx, gy)
+            call bos_from_deflections(self%opt_p2 * gx, self%opt_p2 * gy, self%opt_p1, &
+                                      plane%spacing(1), plane%spacing(2), bg_ref, filtered, du=du_b, dv=dv_b)
+            select case (trim(self%opt_mode))
+            case ('diff')
+               plane%values = abs(filtered - bg_ref)
+            case ('disp')
+               plane%values = hypot(du_b, dv_b)
+            case default ! 'flow'
+               call move_alloc(filtered, plane%values)
+            endselect
+         endif
+      endblock
    endselect
    endsubroutine apply_optical_filter
 

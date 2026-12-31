@@ -21,6 +21,8 @@ use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : slice_field, slice_oblique_field
 use foresight_mesh_slice, only : mesh_oblique_plane, mesh_plane
 use foresight_mesh_xh5f, only : STEP_LAST, xh5f_object
+use foresight_optical, only : bos_background_pattern, bos_from_deflections, interferogram_filter, schlieren_filter
+use foresight_optical_ray, only : optical_ray_result, optical_ray_spec, optical_raytrace_volume
 use foresight_palette, only : gnuplot_color, palette_object, palette_words
 use foresight_png, only : png_write
 use foresight_render3d_annot, only : axes_box3d_object, draw_scene3d_annotations, scalebar3d_object, triad3d_object
@@ -2006,6 +2008,9 @@ contains
    !< - `key_light X Y Z` (or `key_light reset`)
    !< - `volume mesh 'file' field 'expr' [palette 'magma'] [spacing S] [step DS] [cutaway [ANG]] [linear]`
    !<            `[fp32] [range LO HI] [vol_shadows on|off] [shadow_strength S] [scattering G] [shade on|off]`
+   !< - `optical_raytrace mesh 'file' field 'expr' [origin X Y Z] [dir DX DY DZ] [up UX UY UZ] [width W] [height H]`
+   !<            `[nu NU] [nv NV] [spacing S] [gd K] [ref R0] [step DS] [screen L] [paraxial]`
+   !<            `[mode irradiance|schlieren|interferogram|bos] [palette 'inferno'] [output 'out.png']`
    !< - `output 'scene.png'`
    character(len=*),              intent(in)           :: body          !< Full `scene { ... }` or inner statements.
    type(scene3d_object),          intent(out)          :: sc            !< Populated 3D scene.
@@ -2493,6 +2498,92 @@ contains
                                cutaway_bow_only=.false., use_fp32=vfp32, vol_shadows=vshad, &
                                vol_shadow_strength=vsh_str, scattering_g=vscat_g)
          endif
+
+      case ('optical_raytrace', 'optical_ray')
+         block
+            type(optical_ray_spec)        :: osp
+            type(optical_ray_result)      :: ores
+            character(len=:), allocatable :: omode, oout
+            real(R8P), allocatable        :: img_o(:,:), bg_o(:,:), sc_o(:,:)
+            integer(I4P), allocatable     :: rgba_o(:,:,:)
+            real(R4P)                     :: lut_o(3, 0:255)
+            real(R8P)                     :: vmin_o, vmax_o, val_o, du_o, dv_o, l_stand
+            integer(I4P)                  :: px, py, idx_c
+            path = '' ; fexpr = '' ; pal = 'inferno' ; omode = 'irradiance' ; oout = '' ; vsp = 0.0_R8P
+            l_stand = 1.0_R8P
+            i = 2_I4P
+            do while (i <= nw)
+               select case (lower_str(words(i)))
+               case ('mesh')     ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+               case ('field')    ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+               case ('palette')  ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+               case ('mode')     ; omode = lower_str(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+               case ('output')   ; oout = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+               case ('spacing')  ; vsp = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+               case ('origin')
+                  call parse_vec3(words, i + 1_I4P, nw, osp%origin, iostat, iomsg) ; i = i + 4_I4P
+               case ('dir', 'view_dir')
+                  call parse_vec3(words, i + 1_I4P, nw, osp%view_dir, iostat, iomsg) ; i = i + 4_I4P
+               case ('up')
+                  call parse_vec3(words, i + 1_I4P, nw, osp%up, iostat, iomsg) ; i = i + 4_I4P
+               case ('width')    ; osp%width = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+               case ('height')   ; osp%height = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+               case ('nu')       ; osp%nu = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; i = i + 2_I4P
+               case ('nv')       ; osp%nv = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; i = i + 2_I4P
+               case ('gd', 'k')  ; osp%gladstone_dale = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+               case ('ref')      ; osp%rho_ref = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+               case ('step')     ; osp%step_scale = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+               case ('screen')   ; osp%screen_distance = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+               case ('standoff') ; l_stand = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+               case ('paraxial') ; osp%paraxial = .true. ; i = i + 1_I4P
+               case default      ; i = i + 1_I4P
+               endselect
+               if (iostat /= 0_I4P) return
+            enddo
+            call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+            call mesh%bounds(vmlo, vmhi)
+            if (vsp <= 0.0_R8P) vsp = maxval(vmhi - vmlo) / 64.0_R8P
+            call dvol%pool_mesh(mesh, fexpr, vmlo, vmhi, [vsp, vsp, vsp], iostat, iomsg, mode='avg')
+            if (iostat /= 0_I4P) return
+            call optical_raytrace_volume(dvol, osp, ores, iostat, iomsg)
+            if (iostat /= 0_I4P) return
+            if (do_render .and. len_trim(oout) > 0) then
+               select case (trim(omode))
+               case ('schlieren')
+                  call schlieren_filter(hypot(ores%eps_u, ores%eps_v), img_o, exp_map=.true., gain=5.0_R8P, invert=.true.)
+                  vmin_o = 0.0_R8P ; vmax_o = 1.0_R8P
+               case ('interferogram')
+                  vmin_o = max(maxval(abs(ores%opl)) / 8.0_R8P, 1.0e-8_R8P)
+                  call interferogram_filter(ores%opl, vmin_o, 0.0_R8P, img_o)
+                  vmin_o = 0.0_R8P ; vmax_o = 1.0_R8P
+               case ('bos')
+                  du_o = osp%width / real(max(osp%nu, 1_I4P), R8P)
+                  dv_o = osp%height / real(max(osp%nv, 1_I4P), R8P)
+                  call bos_background_pattern(osp%nu, osp%nv, bg_o)
+                  call bos_from_deflections(ores%eps_u, ores%eps_v, l_stand, du_o, dv_o, bg_o, sc_o)
+                  img_o = sc_o ; vmin_o = 0.0_R8P ; vmax_o = 1.0_R8P
+               case default ! 'irradiance'
+                  img_o = ores%irradiance
+                  vmin_o = 0.0_R8P ; vmax_o = max(3.0_R8P, maxval(img_o))
+               endselect
+               call build_palette_lut(trim(pal), lut_o)
+               allocate(rgba_o(4, osp%nu, osp%nv))
+               do py = 1_I4P, osp%nv
+                  do px = 1_I4P, osp%nu
+                     val_o = (img_o(px, osp%nv - py + 1_I4P) - vmin_o) / max(vmax_o - vmin_o, 1.0e-30_R8P)
+                     idx_c = min(max(nint(255.0_R8P * val_o, I4P), 0_I4P), 255_I4P)
+                     rgba_o(1, px, py) = nint(255.0_R4P * lut_o(1, idx_c), I4P)
+                     rgba_o(2, px, py) = nint(255.0_R4P * lut_o(2, idx_c), I4P)
+                     rgba_o(3, px, py) = nint(255.0_R4P * lut_o(3, idx_c), I4P)
+                     rgba_o(4, px, py) = 255_I4P
+                  enddo
+               enddo
+               call png_write(trim(oout), rgba_o, iostat=iostat, iomsg=iomsg)
+               if (iostat /= 0_I4P) return
+               out_file = trim(oout) ; rendered = .true.
+            endif
+            call ores%free()
+         endblock
 
       case default
          iostat = 1_I4P ; iomsg = 'scene: unknown directive "'//trim(words(1))//'"' ; return

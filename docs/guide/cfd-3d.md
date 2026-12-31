@@ -65,6 +65,8 @@ scene {
    isosurface mesh 'run.vti' field 'q_criterion(u,v,w)' level 0.22 color_field 'vorticity(u,v,w)' palette 'viridis'
    # Unstructured .vtu/.pvtu/.vtkhdf meshes auto-dispatch in isosurface, slice, oblique, and boundary:
    # boundary mesh 'wing.vtu' field 'cp' palette 'vik'
+   # Nonlinear curved-ray Gladstone-Dale optical raytracing (irradiance|schlieren|interferogram|bos):
+   # optical_raytrace mesh 'run.vti' field 'r' origin 0,0,-2 dir 0,0,1 nu 256 nv 256 gd 0.04 mode irradiance output 'caustic.png'
    output 'q_wake.png'
 }
 ```
@@ -190,16 +192,19 @@ Build modes in `fobos`:
 - **Two-pass atomic-free isosurfaces**: Marching Cubes (`extract_grid_gpu_mc`) and pure-tet Marching Tetrahedra (`extract_tets_gpu_mt`) count active cells/tets in Pass 1, prefix-sum a compact active list, and emit triangles in Pass 2 with zero GPU atomics — guaranteeing exact triangle counts, surface area parity ($\le 3.1 \times 10^{-8}$), and 0 bit differences across runs.
 - **Runtime toggle & synchronization**: set `FORESIGHT_NO_GPU=1` or call `gpu_set_enabled(.false.)` to force CPU execution for bit-level parity checks; call `gpu_sync()` before `system_clock` reads for wait-bracketed GPU timing.
 
-Measured wait-bracketed performance on **NVIDIA GeForce RTX 4070 (`sm_89`, Ada, NVHPC 26.9)** vs `i9-13900KF` CPU (`foresight_gpu_bench`, all checks `<= 1/255` on `100.0000%` of pixels, `0` 2-run diffs, `live_allocs = 0`):
+Measured wait-bracketed performance on **NVIDIA GeForce RTX 4070 (`sm_89`, Ada, NVHPC 26.9)** vs `i9-13900KF` CPU (`foresight_gpu_bench`, all 8 checks `<= 1/255` on `100.0000%` of pixels, `0` 2-run diffs, `live_allocs = 0`):
 
-| Kernel (`foresight_gpu_bench`) | CPU 1T | CPU 16T | RTX 4070 OpenACC | RTX 4070 OpenMP-target | Peak speedup | Parity vs CPU |
+| Kernel (`foresight_gpu_bench`) | CPU 1T | CPU 4T | RTX 4070 OpenACC | RTX 4070 OpenMP-target | Peak speedup | Parity vs CPU |
 | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
-| Volume raycast (`256³`, `1280×720`, 5-band + cutaway) | 2.280 s | 0.220 s | **0.0243 s** | **0.0219 s** | **104× (10.0× vs 16T)** | `100.00% <= 1/255` |
-| Marching Cubes (`160³`, 77,828 tris + scalar) | 0.168 s | 0.177 s | **0.0310 s** | **0.0300 s** | **5.9×** | exact tris, `3.1e-8` area |
-| Deferred shading + SSAO + 3×3 PCF (`1280×720`) | 0.0666 s | 0.0114 s | 0.0276 s | 0.0144 s | **2.4× vs 1T** (PCIe-bound) | `100.00% <= 1/255` |
-| Marching Tetrahedra (`135k` tets, 7,232 tris) | 0.0370 s | 0.0104 s | 0.0362 s | 0.0233 s | PCIe/WLS-bound at 135k | exact tris, `3.3e-9` area |
+| Volume raycast `u8` (`256³`, `1280×720`, 5-band + cutaway) | 2.466 s | 0.651 s | **0.0253 s** | **0.0180 s** | **137× (36.3× vs 4T)** | `100.00% <= 1/255` |
+| Direct FP32 volume raycast (`256³`, `1280×720`) | 2.599 s | 0.692 s | **0.0132 s** | **0.0084 s** | **309× (82.2× vs 4T)** | `100.00% <= 1/255` |
+| Volumetric `T_light` shadows + HG scattering (`256³`, `1280×720`) | 4.867 s | 1.213 s | **0.0175 s** | **0.0132 s** | **369× (92.1× vs 4T)** | `100.00% <= 1/255` |
+| Curved-ray Gladstone–Dale optical (`128³`, `512×512` RK4) | 6.814 s | 1.815 s | **0.0453 s** | **0.0187 s** | **364× (97.2× vs 4T)** | **`0.00` bit-exact** |
+| Marching Cubes (`160³`, 77,828 tris + scalar) | 0.173 s | 0.177 s | **0.0305 s** | **0.0289 s** | **6.1×** | exact tris, `3.1e-8` area |
+| Deferred shading + SSAO + 3×3 PCF (`1280×720`) | 0.0674 s | 0.0226 s | **0.0258 s** | **0.0134 s** | **5.0× vs 1T** (PCIe-bound) | `100.00% <= 1/255` |
+| Marching Tetrahedra (`135k` tets, 7,232 tris) | 0.0374 s | 0.0125 s | **0.0359 s** | **0.0118 s** | PCIe/WLS-bound at 135k | exact tris, `3.3e-9` area |
 
-<Plot name="cb_gpu_speedup" svg :width="740" :height="360" />
+<Plot name="cb_gpu_speedup" svg :width="880" :height="380" />
 
 Measured scaling on an 8-core / 16-thread CPU (`i9-13900KF`, 64-block $20^3$ 3D mesh + $1280\times 720$ composite volume/isosurface render, `gfortran 16.2.0 -O2 -fopenmp`):
 
