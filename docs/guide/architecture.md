@@ -81,15 +81,23 @@ flowchart TD
   single-pass velocity-gradient operators (`q_criterion`, `lambda2`, `omega_criterion`, `curl_*`, `vorticity`,
   `helicity`, `div`, `strain_rate`) block by block with OpenMP parallelism; `foresight_mesh_slice` composes
   axis-aligned slices, oblique planes, lines, and 3D-to-2D line-of-sight integrals with deterministic ordering.
-- **2D & 3D optical flow, streamlines & plates** (`foresight_optical`, `foresight_optical_ray`,
-  `foresight_optical_ray_kernels`, `foresight_streamlines`, `foresight_plates`):
+- **2D & 3D optical flow, LIC, wall loads, streamlines & plates** (`foresight_optical`, `foresight_optical_ray`,
+  `foresight_optical_ray_kernels`, `foresight_lic`, `foresight_streamlines`, `foresight_plates`):
   OpenMP-parallel customizable shadowgraph, directional/darkfield/rainbow schlieren, infinite/finite-fringe
   interferogram, synthetic Background-Oriented Schlieren (BOS), Gaussian blur, percentile clipping, tone mapping,
   film grain, and vignette filters; nonlinear curved-ray Gladstone–Dale RK4 eikonal raytracing & arbitrary oblique
-  paraxial LOS on CPU OpenMP and FUNDAL GPU (`DEV_OAC` / `DEV_OMP`); 2D/3D normalized arc-length RK4 streamlines
-  (power-clustered inflow rakes, Jobard–Lefer even wake seeding, and Bishop-frame 3D streamtubes); and full-bleed
-  publication plate helpers (split views, multi-level color-coded AMR grids, translucent colorbar pills, body
-  overlays, and zoomed callout insets).
+  paraxial LOS on CPU OpenMP and FUNDAL GPU (`DEV_OAC` / `DEV_OMP`); deterministic overflow-free 2D Fast-LIC &
+  Color-LIC plus 3D wall $C_p$/$C_f$, Dunavant order 1–3 force/moment integration (FOSSIL outward-normal convention,
+  Neumaier compensation), and half-edge manifold-constrained 3D surface oil-flow ribbons (`foresight_lic`); 2D/3D
+  normalized arc-length RK4 streamlines (power-clustered inflow rakes, Jobard–Lefer even wake seeding, and
+  Bishop-frame 3D streamtubes); and full-bleed publication plate helpers (split views, multi-level color-coded AMR
+  grids, translucent colorbar pills, body overlays, and zoomed callout insets).
+- **Temporal statistics, spectral analysis & modal decomposition** (`foresight_temporal`):
+  zero-dependency pure-Fortran unsteady analysis — first-sample-shifted streaming Chan–Welford mean, RMS, symmetric
+  Reynolds stresses, and TKE (`temporal_stats_object`, `temporal_stats_series`), $O(N\log N)$ radix-2 Cooley–Tukey
+  and Bluestein chirp-$z$ 1D complex FFT (`fft_1d`) with Welch one-sided PSD (`welch_psd`), and weighted Sirovich
+  snapshot POD solved via cyclic Jacobi with modified Gram–Schmidt $W$-reorthogonalization (`pod_result_object`,
+  `pod_snapshots` + `mesh_plane`/`volume_object`/VTK export).
 - **3D CFD extraction, rendering, GPU offload & MPI in-situ/batch HPC** (`foresight_isosurface`,
   `foresight_isosurface_kernels`, `foresight_volume`, `foresight_render3d`, `foresight_render3d_annot`,
   `foresight_render3d_kernels`, `foresight_volume_render`, `foresight_volume_render_kernels`, `foresight_gpu`,
@@ -97,15 +105,18 @@ flowchart TD
   `src/mpi/foresight_mpi_insitu` & `foresight_mpi_cli`):
   slab-streaming Marching Cubes and watertight Marching Tetrahedra isosurfaces with `.vtp`/`.vtkhdf` export; AMR
   max/avg volume pooling, 3D Gaussian blur, bow-shock detection, and axisymmetric slice revolution; deterministic OpenMP
-  32×32 tiled Z-buffer mesh rasterizer (Blinn–Phong, SSAO, 3×3 PCF directional soft shadows, per-tile K=8 translucent
+  tiled Z-buffer mesh rasterizer (Blinn–Phong, SSAO, 3×3 PCF directional soft shadows, per-tile K=8 translucent
   compositing, 3D bounding-box/triad/scalebar annotations, 2×2 SSAA) interleaved with an 8×8×8 brick-skipping direct
   FP32 & `u8` simultaneous multi-volume (`<= 4`) raycaster supporting precomputed 3D `T_light` self-shadowing,
   opaque-to-volume shadow shafts, Henyey–Greenstein single scattering, camera-azimuth wedge cutaways, and declarative
   `scene { ... }` DSL blocks; FUNDAL GPU offload (`DEV_OAC` OpenACC & `DEV_OMP` OpenMP-target, zero GPU runtime deps
-  in serial builds) for FP32/`u8` multi-volume raycasting, `T_light` shadows, curved-ray optics, deferred shading,
-  atomic-free Marching Cubes/Tets, and GPU-resident ADAM `q_gpu` slicing; and optional MPI batch & in-situ solver
-  bridging (`HDFor` `mpi_store`, zero-copy `set_field_view`, `O(W·H)` distributed 2D/optical reductions, and
-  `O(log P)` sort-last 3D opaque + volume compositing, strictly excluded from serial builds).
+  in serial builds) for zero-atomic `16×16` tile-binned opaque & shadow-map rasterization (`rasterize_tiles_dev`,
+  `rasterize_shadow_map_dev`), K=8 translucent shells with inline FP32/`u8` volume raycasting
+  (`render_translucent_kbuf_dev`), `T_light` shadows, curved-ray optics, deferred shading, atomic-free Marching
+  Cubes/Tets, and GPU-resident ADAM `q_gpu` slicing; and optional MPI batch & in-situ solver bridging (`HDFor`
+  `mpi_store`, zero-copy `set_field_view`, `O(W·H)` distributed 2D/optical reductions, and disjoint + general
+  overlapping Beer–Lambert slab + nested-AMR `amr_level` sort-last 3D compositing, strictly excluded from serial
+  builds).
 - **Devices & fonts** (`foresight_backend`, `foresight_backend_svg`, `foresight_backend_html`, `foresight_backend_png`,
   `foresight_backend_pdf`, `foresight_texpicture`, `foresight_backend_dumb`, `foresight_backend_block`, `foresight_png`,
   `foresight_deflate`, `foresight_font`, `foresight_fontdata*`, `foresight_math`, `foresight_mathfont*`,

@@ -42,27 +42,32 @@ npm run docs:api      # formal generate --mirror-sources --diagrams --project fo
 | `is_vtk_file`, `read_vtk`, `write_vtk`, `write_pvd` | `foresight_io_vtk` | pure-Fortran [VTKFortran](https://github.com/szaghi/VTKFortran) XML (`.vti`/`.vtr`/`.vts`/`.vtm`/`.pvd`) and VTKHDF (`.vtkhdf`) reader/writer — see [VTK XML and VTKHDF](mesh#vtk-xml-and-vtkhdf-files) |
 | `surface_object` | `foresight_surface` | ASCII/binary STL and 2D `.loop` loader with flat AABB BVH distance, meridian cuts, silhouettes, and body masks — see [Immersed bodies](mesh#immersed-bodies-stl-and-loop-surfaces) |
 
-### Optical flow visualization, streamlines, and publication plates
+### Optical flow visualization, LIC, wall loads, streamlines, and publication plates
 
 | Entity | Module | Purpose |
 |---|---|---|
-| `shadowgraph_filter`, `schlieren_filter`, `schlieren_directional`, `schlieren_rainbow`, `interferogram_filter`, `interferogram_finite`, `fringe_count`, `optical_percentile`, `percentile_clip`, `symmetric_range`, `tone_map`, `gaussian_blur`, `body_mask`, `crop_image`, `crop_plane`, `film_grain`, `vignette` | `foresight_optical` | wind-tunnel optical presets (knife-edge, dark-field, rainbow schlieren; linear/tanh/log1p shadowgraph; infinite/finite-fringe interferograms) and composable 2D image filters — see [Optical Flow Visualization](optical) |
+| `shadowgraph_filter`, `schlieren_filter`, `schlieren_directional`, `schlieren_rainbow`, `interferogram_filter`, `interferogram_finite`, `fringe_count`, `bos_background_pattern`, `bos_render`, `bos_from_deflections`, `optical_percentile`, `percentile_clip`, `symmetric_range`, `tone_map`, `gaussian_blur`, `body_mask`, `crop_image`, `crop_plane`, `film_grain`, `vignette` | `foresight_optical` | wind-tunnel optical presets (knife-edge, dark-field, rainbow schlieren; linear/tanh/log1p shadowgraph; infinite/finite-fringe interferograms; synthetic BOS) and OpenMP-parallel 2D image filters — see [Optical Flow Visualization](optical) |
+| `optical_ray_spec`, `optical_ray_result`, `optical_raytrace_volume` | `foresight_optical_ray` | nonlinear curved-ray Gladstone–Dale RK4 eikonal raytracing and arbitrary oblique paraxial LOS on CPU OpenMP & FUNDAL GPU — see [Curved-Ray Optics](optical#nonlinear-curved-ray-gladstone-dale-raytracing) |
+| `lic_white_noise`, `lic_2d`, `lic_plane`, `color_lic`, `surface_aero_loads_t`, `surface_to_indexed`, `surface_cp_cf`, `integrate_surface_loads`, `trace_surface_streamlines` | `foresight_lic` | deterministic OpenMP 2D Fast-LIC & Color-LIC, 3D wall $C_p$/$C_f$ & Dunavant order 1–3 force/moment integration (FOSSIL convention), and manifold-constrained 3D surface oil-flow streamlines/ribbons — see [2D Fast-LIC](optical#_2d-fast-lic-and-color-lic) and [Wall Cp/Cf & Oil-Flow](cfd-3d#aerodynamic-wall-cp-cf-loads-and-surface-oil-flow) |
 | `streamline_set`, `streamline3d_set`, `seed_inflow_rake`, `trace_streamlines`, `trace_streamlines_even`, `mesh_streamlines`, `trace_streamlines_3d`, `mesh_streamlines_3d`, `trace_unstructured_streamlines`, `trace_unstructured_streamlines_3d`, `streamlines_to_tubes` | `foresight_streamlines` | 2D/3D RK4 streamline integration (structured, AMR & unstructured), inflow rakes, Jobard–Lefer even wake seeding, and Bishop-frame 3D streamtubes — see [Streamlines](mesh#streamlines-on-uniform-and-amr-slices) |
 | `plate_begin`, `plate_split`, `plate_scalar_rgb`, `mesh_block_outlines`, `plate_amr_levels`, `plate_body_overlay`, `plate_colorbar_pill`, `plate_inset` | `foresight_plates` | full-bleed 2D CFD publication plate composition helpers — see [Publication CFD plates](mesh#publication-cfd-plates) |
 
-### 3D CFD extraction, headless rendering, and batch animations
+### 3D CFD extraction, GPU/headless rendering, temporal POD/PSD, and batch animations
 
 | Entity | Module | Purpose |
 |---|---|---|
 | `isosurface_object` | `foresight_isosurface` | slab-streaming Marching Cubes (structured/AMR) and watertight Marching Tetrahedra (`extract_unstructured`) 3D isosurfaces, exterior boundary extraction (`extract_boundary`), and `.vtp`/`.vtkhdf` PolyData I/O — see [Marching Cubes & Tetrahedra](cfd-3d#marching-cubes-and-marching-tetrahedra-3d-isosurfaces) |
 | `volume_object`, `plane_to_mesh`, `oblique_to_mesh` | `foresight_volume` | 3D AMR max/avg volume pooling, body cleaning, 3D blur, log quantization, bow-shock band detection, axisymmetric slice revolution, and 3D slice sheets — see [AMR Volume Pooling](cfd-3d#amr-volume-pooling-and-axisymmetric-slice-revolution) |
-| `scene3d_object`, `camera3d_object`, `material3d_object`, `transfer_function_object`, `build_scene_dsl`, `run_scene_dsl` | `foresight_render3d`, `foresight_volume_render` | OpenMP-tiled 3D Z-buffer mesh rasterizer, direct volume raycaster with wedge cutaways, and declarative `scene { ... }` DSL — see [3D CFD & Rendering](cfd-3d) |
+| `scene3d_object`, `camera3d_object`, `material3d_object`, `transfer_function_object`, `axes_box3d_object`, `triad3d_object`, `scalebar3d_object`, `hg_phase`, `build_scene_dsl`, `run_scene_dsl` | `foresight_render3d`, `foresight_volume_render` | OpenMP/FUNDAL-GPU tiled 3D Z-buffer & K=8 translucent rasterizer, direct FP32/`u8` multi-volume raycaster with volumetric shadows, Henyey–Greenstein scattering, wedge cutaways, and declarative `scene { ... }` DSL — see [3D CFD & Rendering](cfd-3d) |
+| `gpu_init`, `gpu_is_available`, `gpu_set_enabled`, `gpu_backend_name`, `gpu_sync`, `slice_adam_device_blocks`, `INSITU_OP_*` | `foresight_gpu`, `foresight_insitu_device_kernels` | FUNDAL GPU runtime control (`DEV_OAC` / `DEV_OMP`, CPU fallback in serial builds) and GPU-resident ADAM `q_gpu` device slicing — see [FUNDAL GPU Offload](cfd-3d#fundal-gpu-offload-openacc-openmp-target) |
+| `temporal_stats_object`, `temporal_stats_series`, `fft_1d`, `welch_psd`, `pod_result_object`, `pod_snapshots` | `foresight_temporal` | zero-dependency streaming Chan–Welford mean/RMS/Reynolds/TKE, pure-Fortran radix-2/Bluestein FFT + Welch PSD, and weighted Sirovich snapshot POD with `mesh_plane`/`volume_object`/VTK export — see [Temporal Statistics, Welch PSD and Snapshot POD](animations#temporal-statistics-welch-psd-and-snapshot-pod) |
 | `orbit_spec_object`, `batch_manifest_object`, `batch_frame_entry`, `discover_checkpoints`, `render_orbit`, `render_transient_script`, `encode_animation`, `ensure_directory`, `frame_filename`, `parse_frame_range`, `parse_orbit_spec_str` | `foresight_batch` | checkpoint discovery, 360° orbits, transient rendering, `frames.txt` manifests, and optional `ffmpeg` encoding — see [Animations & Batch](animations) |
 
-### Optional MPI batch module (`src/mpi/`, excluded from serial builds)
+### Optional MPI batch & in-situ modules (`src/mpi/`, excluded from serial builds)
 
 | Entity | Module | Purpose |
 |---|---|---|
 | `mpi_batch_orbit`, `mpi_batch_transient`, `mpi_load_xh5f_shared` | `foresight_mpi_batch` | rank-per-frame MPI orbits/transients and collective `HDFor` `mpi_store` XH5F v1 loading (`foresight-mpi-gnu`, `foresight-mpi-intel`) — see [MPI-parallel batch rendering](animations#mpi-parallel-batch-rendering-foresight-mpi) |
+| `mpi_insitu_slice_2d`, `mpi_insitu_optical`, `mpi_insitu_render3d` | `foresight_mpi_insitu` | zero-copy MPI in-situ 2D slice/LOS/optical reduction and disjoint + overlapping Beer–Lambert slab + nested-AMR sort-last 3D compositing — see [In-Situ Solver Bridge](/tutorial/09-batch-hpc/04-in-situ-solver-bridge) |
 
 The other modules are internal: their interfaces may change without notice.
