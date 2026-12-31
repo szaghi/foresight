@@ -9,7 +9,9 @@ program foresight_render3d_test
 !< 4. Declarative `scene { ... }` script DSL via `script_object%run_text` rendering a `.vtp` + `.stl` scene to PNG.
 use foresight_figure, only : figure_object
 use foresight_gpu, only : gpu_backend_name, gpu_is_available, gpu_set_enabled, gpu_sync
+use foresight_io_vtk, only : read_vtk, write_vtk
 use foresight_isosurface, only : isosurface_object
+use foresight_mesh, only : mesh_object
 use foresight_png, only : png_read
 use foresight_render3d, only : build_scene_dsl, hg_phase, scene3d_object, transfer_function_object
 use foresight_script, only : script_object
@@ -41,12 +43,13 @@ call check_fundal_gpu_volume(nfail)
 call check_fp32_volume_raycast(nfail)
 call check_multivolume_scene(nfail)
 call check_volumetric_shadows_scattering(nfail)
+call check_scene_dsl_volume_upgrades(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 15 checks passed.'
+print '(A)', 'foresight_render3d_test: all 16 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -1219,6 +1222,109 @@ contains
             ' gpu_ok=', 100.0_R8P * frac_ok, '% live_allocs=', n_live
    endif
    endsubroutine check_volumetric_shadows_scattering
+
+   subroutine check_scene_dsl_volume_upgrades(nfail)
+   !< Verify `scene { ... }` DSL parity for FP32 multi-volume + `vol_shadows` + `scattering` + `key_light`:
+   !< renders a 2-volume FP32 `.vti` scene via `script_object%run_text` and via direct Fortran API and asserts 0 diffs.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: N = 16_I4P, W = 96_I4P, H = 64_I4P
+   type(mesh_object)           :: mesh, rmesh
+   type(volume_object)         :: v1, v2
+   type(transfer_function_object) :: tf1, tf2
+   type(scene3d_object)        :: sc_api
+   type(script_object)         :: scr
+   real(R8P),    allocatable   :: f1(:,:,:), f2(:,:,:)
+   integer(I4P), allocatable   :: dec_dsl(:,:,:), dec_api(:,:,:)
+   real(R8P)                   :: mlo(3), mhi(3), sp(3), x, y, z, r1, r2, vsp
+   integer(I4P)                :: i, j, k, ios, ndiff
+   integer(I8P)                :: n_live, b_live
+   character(len=:), allocatable :: msg, script_txt
+   character(len=*), parameter :: FVTI = 'foresight_dsl_mvol.vti'
+   character(len=*), parameter :: FPNG = 'foresight_dsl_mvol.png'
+
+   allocate(f1(N, N, N), f2(N, N, N))
+   mlo = [-1.0_R8P, -1.0_R8P, -1.0_R8P]
+   sp = 2.0_R8P / real(N, R8P)
+   do k = 1_I4P, N
+      z = mlo(3) + (real(k, R8P) - 0.5_R8P) * sp(3)
+      do j = 1_I4P, N
+         y = mlo(2) + (real(j, R8P) - 0.5_R8P) * sp(2)
+         do i = 1_I4P, N
+            x = mlo(1) + (real(i, R8P) - 0.5_R8P) * sp(1)
+            r1 = sqrt((x + 0.25_R8P)**2 + y * y + z * z)
+            r2 = sqrt((x - 0.25_R8P)**2 + y * y + z * z)
+            f1(i, j, k) = exp(-(r1 / 0.48_R8P)**2)
+            f2(i, j, k) = exp(-(r2 / 0.44_R8P)**2)
+         enddo
+      enddo
+   enddo
+   call mesh%init(1_I4P, ['s1', 's2'])
+   call mesh%set_block(1_I4P, 'b1', mlo, sp, [N, N, N], iostat=ios, iomsg=msg)
+   if (ios == 0_I4P) call mesh%set_field(1_I4P, 's1', f1, iostat=ios, iomsg=msg)
+   if (ios == 0_I4P) call mesh%set_field(1_I4P, 's2', f2, iostat=ios, iomsg=msg)
+   if (ios == 0_I4P) call write_vtk(FVTI, mesh, ios, msg)
+   if (ios /= 0_I4P) then
+      print '(A)', 'FAIL check_scene_dsl_volume_upgrades write_vtk: '//trim(msg)
+      nfail = nfail + 1_I4P ; return
+   endif
+
+   script_txt = 'scene {' // new_line('a') // &
+                '   size 96, 64' // new_line('a') // &
+                '   background "#0b1018"' // new_line('a') // &
+                '   ssao off' // new_line('a') // &
+                '   key_light -0.7 0.5 0.4' // new_line('a') // &
+                '   camera pos 0.0,-3.2,1.2 focal 0,0,0 up 0,0,1 fov 36' // new_line('a') // &
+                '   volume mesh "' // FVTI // '" field "s1" palette "magma" spacing 0.125 step 0.5 linear fp32 ' // &
+                'range 0.0 1.0 vol_shadows on shadow_strength 0.80 scattering 0.50' // new_line('a') // &
+                '   volume mesh "' // FVTI // '" field "s2" palette "viridis" spacing 0.125 step 0.5 linear fp32 ' // &
+                'range 0.0 1.0 vol_shadows on shadow_strength 0.80 scattering 0.25' // new_line('a') // &
+                '   output "' // FPNG // '"' // new_line('a') // &
+                '}'
+   call scr%init('')
+   call scr%run_text(script_txt, ios, msg)
+   if (ios == 0_I4P) call png_read(FPNG, dec_dsl, ios, msg)
+
+   ! Exact equivalent via direct Fortran API
+   if (ios == 0_I4P) call read_vtk(FVTI, rmesh, ios, msg)
+   if (ios == 0_I4P) then
+      call rmesh%bounds(mlo, mhi)
+      vsp = 0.125_R8P
+      call v1%pool_mesh(rmesh, 's1', mlo, mhi, [vsp, vsp, vsp], ios, msg, mode='max')
+      if (ios == 0_I4P) call v2%pool_mesh(rmesh, 's2', mlo, mhi, [vsp, vsp, vsp], ios, msg, mode='max')
+      call tf1%init(palette='magma', unit_distance=0.25_R8P)
+      call tf1%set_piecewise([0.0_R8P, 0.2_R8P, 1.0_R8P], [0.0_R8P, 0.05_R8P, 0.6_R8P])
+      call tf2%init(palette='viridis', unit_distance=0.25_R8P)
+      call tf2%set_piecewise([0.0_R8P, 0.2_R8P, 1.0_R8P], [0.0_R8P, 0.05_R8P, 0.6_R8P])
+      call sc_api%init(width=W, height=H, background='#0b1018', ssao=.false.)
+      call sc_api%set_key_light(dir=[-0.7_R8P, 0.5_R8P, 0.4_R8P])
+      call sc_api%set_camera([0.0_R8P, -3.2_R8P, 1.2_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], up=[0.0_R8P, 0.0_R8P, 1.0_R8P], &
+                             fov_deg=36.0_R8P)
+      call sc_api%add_volume(v1, tf1, sample_step=0.5_R8P, shade=.true., cutaway=.false., cutaway_bow_only=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], vol_shadows=.true., &
+                             vol_shadow_strength=0.80_R8P, scattering_g=0.50_R8P)
+      call sc_api%add_volume(v2, tf2, sample_step=0.5_R8P, shade=.true., cutaway=.false., cutaway_bow_only=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], vol_shadows=.true., &
+                             vol_shadow_strength=0.80_R8P, scattering_g=0.25_R8P)
+      call sc_api%render(dec_api, ios, msg)
+      call sc_api%free()
+   endif
+
+   call delete_if_exists(FVTI)
+   call delete_if_exists(FPNG)
+   call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
+
+   ndiff = -1_I4P
+   if (ios == 0_I4P .and. allocated(dec_dsl) .and. allocated(dec_api)) then
+      ndiff = count(dec_dsl /= dec_api)
+   endif
+
+   if (ios /= 0_I4P .or. ndiff /= 0_I4P .or. n_live /= 0_I8P) then
+      print '(A,I4,2I8)', 'FAIL check_scene_dsl_volume_upgrades: '//trim(msg), ios, ndiff, n_live
+      nfail = nfail + 1_I4P
+   else
+      print '(A,I0,A,I0)', '  ok scene DSL multi-vol FP32 + vol_shadows + HG parity: diff=', ndiff, ' live_allocs=', n_live
+   endif
+   endsubroutine check_scene_dsl_volume_upgrades
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)

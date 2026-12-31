@@ -2003,7 +2003,9 @@ contains
    !< - `slice mesh 'file' field 'expr' axis x|y|z pos P [palette 'magma'] [clim LO,HI]`
    !< - `oblique mesh 'file' field 'expr' origin X,Y,Z normal NX,NY,NZ [palette 'magma'] [clim LO,HI]`
    !< - `boundary mesh 'file' [field 'expr'] [palette 'viridis'] [clim LO,HI] [color '#hex'] [specular S]`
+   !< - `key_light X Y Z` (or `key_light reset`)
    !< - `volume mesh 'file' field 'expr' [palette 'magma'] [spacing S] [step DS] [cutaway [ANG]] [linear]`
+   !<            `[fp32] [range LO HI] [vol_shadows on|off] [shadow_strength S] [scattering G] [shade on|off]`
    !< - `output 'scene.png'`
    character(len=*),              intent(in)           :: body          !< Full `scene { ... }` or inner statements.
    type(scene3d_object),          intent(out)          :: sc            !< Populated 3D scene.
@@ -2026,7 +2028,8 @@ contains
    type(volume_object)                        :: dvol
    type(transfer_function_object)             :: dtf
    real(R8P)                                  :: vsp, vcut_ang, vsmp, vmlo(3), vmhi(3), vgmax
-   logical                                    :: vcut, viris
+   real(R8P)                                  :: vrng(2), vsh_str, vscat_g, kl_dir(3)
+   logical                                    :: vcut, viris, vfp32, vhas_rng, vshad, vdo_shade
 
    iostat = 0_I4P
    iomsg = ''
@@ -2089,6 +2092,20 @@ contains
 
       case ('ssaa')
          if (nw >= 2_I4P) sc%ssaa = (lower_str(words(2)) == 'on' .or. lower_str(words(2)) == 'true')
+
+      case ('key_light', 'light')
+         if (nw >= 2_I4P) then
+            if (lower_str(words(2)) == 'reset' .or. lower_str(words(2)) == 'default') then
+               call sc%set_key_light(reset=.true.)
+            elseif (nw >= 4_I4P) then
+               kl_dir(1) = parse_num(words(2), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               kl_dir(2) = parse_num(words(3), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               kl_dir(3) = parse_num(words(4), iostat, iomsg) ; if (iostat /= 0_I4P) return
+               call sc%set_key_light(dir=kl_dir)
+            else
+               iostat = 1_I4P ; iomsg = 'scene: key_light expects X Y Z or reset' ; return
+            endif
+         endif
 
       case ('shadows', 'shadow')
          i = 2_I4P
@@ -2401,7 +2418,8 @@ contains
 
       case ('volume')
          path = '' ; fexpr = '' ; pal = 'magma' ; vsp = 0.0_R8P ; vsmp = 0.5_R8P ; vcut = .false. ; vcut_ang = 90.0_R8P
-         viris = .true.
+         viris = .true. ; vfp32 = .false. ; vhas_rng = .false. ; vrng = [0.0_R8P, 1.0_R8P]
+         vshad = .false. ; vsh_str = 0.75_R8P ; vscat_g = 0.0_R8P ; vdo_shade = .true.
          i = 2_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
@@ -2418,6 +2436,35 @@ contains
                   endif
                endif
             case ('linear')   ; viris = .false. ; i = i + 1_I4P
+            case ('fp32')     ; vfp32 = .true. ; i = i + 1_I4P
+            case ('range')
+               if (i + 2_I4P <= nw) then
+                  vrng(1) = parse_num(words(i + 1_I4P), iostat, iomsg) ; if (iostat /= 0_I4P) return
+                  vrng(2) = parse_num(words(i + 2_I4P), iostat, iomsg) ; if (iostat /= 0_I4P) return
+                  vhas_rng = .true. ; vfp32 = .true. ; i = i + 3_I4P
+               else
+                  iostat = 1_I4P ; iomsg = 'scene: volume range expects LO HI' ; return
+               endif
+            case ('vol_shadows', 'vol_shadow')
+               vshad = .true. ; i = i + 1_I4P
+               if (i <= nw) then
+                  select case (lower_str(words(i)))
+                  case ('on', 'true', '1')   ; vshad = .true.  ; i = i + 1_I4P
+                  case ('off', 'false', '0') ; vshad = .false. ; i = i + 1_I4P
+                  endselect
+               endif
+            case ('shadow_strength')
+               vsh_str = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('scattering', 'scattering_g')
+               vscat_g = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('shade')
+               i = i + 1_I4P
+               if (i <= nw) then
+                  select case (lower_str(words(i)))
+                  case ('on', 'true', '1')   ; vdo_shade = .true.  ; i = i + 1_I4P
+                  case ('off', 'false', '0') ; vdo_shade = .false. ; i = i + 1_I4P
+                  endselect
+               endif
             case default ; i = i + 1_I4P
             endselect
             if (iostat /= 0_I4P) return
@@ -2427,15 +2474,25 @@ contains
          if (vsp <= 0.0_R8P) vsp = maxval(vmhi - vmlo) / 64.0_R8P
          call dvol%pool_mesh(mesh, fexpr, vmlo, vmhi, [vsp, vsp, vsp], iostat, iomsg, mode='max')
          if (iostat /= 0_I4P) return
-         vgmax = dvol%percentile(99.8_R8P, positive_only=.true.)
-         call dvol%to_u8(max(vgmax, 1.0e-12_R8P), k_log=20.0_R8P)
+         if (.not. vfp32) then
+            vgmax = dvol%percentile(99.8_R8P, positive_only=.true.)
+            call dvol%to_u8(max(vgmax, 1.0e-12_R8P), k_log=20.0_R8P)
+         endif
          if (viris) then
             call dtf%set_iris_shock_preset(palette=pal)
          else
             call dtf%init(palette=pal, unit_distance=0.25_R8P)
             call dtf%set_piecewise([0.0_R8P, 0.2_R8P, 1.0_R8P], [0.0_R8P, 0.05_R8P, 0.6_R8P])
          endif
-         call sc%add_volume(dvol, dtf, sample_step=vsmp, cutaway=vcut, cutaway_angle=vcut_ang, cutaway_bow_only=.false.)
+         if (vhas_rng) then
+            call sc%add_volume(dvol, dtf, sample_step=vsmp, shade=vdo_shade, cutaway=vcut, cutaway_angle=vcut_ang, &
+                               cutaway_bow_only=.false., use_fp32=.true., v_range=vrng, vol_shadows=vshad, &
+                               vol_shadow_strength=vsh_str, scattering_g=vscat_g)
+         else
+            call sc%add_volume(dvol, dtf, sample_step=vsmp, shade=vdo_shade, cutaway=vcut, cutaway_angle=vcut_ang, &
+                               cutaway_bow_only=.false., use_fp32=vfp32, vol_shadows=vshad, &
+                               vol_shadow_strength=vsh_str, scattering_g=vscat_g)
+         endif
 
       case default
          iostat = 1_I4P ; iomsg = 'scene: unknown directive "'//trim(words(1))//'"' ; return

@@ -127,8 +127,9 @@ flowchart LR
 | `jitter` | `.true.` | Deterministic 64-bit SplitMix per-pixel ray-start jitter |
 | `cutaway`, `cutaway_axis`, `cutaway_angle` | `.false.`, `1` (`x`), `90.0°` | Camera-azimuth wedge cutaway settings |
 | `cutaway_bow_only` | `.true.` (if `bow_band` present) | Restrict cutaway wedge to the detected outer bow-shock shell |
-| `vol_shadows`, `vol_shadow_strength` | `.false.`, `0.75` | Precomputed 3D key-light transmittance grid $T_{\text{light}}$ (`<= 128³`) with opaque shadow-map occlusion |
-| `scattering_g` | `0.0` (isotropic) | Henyey–Greenstein single-scattering anisotropy $g \in (-0.95, 0.95)$ (`> 0` forward silver-lining, `< 0` backscatter) |
+| `vol_shadows`, `vol_shadow_strength` | `.false.`, `0.75` | Precomputed 3D key-light transmittance grid $T_{\text{light}}$ (`<= 128³`) with opaque shadow-map occlusion (DSL: `vol_shadows on shadow_strength S`) |
+| `scattering_g` | `0.0` (isotropic) | Henyey–Greenstein single-scattering anisotropy $g \in (-0.95, 0.95)$ (`> 0` forward silver-lining, `< 0` backscatter; DSL: `scattering G`) |
+| `set_key_light(dir)` | studio upper-right | Override world-space key-light direction for opaque shadows, 3D `T_light`, and HG scattering (DSL: `key_light X Y Z`) |
 
 ### Execution Paths & Current Engine Boundaries
 
