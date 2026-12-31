@@ -18,6 +18,9 @@ use penf, only : I4P, I8P, R8P
 implicit none
 private
 public :: body_mask
+public :: bos_background_pattern
+public :: bos_from_deflections
+public :: bos_render
 public :: crop_image
 public :: crop_plane
 public :: film_grain
@@ -102,7 +105,7 @@ contains
    vmax = max(abs(plo), abs(phi))
    endsubroutine symmetric_range
 
-   pure subroutine percentile_clip(img, lo_pct, hi_pct, out, vmin, vmax, normalize, mask)
+   subroutine percentile_clip(img, lo_pct, hi_pct, out, vmin, vmax, normalize, mask)
    !< Clip `img` to its `[lo_pct, hi_pct]` percentile range, optionally normalizing to `[0, 1]`.
    real(R8P),              intent(in)            :: img(:,:)  !< Input image.
    real(R8P),              intent(in)            :: lo_pct    !< Low percentile.
@@ -125,6 +128,7 @@ contains
    nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
    allocate(out(nx, ny))
    span = hi - lo
+   !$omp parallel do default(none) shared(img, out, nx, ny, lo, hi, span, norm) private(i, j) schedule(static)
    do j = 1_I4P, ny
       do i = 1_I4P, nx
          if (.not. ieee_is_finite(img(i, j))) then
@@ -141,9 +145,10 @@ contains
          endif
       enddo
    enddo
+   !$omp end parallel do
    endsubroutine percentile_clip
 
-   pure subroutine tone_map(img, mode, out, gain, scale, offset)
+   subroutine tone_map(img, mode, out, gain, scale, offset)
    !< Nonlinear tone mapping: `'tanh'` (`offset + 0.5*tanh(gain*img/scale)`), `'exp'` (`1 - exp(-gain*max(img,0)/scale)`),
    !< or `'log1p'` (`log(1 + gain*max(img,0)/scale) / log(1 + gain)`).
    real(R8P),              intent(in)           :: img(:,:) !< Input image.
@@ -153,7 +158,7 @@ contains
    real(R8P),              intent(in), optional :: scale    !< Normalization scale (default 1.0).
    real(R8P),              intent(in), optional :: offset   !< Center offset for `'tanh'` (default 0.5).
    real(R8P)                                    :: g, sc, off, denom, x !< Parameters.
-   integer(I4P)                                 :: i, j, nx, ny !< Counters.
+   integer(I4P)                                 :: i, j, nx, ny, mode_id !< Counters & mode code.
 
    sc = 1.0_R8P
    if (present(scale)) sc = scale
@@ -162,21 +167,22 @@ contains
    if (present(offset)) off = offset
    select case (trim(mode))
    case ('tanh')
-      g = 1.6_R8P
+      mode_id = 1_I4P ; g = 1.6_R8P
       if (present(gain)) g = gain
    case ('exp')
-      g = 6.0_R8P
+      mode_id = 2_I4P ; g = 6.0_R8P
       if (present(gain)) g = gain
    case ('log1p')
-      g = 10.0_R8P
+      mode_id = 3_I4P ; g = 10.0_R8P
       if (present(gain)) g = gain
    case default
-      g = 1.0_R8P
+      mode_id = 0_I4P ; g = 1.0_R8P
       if (present(gain)) g = gain
    endselect
    denom = log(1.0_R8P + max(g, 1.0e-12_R8P))
    nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
    allocate(out(nx, ny))
+   !$omp parallel do default(none) shared(img, out, nx, ny, mode_id, g, sc, off, denom) private(i, j, x) schedule(static)
    do j = 1_I4P, ny
       do i = 1_I4P, nx
          if (.not. ieee_is_finite(img(i, j))) then
@@ -184,21 +190,22 @@ contains
             cycle
          endif
          x = img(i, j) / sc
-         select case (trim(mode))
-         case ('tanh')
+         select case (mode_id)
+         case (1_I4P)
             out(i, j) = off + 0.5_R8P * tanh(g * x)
-         case ('exp')
+         case (2_I4P)
             out(i, j) = 1.0_R8P - exp(-g * max(x, 0.0_R8P))
-         case ('log1p')
+         case (3_I4P)
             out(i, j) = log(1.0_R8P + g * max(x, 0.0_R8P)) / denom
          case default
             out(i, j) = x
          endselect
       enddo
    enddo
+   !$omp end parallel do
    endsubroutine tone_map
 
-   pure subroutine gaussian_blur(img, sigma, out)
+   subroutine gaussian_blur(img, sigma, out)
    !< Separable 2D Gaussian blur with reflect-edge boundary conditions (matching `scipy.ndimage.gaussian_filter` /
    !< `album3d_render.py`'s `gauss_blur` with `truncate = 4.0`).
    real(R8P),              intent(in)  :: img(:,:) !< Input image.
@@ -225,6 +232,7 @@ contains
 
    allocate(tmp(nx, ny))
    ! Pass 1: along axis 1 (reflect padding: -1 -> 1, 0 -> 1, nx+1 -> nx, matching scipy mode='reflect')
+   !$omp parallel do default(none) shared(img, tmp, ker, nx, ny, rad) private(i, j, m, idx, acc) schedule(static)
    do j = 1_I4P, ny
       do i = 1_I4P, nx
          acc = 0.0_R8P
@@ -235,7 +243,9 @@ contains
          tmp(i, j) = acc
       enddo
    enddo
+   !$omp end parallel do
    ! Pass 2: along axis 2
+   !$omp parallel do default(none) shared(tmp, out, ker, nx, ny, rad) private(i, j, m, idx, acc) schedule(static)
    do j = 1_I4P, ny
       do i = 1_I4P, nx
          acc = 0.0_R8P
@@ -246,6 +256,7 @@ contains
          out(i, j) = acc
       enddo
    enddo
+   !$omp end parallel do
    endsubroutine gaussian_blur
 
    pure function reflect_index(idx, n) result(r)
@@ -378,7 +389,7 @@ contains
    out = ieor(z, shiftr(z, 31))
    endsubroutine splitmix64_next
 
-   pure subroutine vignette(img, strength)
+   subroutine vignette(img, strength)
    !< Apply smooth radial darkening `1 - strength * ((2*u-1)^2 + (2*v-1)^2) / 2` to `[0, 1]` plate `img`.
    real(R8P), intent(inout) :: img(:,:) !< Normalized image modified in place.
    real(R8P), intent(in)    :: strength !< Corner falloff in `[0, 1]` (e.g. 0.18).
@@ -387,6 +398,7 @@ contains
 
    if (strength <= 0.0_R8P) return
    nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
+   !$omp parallel do default(none) shared(img, nx, ny, strength) private(i, j, u, v, r2, fac) schedule(static)
    do j = 1_I4P, ny
       v = 2.0_R8P * (real(j, R8P) - 0.5_R8P) / real(max(ny, 1_I4P), R8P) - 1.0_R8P
       do i = 1_I4P, nx
@@ -397,12 +409,13 @@ contains
          img(i, j) = min(max(img(i, j) * fac, 0.0_R8P), 1.0_R8P)
       enddo
    enddo
+   !$omp end parallel do
    endsubroutine vignette
 
    !--- Optical flow visualization presets -----------------------------------------------------------------------------
 
-   pure subroutine shadowgraph_filter(lap, out, clip_lo, clip_hi, tanh_map, gain, blur_sigma, mask, vmin, vmax, &
-                                      tone, invert, grain, grain_seed, vignette_strength)
+   subroutine shadowgraph_filter(lap, out, clip_lo, clip_hi, tanh_map, gain, blur_sigma, mask, vmin, vmax, &
+                                 tone, invert, grain, grain_seed, vignette_strength)
    !< Shadowgraph optical filter on Laplacian of density `lap`:
    !< - `tone = 'linear'` (default when `tanh_map` absent/`.false.`, `shadowgraph.py` parity): `shown = -lap`,
    !<   symmetric percentile range `[-m, m]` from `[clip_lo, clip_hi]` (defaults `1.0, 99.0`), clipped to `[-m, m]`.
@@ -481,6 +494,7 @@ contains
       endif
       denom = log(1.0_R8P + max(g, 1.0e-12_R8P))
       allocate(out(nx, ny))
+      !$omp parallel do default(none) shared(work, out, nx, ny, g, denom) private(i, j, u) schedule(static)
       do j = 1_I4P, ny
          do i = 1_I4P, nx
             if (ieee_is_finite(work(i, j))) then
@@ -491,6 +505,7 @@ contains
             endif
          enddo
       enddo
+      !$omp end parallel do
       call apply_unit_post(out, 1.0_R8P, do_inv, gr, grain_seed, vig)
       if (present(vmin)) vmin = 0.0_R8P
       if (present(vmax)) vmax = 1.0_R8P
@@ -503,6 +518,7 @@ contains
       endif
       call symmetric_range(work, plo, phi, m_lim, mask)
       allocate(out(nx, ny))
+      !$omp parallel do default(none) shared(work, out, nx, ny, m_lim, do_inv) private(i, j) schedule(static)
       do j = 1_I4P, ny
          do i = 1_I4P, nx
             if (ieee_is_finite(work(i, j))) then
@@ -513,13 +529,16 @@ contains
             endif
          enddo
       enddo
+      !$omp end parallel do
       if (gr > 0.0_R8P .or. vig > 0.0_R8P) then
          if (m_lim > 1.0e-30_R8P) then
+            !$omp parallel do default(none) shared(out, nx, ny, m_lim) private(i, j) schedule(static)
             do j = 1_I4P, ny
                do i = 1_I4P, nx
                   if (ieee_is_finite(out(i, j))) out(i, j) = 0.5_R8P + 0.5_R8P * (out(i, j) / m_lim)
                enddo
             enddo
+            !$omp end parallel do
             call apply_unit_post(out, 1.0_R8P, .false., gr, grain_seed, vig)
             if (present(vmin)) vmin = 0.0_R8P
             if (present(vmax)) vmax = 1.0_R8P
@@ -531,9 +550,9 @@ contains
    endselect
    endsubroutine shadowgraph_filter
 
-   pure subroutine schlieren_filter(grad_img, out, exp_map, gain, clip_lo, clip_hi, mask, vmin, vmax, &
-                                    cutoff, gamma, invert, blur_sigma, grain, grain_seed, vignette_strength, &
-                                    knife_angle, mode, gy)
+   subroutine schlieren_filter(grad_img, out, exp_map, gain, clip_lo, clip_hi, mask, vmin, vmax, &
+                               cutoff, gamma, invert, blur_sigma, grain, grain_seed, vignette_strength, &
+                               knife_angle, mode, gy)
    !< Numerical schlieren optical filter on density gradient magnitude or directional component:
    !< - Default (`exp_map=.true.`, `fig256_render.py`/`album3d_render.py` parity): mask body to 0, optional
    !<   `blur_sigma`, `scale = percentile(grad, clip_hi)` (default 99.7), optional deadband `cutoff` (`0..1`),
@@ -600,11 +619,13 @@ contains
       if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
       if (cut > 0.0_R8P) then
          inv_c = 1.0_R8P / max(1.0_R8P - cut, 1.0e-12_R8P)
+         !$omp parallel do default(none) shared(work, nx, ny, sc, cut, inv_c) private(i, j) schedule(static)
          do j = 1_I4P, ny
             do i = 1_I4P, nx
                if (ieee_is_finite(work(i, j))) work(i, j) = max(work(i, j) / sc - cut, 0.0_R8P) * inv_c
             enddo
          enddo
+         !$omp end parallel do
          call tone_map(work, 'exp', out, gain=g, scale=1.0_R8P)
       else
          call tone_map(work, 'exp', out, gain=g, scale=sc)
@@ -616,11 +637,13 @@ contains
       call percentile_clip(work, plo, phi, out, vmin=lo_v, vmax=hi_v, mask=mask)
       if (do_inv .or. abs(gam - 1.0_R8P) > 1.0e-12_R8P .or. gr > 0.0_R8P .or. vig > 0.0_R8P) then
          if (hi_v > lo_v) then
+            !$omp parallel do default(none) shared(out, nx, ny, lo_v, hi_v) private(i, j) schedule(static)
             do j = 1_I4P, ny
                do i = 1_I4P, nx
                   if (ieee_is_finite(out(i, j))) out(i, j) = (out(i, j) - lo_v) / (hi_v - lo_v)
                enddo
             enddo
+            !$omp end parallel do
             call apply_unit_post(out, gam, do_inv, gr, grain_seed, vig)
             lo_v = 0.0_R8P ; hi_v = 1.0_R8P
          endif
@@ -630,9 +653,9 @@ contains
    endif
    endsubroutine schlieren_filter
 
-   pure subroutine schlieren_directional(gx, gy, out, knife_angle, mode, cutoff, exp_map, gain, gamma, &
-                                         clip_lo, clip_hi, invert, blur_sigma, grain, grain_seed, &
-                                         vignette_strength, mask, vmin, vmax)
+   subroutine schlieren_directional(gx, gy, out, knife_angle, mode, cutoff, exp_map, gain, gamma, &
+                                    clip_lo, clip_hi, invert, blur_sigma, grain, grain_seed, &
+                                    vignette_strength, mask, vmin, vmax)
    !< Directional wind-tunnel schlieren filter from 2D density-gradient components `(gx, gy)`:
    !< - `mode = 'knife'` (default): signed knife-edge response along normal `(cos(theta), sin(theta))` where
    !<   `theta = knife_angle` [deg] (`0` = vertical knife sensing `gx`, `90` = horizontal knife sensing `gy`).
@@ -700,6 +723,7 @@ contains
    select case (trim(m_str))
    case ('magnitude', 'mag')
       allocate(proj(nx, ny))
+      !$omp parallel do default(none) shared(wx, wy, proj, nx, ny) private(i, j) schedule(static)
       do j = 1_I4P, ny
          do i = 1_I4P, nx
             if (ieee_is_finite(wx(i, j)) .and. ieee_is_finite(wy(i, j))) then
@@ -709,6 +733,7 @@ contains
             endif
          enddo
       enddo
+      !$omp end parallel do
       call schlieren_filter(proj, out, exp_map=use_exp, gain=gain, clip_lo=clip_lo, clip_hi=clip_hi, mask=mask, &
                             vmin=vmin, vmax=vmax, cutoff=cutoff, gamma=gam, invert=do_inv, grain=gr, &
                             grain_seed=grain_seed, vignette_strength=vig)
@@ -719,6 +744,7 @@ contains
       g   = 6.0_R8P  ; if (present(gain))   g   = gain
       phi = 99.7_R8P ; if (present(clip_hi)) phi = clip_hi
       allocate(proj(nx, ny), out(nx, ny))
+      !$omp parallel do default(none) shared(wx, wy, proj, nx, ny) private(i, j) schedule(static)
       do j = 1_I4P, ny
          do i = 1_I4P, nx
             if (ieee_is_finite(wx(i, j)) .and. ieee_is_finite(wy(i, j))) then
@@ -728,9 +754,12 @@ contains
             endif
          enddo
       enddo
+      !$omp end parallel do
       sc = optical_percentile(proj, phi, mask)
       if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
       inv_c = 1.0_R8P / max(1.0_R8P - cut, 1.0e-12_R8P)
+      !$omp parallel do default(none) shared(proj, out, nx, ny, sc, cut, inv_c, use_exp, g) private(i, j, u) &
+      !$omp schedule(static)
       do j = 1_I4P, ny
          do i = 1_I4P, nx
             if (.not. ieee_is_finite(proj(i, j))) then
@@ -745,6 +774,7 @@ contains
             endif
          enddo
       enddo
+      !$omp end parallel do
 
    case default ! 'knife'
       cut = 0.5_R8P  ; if (present(cutoff))  cut = min(max(cutoff, 0.0_R8P), 1.0_R8P)
@@ -753,6 +783,7 @@ contains
       ca  = cos(ang * PI / 180.0_R8P)
       sa  = sin(ang * PI / 180.0_R8P)
       allocate(proj(nx, ny), out(nx, ny))
+      !$omp parallel do default(none) shared(wx, wy, proj, nx, ny, ca, sa) private(i, j) schedule(static)
       do j = 1_I4P, ny
          do i = 1_I4P, nx
             if (ieee_is_finite(wx(i, j)) .and. ieee_is_finite(wy(i, j))) then
@@ -762,8 +793,10 @@ contains
             endif
          enddo
       enddo
+      !$omp end parallel do
       call symmetric_range(proj, plo, phi, sc, mask)
       if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
+      !$omp parallel do default(none) shared(proj, out, nx, ny, sc, cut, use_exp, g) private(i, j, u) schedule(static)
       do j = 1_I4P, ny
          do i = 1_I4P, nx
             if (.not. ieee_is_finite(proj(i, j))) then
@@ -778,6 +811,7 @@ contains
             endif
          enddo
       enddo
+      !$omp end parallel do
    endselect
 
    call apply_unit_post(out, gam, do_inv, gr, grain_seed, vig)
@@ -785,8 +819,8 @@ contains
    if (present(vmax)) vmax = 1.0_R8P
    endsubroutine schlieren_directional
 
-   pure subroutine schlieren_rainbow(gx, gy, r, g, b, gain, cutoff, gamma, clip_hi, blur_sigma, &
-                                     grain, grain_seed, vignette_strength, invert, mask)
+   subroutine schlieren_rainbow(gx, gy, r, g, b, gain, cutoff, gamma, clip_hi, blur_sigma, &
+                                grain, grain_seed, vignette_strength, invert, mask)
    !< Color rainbow schlieren (Howes 1984 / Settles): maps density-gradient direction `atan2(gy, gx)` onto the
    !< HSV hue wheel (opposite directions are strictly 180 deg opposite hues) and normalized gradient magnitude onto
    !< saturation (bright-field white background when `invert=.false.`, dark-field black background when `invert=.true.`).
@@ -834,6 +868,7 @@ contains
       endif
    endif
 
+   !$omp parallel do default(none) shared(wx, wy, mag, nx, ny) private(i, j) schedule(static)
    do j = 1_I4P, ny
       do i = 1_I4P, nx
          if (ieee_is_finite(wx(i, j)) .and. ieee_is_finite(wy(i, j))) then
@@ -843,10 +878,13 @@ contains
          endif
       enddo
    enddo
+   !$omp end parallel do
    sc = optical_percentile(mag, phi, mask)
    if (sc <= 1.0e-30_R8P) sc = 1.0_R8P
    inv_c = 1.0_R8P / max(1.0_R8P - cut, 1.0e-12_R8P)
 
+   !$omp parallel do default(none) shared(wx, wy, mag, r, g, b, nx, ny, sc, cut, inv_c, kg, gam, do_inv) &
+   !$omp private(i, j, val, u, sat, hue, rr, gg, bb) schedule(static)
    do j = 1_I4P, ny
       do i = 1_I4P, nx
          if (.not. ieee_is_finite(wx(i, j)) .or. .not. ieee_is_finite(wy(i, j))) then
@@ -869,6 +907,7 @@ contains
          r(i, j) = rr ; g(i, j) = gg ; b(i, j) = bb
       enddo
    enddo
+   !$omp end parallel do
 
    if (gr > 0.0_R8P) then
       call film_grain(r, gr, seed=grain_seed)
@@ -882,7 +921,7 @@ contains
    endif
    endsubroutine schlieren_rainbow
 
-   pure subroutine apply_unit_post(img, gam, do_inv, gr, grain_seed, vig)
+   subroutine apply_unit_post(img, gam, do_inv, gr, grain_seed, vig)
    !< Apply optional gamma, inversion, deterministic film grain, and radial vignette on a `[0, 1]` plate.
    real(R8P),    intent(inout)        :: img(:,:)
    real(R8P),    intent(in)           :: gam, gr, vig
@@ -892,18 +931,22 @@ contains
 
    nx = size(img, 1, kind=I4P) ; ny = size(img, 2, kind=I4P)
    if (abs(gam - 1.0_R8P) > 1.0e-12_R8P) then
+      !$omp parallel do default(none) shared(img, nx, ny, gam) private(i, j) schedule(static)
       do j = 1_I4P, ny
          do i = 1_I4P, nx
             if (ieee_is_finite(img(i, j))) img(i, j) = min(max(img(i, j), 0.0_R8P), 1.0_R8P)**gam
          enddo
       enddo
+      !$omp end parallel do
    endif
    if (do_inv) then
+      !$omp parallel do default(none) shared(img, nx, ny) private(i, j) schedule(static)
       do j = 1_I4P, ny
          do i = 1_I4P, nx
             if (ieee_is_finite(img(i, j))) img(i, j) = 1.0_R8P - min(max(img(i, j), 0.0_R8P), 1.0_R8P)
          enddo
       enddo
+      !$omp end parallel do
    endif
    if (gr > 0.0_R8P) call film_grain(img, gr, seed=grain_seed)
    if (vig > 0.0_R8P) call vignette(img, vig)
@@ -936,8 +979,8 @@ contains
    endselect
    endsubroutine hsv_to_rgb
 
-   pure subroutine interferogram_filter(rho, fringe, rho_ref, out, phase_shift, contrast, invert, &
-                                        blur_sigma, grain, grain_seed, vignette_strength, mask)
+   subroutine interferogram_filter(rho, fringe, rho_ref, out, phase_shift, contrast, invert, &
+                                   blur_sigma, grain, grain_seed, vignette_strength, mask)
    !< Infinite-fringe interferogram intensity:
    !< `I = 0.5*(1 - contrast) + contrast * cos^2(pi*(rho - rho_ref)/fringe + phase_shift)`.
    !< Defaults (`phase_shift=0`, `contrast=1`, `invert=.false.`) reproduce `cos^2(pi*(rho - rho_ref)/fringe)`
@@ -976,6 +1019,8 @@ contains
    endif
 
    allocate(out(nx, ny))
+   !$omp parallel do default(none) shared(work, out, nx, ny, rho_ref, fringe, p0, base, con) private(i, j, c) &
+   !$omp schedule(static)
    do j = 1_I4P, ny
       do i = 1_I4P, nx
          if (ieee_is_finite(work(i, j))) then
@@ -986,13 +1031,14 @@ contains
          endif
       enddo
    enddo
+   !$omp end parallel do
    call apply_unit_post(out, 1.0_R8P, do_inv, gr, grain_seed, vig)
    if (present(mask)) call body_mask(out, mask, 0.0_R8P)
    endsubroutine interferogram_filter
 
-   pure subroutine interferogram_finite(rho, x, y, fringe, rho_ref, carrier_spacing, out, &
-                                        carrier_angle, phase_shift, contrast, invert, blur_sigma, &
-                                        grain, grain_seed, vignette_strength, mask)
+   subroutine interferogram_finite(rho, x, y, fringe, rho_ref, carrier_spacing, out, &
+                                   carrier_angle, phase_shift, contrast, invert, blur_sigma, &
+                                   grain, grain_seed, vignette_strength, mask)
    !< Finite-fringe (tilted-mirror Mach-Zehnder) interferogram:
    !< `s(x, y) = x*cos(alpha) + y*sin(alpha)`,
    !< `phi(x, y) = pi*((rho - rho_ref)/fringe + s/carrier_spacing) + phase_shift`,
@@ -1040,6 +1086,8 @@ contains
    endif
 
    allocate(out(nx, ny))
+   !$omp parallel do default(none) shared(work, x, y, out, nx, ny, rho_ref, fringe, ca, sa, lam, p0, base, con) &
+   !$omp private(i, j, s_coord, c) schedule(static)
    do j = 1_I4P, ny
       do i = 1_I4P, nx
          if (ieee_is_finite(work(i, j))) then
@@ -1051,9 +1099,135 @@ contains
          endif
       enddo
    enddo
+   !$omp end parallel do
    call apply_unit_post(out, 1.0_R8P, do_inv, gr, grain_seed, vig)
    if (present(mask)) call body_mask(out, mask, 0.0_R8P)
    endsubroutine interferogram_finite
+
+   !--- Synthetic Background-Oriented Schlieren (BOS) ------------------------------------------------------------------
+
+   subroutine bos_background_pattern(nu, nv, bg_ref, dot_radius, density, seed)
+   !< Generate a deterministic, high-contrast random Gaussian-dot BOS background plate `bg_ref(nu, nv)` in `[0, 1]`.
+   !< Uses per-tile SplitMix64 hashing so results are 100% bit-identical across compilers and OpenMP thread counts.
+   integer(I4P),           intent(in)           :: nu, nv     !< Background plate resolution [px].
+   real(R8P), allocatable, intent(out)          :: bg_ref(:,:) !< Reference BOS speckle plate in `[0, 1]`.
+   real(R8P),              intent(in), optional :: dot_radius !< 1-sigma Gaussian dot radius [px] (default `1.5`).
+   real(R8P),              intent(in), optional :: density    !< Mean dots per pixel `in [0.005, 0.4]` (default `0.08`).
+   integer(I8P),           intent(in), optional :: seed       !< Deterministic SplitMix64 seed (default `2718281828`).
+   real(R8P)                                    :: rad, dens, p_occ, inv_2r2, dx, dy, cx_pos, cy_pos, amp, acc
+   real(R8P)                                    :: u0, u1, u2, u3
+   integer(I4P)                                 :: cell, srch, i, j, cx0, cy0, cx, cy
+   integer(I8P)                                 :: base_seed, st, z
+   integer(I8P), parameter                      :: MASK53 = int(z'001FFFFFFFFFFFFF', I8P)
+   real(R8P),    parameter                      :: INV53  = 1.0_R8P / 9007199254740992.0_R8P
+   integer(I8P), parameter                      :: H_X    = 2654435761_I8P
+   integer(I8P), parameter                      :: H_Y    = 2246822519_I8P
+
+   rad = 1.5_R8P ; if (present(dot_radius)) rad = max(dot_radius, 0.5_R8P)
+   dens = 0.08_R8P ; if (present(density)) dens = min(max(density, 0.005_R8P), 0.4_R8P)
+   base_seed = 2718281828_I8P ; if (present(seed)) base_seed = seed
+
+   cell = max(2_I4P, int(floor(1.0_R8P / sqrt(dens)), I4P))
+   p_occ = min(1.0_R8P, dens * real(cell * cell, R8P))
+   srch = max(1_I4P, int(ceiling(3.5_R8P * rad / real(cell, R8P)), I4P))
+   inv_2r2 = 0.5_R8P / (rad * rad)
+
+   allocate(bg_ref(nu, nv))
+   !$omp parallel do default(none) shared(bg_ref, nu, nv, cell, srch, p_occ, inv_2r2, base_seed) &
+   !$omp private(i, j, cx0, cy0, cx, cy, st, z, u0, u1, u2, u3, cx_pos, cy_pos, amp, dx, dy, acc) schedule(static)
+   do j = 1_I4P, nv
+      cy0 = (j - 1_I4P) / cell
+      do i = 1_I4P, nu
+         cx0 = (i - 1_I4P) / cell
+         acc = 0.0_R8P
+         do cy = cy0 - srch, cy0 + srch
+            do cx = cx0 - srch, cx0 + srch
+               st = ieor(base_seed, int(cx, I8P) * H_X + int(cy, I8P) * H_Y)
+               call splitmix64_next(st, z) ; u0 = real(iand(shiftr(z, 11), MASK53), R8P) * INV53
+               if (u0 > p_occ) cycle
+               call splitmix64_next(st, z) ; u1 = real(iand(shiftr(z, 11), MASK53), R8P) * INV53
+               call splitmix64_next(st, z) ; u2 = real(iand(shiftr(z, 11), MASK53), R8P) * INV53
+               call splitmix64_next(st, z) ; u3 = real(iand(shiftr(z, 11), MASK53), R8P) * INV53
+               cx_pos = real(cx * cell, R8P) + 1.0_R8P + (0.12_R8P + 0.76_R8P * u1) * real(cell, R8P)
+               cy_pos = real(cy * cell, R8P) + 1.0_R8P + (0.12_R8P + 0.76_R8P * u2) * real(cell, R8P)
+               amp = 0.78_R8P + 0.22_R8P * u3
+               dx = real(i, R8P) - cx_pos
+               dy = real(j, R8P) - cy_pos
+               acc = acc + amp * exp(-(dx * dx + dy * dy) * inv_2r2)
+            enddo
+         enddo
+         bg_ref(i, j) = max(0.0_R8P, 1.0_R8P - min(acc, 1.0_R8P))
+      enddo
+   enddo
+   !$omp end parallel do
+   endsubroutine bos_background_pattern
+
+   subroutine bos_render(bg_ref, du, dv, img_flow)
+   !< Warp reference BOS background `bg_ref(nu, nv)` by apparent pixel displacements `(du, dv)` via sub-pixel
+   !< bilinear interpolation `img_flow(i, j) = bg_ref(i - du(i, j), j - dv(i, j))` with reflect boundaries.
+   !< Exact zero displacement (`du = dv = 0`) reproduces `bg_ref` bit-identically.
+   real(R8P),              intent(in)  :: bg_ref(:,:)   !< Reference background plate `(nu, nv)`.
+   real(R8P),              intent(in)  :: du(:,:), dv(:,:) !< Apparent pixel shift `(nu, nv)`.
+   real(R8P), allocatable, intent(out) :: img_flow(:,:) !< Flow-distorted BOS plate `(nu, nv)`.
+   integer(I4P)                        :: nu, nv, i, j, i0, j0, i1, j1, r0, r1, c0, c1
+   real(R8P)                           :: fu, fv, tx, ty
+
+   nu = min(size(bg_ref, 1, kind=I4P), min(size(du, 1, kind=I4P), size(dv, 1, kind=I4P)))
+   nv = min(size(bg_ref, 2, kind=I4P), min(size(du, 2, kind=I4P), size(dv, 2, kind=I4P)))
+   allocate(img_flow(nu, nv))
+   !$omp parallel do default(none) shared(bg_ref, du, dv, img_flow, nu, nv) &
+   !$omp private(i, j, fu, fv, i0, j0, i1, j1, tx, ty, r0, r1, c0, c1) schedule(static)
+   do j = 1_I4P, nv
+      do i = 1_I4P, nu
+         if (.not. (ieee_is_finite(du(i, j)) .and. ieee_is_finite(dv(i, j)))) then
+            img_flow(i, j) = bg_ref(i, j)
+            cycle
+         endif
+         fu = real(i, R8P) - du(i, j)
+         fv = real(j, R8P) - dv(i, j)
+         i0 = int(floor(fu), I4P) ; i1 = i0 + 1_I4P ; tx = fu - real(i0, R8P)
+         j0 = int(floor(fv), I4P) ; j1 = j0 + 1_I4P ; ty = fv - real(j0, R8P)
+         r0 = reflect_index(i0, nu) ; r1 = reflect_index(i1, nu)
+         c0 = reflect_index(j0, nv) ; c1 = reflect_index(j1, nv)
+         img_flow(i, j) = (1.0_R8P - tx) * (1.0_R8P - ty) * bg_ref(r0, c0) + &
+                          tx             * (1.0_R8P - ty) * bg_ref(r1, c0) + &
+                          (1.0_R8P - tx) * ty             * bg_ref(r0, c1) + &
+                          tx             * ty             * bg_ref(r1, c1)
+      enddo
+   enddo
+   !$omp end parallel do
+   endsubroutine bos_render
+
+   subroutine bos_from_deflections(eps_u, eps_v, standoff, spacing_u, spacing_v, bg_ref, img_flow, du, dv)
+   !< Convert angular ray deflections `(eps_u, eps_v)` [rad] to apparent background pixel displacements
+   !< `du = standoff * eps_u / spacing_u`, `dv = standoff * eps_v / spacing_v`, and warp `bg_ref` into `img_flow`.
+   real(R8P),              intent(in)            :: eps_u(:,:), eps_v(:,:) !< Deflection angles [rad] `(nu, nv)`.
+   real(R8P),              intent(in)            :: standoff               !< Background standoff distance `Z_D`.
+   real(R8P),              intent(in)            :: spacing_u, spacing_v   !< Pixel spacing in world units (> 0).
+   real(R8P),              intent(in)            :: bg_ref(:,:)            !< Reference BOS background plate `(nu, nv)`.
+   real(R8P), allocatable, intent(out)           :: img_flow(:,:)          !< Flow-distorted BOS plate `(nu, nv)`.
+   real(R8P), allocatable, intent(out), optional :: du(:,:), dv(:,:)       !< Optional apparent shifts [px].
+   real(R8P), allocatable                        :: du_loc(:,:), dv_loc(:,:)
+   real(R8P)                                     :: su, sv
+   integer(I4P)                                  :: nu, nv, i, j
+
+   nu = min(size(bg_ref, 1, kind=I4P), min(size(eps_u, 1, kind=I4P), size(eps_v, 1, kind=I4P)))
+   nv = min(size(bg_ref, 2, kind=I4P), min(size(eps_u, 2, kind=I4P), size(eps_v, 2, kind=I4P)))
+   su = standoff / max(abs(spacing_u), 1.0e-30_R8P)
+   sv = standoff / max(abs(spacing_v), 1.0e-30_R8P)
+   allocate(du_loc(nu, nv), dv_loc(nu, nv))
+   !$omp parallel do default(none) shared(eps_u, eps_v, du_loc, dv_loc, nu, nv, su, sv) private(i, j) schedule(static)
+   do j = 1_I4P, nv
+      do i = 1_I4P, nu
+         du_loc(i, j) = su * eps_u(i, j)
+         dv_loc(i, j) = sv * eps_v(i, j)
+      enddo
+   enddo
+   !$omp end parallel do
+   call bos_render(bg_ref(1:nu, 1:nv), du_loc, dv_loc, img_flow)
+   if (present(du)) call move_alloc(du_loc, du)
+   if (present(dv)) call move_alloc(dv_loc, dv)
+   endsubroutine bos_from_deflections
 
    pure function fringe_count(rho, extent, points, fringe, rho_ref, samples) result(count_val)
    !< Count dark fringes crossed along polyline `points(2, npts)` in `[xmin, xmax, ymin, ymax]` coordinates

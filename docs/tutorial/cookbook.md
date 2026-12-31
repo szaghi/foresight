@@ -2602,6 +2602,17 @@ caustic focusing, curved deflection schlieren, and OPL interferograms. See
 
 <Plot name="cb_optical_curved_caustic" png dark :width="1020" :height="760" caption="2x2 oblique paraxial LOS vs nonlinear RK4 curved-ray Gladstone-Dale caustics, schlieren, and OPL interferogram" />
 
+### Synthetic Background-Oriented Schlieren (BOS)
+
+Generate a deterministic Gaussian-dot background plate (`bos_background_pattern`), warp it sub-pixel by curved-ray
+Gladstone–Dale deflections (`bos_from_deflections` / `bos_render`), and compare reference, distorted, direct
+difference, and apparent pixel shift maps. See
+[Optical Flow Visualization](/guide/optical#synthetic-background-oriented-schlieren-bos).
+
+<<< @/examples/snippets/cb_optical_bos-bos.f90{fortran}
+
+<Plot name="cb_optical_bos" png dark :width="1020" :height="760" caption="2x2 synthetic Background-Oriented Schlieren (BOS): reference speckle plate, distorted plate, direct difference, and apparent pixel shift" />
+
 ### Shadowgraph tone curves and finite-fringe interferograms
 
 Compare photographic `tanh` vs signed `log1p` shadowgraph tone curves alongside infinite-fringe and tilted-mirror

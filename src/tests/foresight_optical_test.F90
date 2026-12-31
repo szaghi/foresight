@@ -2,11 +2,11 @@
 !< plus optional binary dump mode (`--dump FILE`) for cross-compiler byte-identity and IRIS Python parity checks.
 program foresight_optical_test
 use, intrinsic :: iso_fortran_env, only : output_unit
-use foresight, only : body_mask, crop_image, crop_plane, film_grain, fringe_count, gaussian_blur, &
-                      interferogram_filter, interferogram_finite, mesh_plane, optical_percentile, &
-                      optical_ray_result, optical_ray_spec, optical_raytrace_volume, percentile_clip, &
-                      schlieren_directional, schlieren_filter, schlieren_rainbow, script_object, shadowgraph_filter, &
-                      symmetric_range, tone_map, vignette, volume_object, I4P, I8P, R4P, R8P
+use foresight, only : body_mask, bos_background_pattern, bos_from_deflections, bos_render, crop_image, crop_plane, &
+                      film_grain, fringe_count, gaussian_blur, interferogram_filter, interferogram_finite, mesh_plane, &
+                      optical_percentile, optical_ray_result, optical_ray_spec, optical_raytrace_volume, &
+                      percentile_clip, schlieren_directional, schlieren_filter, schlieren_rainbow, script_object, &
+                      shadowgraph_filter, symmetric_range, tone_map, vignette, volume_object, I4P, I8P, R4P, R8P
 use foresight_gpu, only : gpu_set_enabled
 use fundal, only : dev_get_alloc_stats
 
@@ -24,7 +24,7 @@ character(len=256)            :: arg1, arg2
 character(len=:), allocatable :: msg
 type(mesh_plane)              :: pl, pl_crop
 type(script_object)           :: scr
-logical                       :: passed(20), exists
+logical                       :: passed(22), exists
 
 ! Build deterministic analytic 2D density field (bow-shock + expansion profile) with exact gradient & Laplacian
 ext = [-2.0_R8P, 4.0_R8P, -2.0_R8P, 2.0_R8P]
@@ -376,6 +376,66 @@ block
    if (.not. all(passed(17:20))) then
       write(output_unit, '(A,4ES11.3,2F8.3,I6)') 'curved-ray diag:', max_e_err/max(max_e_ref,1e-12_R8P), &
             err_obl, err_gpu, mean_irr, peak_irr, real(n_live, R8P), ios
+   endif
+endblock
+
+! 21-22. Synthetic Background-Oriented Schlieren (BOS): zero-deflection exactness & sub-pixel shift recovery (<= 0.1 px)
+block
+   integer(I4P), parameter :: NB = 128_I4P, MLAG = 5_I4P
+   real(R8P), allocatable  :: bg_ref(:,:), img0(:,:), img_sh(:,:), img_fd(:,:), du_f(:,:), dv_f(:,:)
+   real(R8P)               :: z2(NB, NB), du_a(NB, NB), dv_a(NB, NB), eu_a(NB, NB), ev_a(NB, NB)
+   real(R8P)               :: cc(-MLAG:MLAG, -MLAG:MLAG), mr, mf, du_t, dv_t, du_rec, dv_rec, err_z, err_fd
+   real(R8P)               :: cm, c0, cp, denom_p
+   integer(I4P)            :: lu, lv, lum, lvm, ii, jj, n_in
+
+   call bos_background_pattern(NB, NB, bg_ref, dot_radius=1.5_R8P, density=0.08_R8P, seed=2718281828_I8P)
+   z2 = 0.0_R8P
+   call bos_render(bg_ref, z2, z2, img0)
+   err_z = maxval(abs(img0 - bg_ref))
+   passed(21) = minval(bg_ref) < 0.25_R8P .and. maxval(bg_ref) > 0.95_R8P .and. err_z == 0.0_R8P
+
+   du_t = 2.35_R8P ; dv_t = -1.70_R8P
+   du_a = du_t ; dv_a = dv_t
+   call bos_render(bg_ref, du_a, dv_a, img_sh)
+   eu_a = du_t * 0.01_R8P / 0.5_R8P ; ev_a = dv_t * 0.01_R8P / 0.5_R8P
+   call bos_from_deflections(eu_a, ev_a, 0.5_R8P, 0.01_R8P, 0.01_R8P, bg_ref, img_fd, du_f, dv_f)
+   err_fd = maxval(abs(img_fd - img_sh))
+
+   n_in = (NB - 30_I4P) * (NB - 30_I4P)
+   mr = sum(bg_ref(16:NB-15, 16:NB-15)) / real(n_in, R8P)
+   lum = 0_I4P ; lvm = 0_I4P ; cc = 0.0_R8P
+   do lv = -MLAG, MLAG
+      do lu = -MLAG, MLAG
+         mf = sum(img_sh(16+lu:NB-15+lu, 16+lv:NB-15+lv)) / real(n_in, R8P)
+         cc(lu, lv) = 0.0_R8P
+         do jj = 16_I4P, NB - 15_I4P
+            do ii = 16_I4P, NB - 15_I4P
+               cc(lu, lv) = cc(lu, lv) + (bg_ref(ii, jj) - mr) * (img_sh(ii + lu, jj + lv) - mf)
+            enddo
+         enddo
+         if (cc(lu, lv) > cc(lum, lvm)) then
+            lum = lu ; lvm = lv
+         endif
+      enddo
+   enddo
+   du_rec = real(lum, R8P) ; dv_rec = real(lvm, R8P)
+   if (abs(lum) < MLAG) then
+      cm = log(max(cc(lum - 1, lvm), 1.0e-30_R8P))
+      c0 = log(max(cc(lum,     lvm), 1.0e-30_R8P))
+      cp = log(max(cc(lum + 1, lvm), 1.0e-30_R8P))
+      denom_p = cm - 2.0_R8P * c0 + cp
+      if (abs(denom_p) > 1.0e-12_R8P) du_rec = du_rec + 0.5_R8P * (cm - cp) / denom_p
+   endif
+   if (abs(lvm) < MLAG) then
+      cm = log(max(cc(lum, lvm - 1), 1.0e-30_R8P))
+      c0 = log(max(cc(lum, lvm    ), 1.0e-30_R8P))
+      cp = log(max(cc(lum, lvm + 1), 1.0e-30_R8P))
+      denom_p = cm - 2.0_R8P * c0 + cp
+      if (abs(denom_p) > 1.0e-12_R8P) dv_rec = dv_rec + 0.5_R8P * (cm - cp) / denom_p
+   endif
+   passed(22) = err_fd <= 1.0e-12_R8P .and. abs(du_rec - du_t) <= 0.1_R8P .and. abs(dv_rec - dv_t) <= 0.1_R8P
+   if (.not. all(passed(21:22))) then
+      write(output_unit, '(A,2ES11.3,4F9.4)') 'bos diag:', err_z, err_fd, du_rec, dv_rec, du_t, dv_t
    endif
 endblock
 

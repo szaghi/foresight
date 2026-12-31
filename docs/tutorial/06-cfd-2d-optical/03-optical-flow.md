@@ -44,6 +44,15 @@ viewing angle through a 3D density volume — call `optical_raytrace_volume(vol,
 
 <Plot name="cb_optical_curved_caustic" png dark :width="1020" :height="760" />
 
+## Synthetic Background-Oriented Schlieren (BOS)
+
+Pair `optical_raytrace_volume` (or 2D projected gradients) with `bos_background_pattern` and `bos_from_deflections`
+to synthesize reference/flow BOS speckle plates for direct comparison or PIV cross-correlation validation:
+
+<<< @/examples/snippets/cb_optical_bos-bos.f90{fortran}
+
+<Plot name="cb_optical_bos" png dark :width="1020" :height="760" />
+
 ## Archival Photographic Plates (Grain, Vignette, and Body Masking)
 
 Combining `interferogram_filter` (or `schlieren_filter`) with deterministic SplitMix64 `film_grain`, `vignette`, and a

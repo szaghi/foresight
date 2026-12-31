@@ -964,7 +964,7 @@ contains
    enddo
    endsubroutine plane_gradient_2d
 
-   pure subroutine apply_optical_filter(self, plane, has_rgb, rr, gg, bb)
+   subroutine apply_optical_filter(self, plane, has_rgb, rr, gg, bb)
    !< Apply the configured optical preset on `plane` (producing grayscale `plane%values` or RGB channels).
    class(mesh_item),       intent(in)    :: self
    type(mesh_plane),       intent(inout) :: plane

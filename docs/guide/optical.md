@@ -289,14 +289,14 @@ flowchart LR
 - **3D-to-2D line-of-sight integration (`los_field` / `foresight_mesh_slice`)**: `plan_los` builds a uniform finest-level 2D grid; each AMR block is integrated along the viewing axis into a thread-local 2D slab (`compute_los_slab`, OpenMP block-parallel) and deterministically upsampled onto the target grid (`add_los_slab`), guaranteeing **0 bit diffs** across OpenMP thread counts. Under MPI (`mpi_insitu_optical`), local LOS slabs reduce across ranks via exact additive `MPI_SUM` before filtering on rank 0.
 - **Exact percentile & Gaussian parity**: `optical_percentile` packs finite unmasked pixels and sorts via `foresight_sort::sort_r8` with linear index interpolation (matching NumPy's `nanpercentile` to $\le 10^{-12}$). `gaussian_blur` applies two separable 1D passes with `rad = nint(4*sigma)` and mirrored index reflection (`d c b a | a b c d | d c b a`), matching `scipy.ndimage.gaussian_filter(..., mode='reflect', truncate=4.0)`.
 - **Compiler-independent grain**: `film_grain` draws two 53-bit uniforms per pixel from a pure 64-bit SplitMix64 generator (`splitmix64_next`) to form zero-mean triangular noise in `[-amplitude, +amplitude]`, producing byte-identical plates across `gfortran`, `ifx`, and `nvfortran`.
-- **Precision & safety**: all procedures in `foresight_optical` are `pure` FP64 (`R8P`), propagate non-finite pixels safely without IEEE traps, and zero masked solid cells before percentile normalization.
+- **Precision, concurrency & safety**: all 2D optical filters (`gaussian_blur`, `shadowgraph_filter`, `schlieren_filter`, `schlieren_directional`, `schlieren_rainbow`, `interferogram_filter`, `interferogram_finite`, `bos_background_pattern`, `bos_render`, `tone_map`, `vignette`) run in FP64 (`R8P`) with `default(none)` OpenMP parallel loops (`0` bit diffs across 1..N threads), propagate non-finite pixels safely without IEEE traps, and zero masked solid cells before percentile normalization.
 
 ### Current Physical & Implementation Boundaries
 
 1. **Paraxial straight-ray (`los_field`) AND nonlinear curved-ray (`optical_raytrace_volume`) optics**:
    - Fast axis-aligned paraxial LOS integration (`los_field` / `mpi_insitu_optical`) remains the zero-overhead default for standard shadowgraph/schlieren/interferogram plates.
    - For arbitrary oblique viewing angles or strong refractive-index gradients (shock focusing, caustics), `optical_raytrace_volume(vol, spec, res)` (`foresight_optical_ray`, re-exported by `foresight`) integrates the nonlinear Gladstone–Dale eikonal ray equation $d\mathbf{x}/ds = \mathbf{d}$, $d(n\mathbf{d})/ds = K\nabla\rho$ ($n = 1 + K\rho$) via 4th-order Runge–Kutta (RK4) in perturbation momentum form (or exact oblique straight-ray LOS with `spec%paraxial = .true.`) on both CPU OpenMP and FUNDAL GPU (`DEV_OAC` / `DEV_OMP`), followed by deterministic atomic-free host bilinear irradiance splatting.
-2. **CPU-serial 2D filter stage**: while 3D mesh extraction, `los_field`, and `optical_raytrace_volume` are OpenMP/GPU/MPI parallel, the 2D array filters in `foresight_optical` (`gaussian_blur`, `optical_percentile`, tone mapping) currently execute in FP64 on CPU.
+2. **OpenMP-parallel 2D filters & synthetic BOS**: all 2D pixel filters in `foresight_optical` — including synthetic Background-Oriented Schlieren (`bos_background_pattern`, `bos_render`, `bos_from_deflections`) — execute with OpenMP `default(none)` parallelism in FP64 with exact 1T vs NT bit-identity; only `optical_percentile` sorting and sequential SplitMix64 `film_grain` remain serial for golden reproducibility.
 
 ### Nonlinear Curved-Ray Gladstone-Dale Raytracing
 
@@ -318,6 +318,26 @@ Outputs on `res`:
 - `res%eps_u(nu, nv)`, `res%eps_v(nu, nv)`: exit deflection angles [rad] in the detector `(u, v)` basis (feed directly into `schlieren_directional`, `schlieren_rainbow`, or synthetic BOS).
 - `res%opl(nu, nv)`: curved optical path length difference $\int K(\rho - \rho_{\text{ref}})\,ds$ (feed into `interferogram_filter` / `interferogram_finite`).
 - `res%irradiance(nu, nv)`: deterministically bilinear-splatted detector irradiance (`1.0` = undisturbed collimated beam; sharp peaks $> 2.5$ mark optical caustics).
+
+### Synthetic Background-Oriented Schlieren (BOS)
+
+Synthetic BOS compares a deterministic random Gaussian-dot background plate (`bos_background_pattern`) against the
+same plate distorted by refractive ray deflections (`bos_render` / `bos_from_deflections`), producing both direct
+difference visualizations $|I_{\text{flow}} - I_{\text{ref}}|$ and reference/flow image pairs ready for PIV/BOS
+cross-correlation:
+
+<Plot name="cb_optical_bos" png dark :width="1020" :height="760" />
+
+```fortran
+call bos_background_pattern(nu, nv, bg_ref, dot_radius=1.45_R8P, density=0.075_R8P)
+call bos_from_deflections(res%eps_u, res%eps_v, standoff=1.1_R8P, &
+                          spacing_u=du_w, spacing_v=dv_w, &
+                          bg_ref=bg_ref, img_flow=bg_flow, du=du_px, dv=dv_px)
+```
+
+- `bos_background_pattern(nu, nv, bg_ref [, dot_radius, density, seed])`: per-tile SplitMix64 high-contrast Gaussian speckle board in `[0, 1]` (bit-identical across compilers and OpenMP thread counts).
+- `bos_render(bg_ref, du, dv, img_flow)`: OpenMP sub-pixel bilinear warp $I_{\text{flow}}(i, j) = I_{\text{ref}}(i - \Delta u, j - \Delta v)$ with reflect boundaries (`0.0` error at zero deflection).
+- `bos_from_deflections(eps_u, eps_v, standoff, spacing_u, spacing_v, bg_ref, img_flow [, du, dv])`: converts exit deflection angles $\boldsymbol{\varepsilon}$ [rad] to apparent pixel shifts $\Delta u = Z_D \varepsilon_u / \Delta x_u$ and warps `bg_ref`.
 
 ## Parameter Tuning Guide
 
