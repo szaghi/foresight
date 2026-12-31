@@ -59,6 +59,18 @@ registration order:
 
 <Plot name="cb_3d_multivol" png :width="960" :height="640" />
 
+## Volumetric Self-Shadowing and Henyey-Greenstein Scattering
+
+Pass `vol_shadows=.true.`, `vol_shadow_strength`, and `scattering_g` (`-0.95..0.95`) to `sc%add_volume` (optionally
+steering the sun direction with `sc%set_key_light([lx, ly, lz])`) to precompute a 3D key-light transmittance grid
+$T_{\text{light}}$ on CPU OpenMP or FUNDAL GPU. Opaque meshes automatically cast soft 3×3 PCF shadow tunnels straight
+into the surrounding volume, and positive `scattering_g` produces crisp forward-scattered silver linings on backlit
+plumes:
+
+<<< @/examples/snippets/cb_3d_vol_shadows-vol_shadows.f90{fortran}
+
+<Plot name="cb_3d_vol_shadows" png :width="960" :height="640" />
+
 ## Customizing Transfer Functions (`transfer_function_object`)
 
 - **`tf%set_iris_shock_preset(palette='magma', unit_distance=0.06_R8P)`** — ready-made 5-band Gaussian opacity ramp (`0.50..0.90`, `peak=0.75`, `width=0.012`) tuned for bow shocks on a white background.

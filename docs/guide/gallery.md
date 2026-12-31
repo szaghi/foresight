@@ -73,6 +73,7 @@ Python/PyVista/OpenGL): see [3D CFD & Rendering](cfd-3d).
   <Plot name="cb_volume_shock" png :width="960" :height="560" caption="Headless 3D shock volume with 5-band magma transfer function and 90-degree wedge cutaway" />
   <Plot name="cb_volume_q_composite" png :width="960" :height="560" caption="Composite 3D Q-criterion wake isosurface inside translucent conical shock volume" />
   <Plot name="cb_3d_multivol" png :width="960" :height="640" caption="Simultaneous dual-volume FP32 raycasting: magma bow-shock shell with wedge cutaway and overlapping oslo ionized wake around an opaque capsule" />
+  <Plot name="cb_3d_vol_shadows" png :width="960" :height="640" caption="Volumetric self-shadowing, opaque sphere shadow tunnel, and Henyey-Greenstein forward scattering (g = 0.52) on a turbulent FP32 plume" />
   <Plot name="cb_q_isosurface" png :width="960" :height="640" caption="Headless 3D Taylor-Green Q-criterion isosurface colored by vorticity" />
   <Plot name="cb_unstructured_3d" png :width="1000" :height="680" caption="Headless 3D mixed-cell unstructured Taylor-Green Q-criterion isosurface, streamtubes, and axial slice" />
   <Plot name="cb_streamtubes_3d" png :width="960" :height="640" caption="Headless 3D helical vortex streamtubes colored by speed" />

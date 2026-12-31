@@ -127,6 +127,8 @@ flowchart LR
 | `jitter` | `.true.` | Deterministic 64-bit SplitMix per-pixel ray-start jitter |
 | `cutaway`, `cutaway_axis`, `cutaway_angle` | `.false.`, `1` (`x`), `90.0°` | Camera-azimuth wedge cutaway settings |
 | `cutaway_bow_only` | `.true.` (if `bow_band` present) | Restrict cutaway wedge to the detected outer bow-shock shell |
+| `vol_shadows`, `vol_shadow_strength` | `.false.`, `0.75` | Precomputed 3D key-light transmittance grid $T_{\text{light}}$ (`<= 128³`) with opaque shadow-map occlusion |
+| `scattering_g` | `0.0` (isotropic) | Henyey–Greenstein single-scattering anisotropy $g \in (-0.95, 0.95)$ (`> 0` forward silver-lining, `< 0` backscatter) |
 
 ### Execution Paths & Current Engine Boundaries
 
@@ -137,7 +139,7 @@ flowchart LR
 **Current engine boundaries:**
 1. **Up to `MAX_VOLUMES = 4` simultaneous overlapping volumes per `scene3d_object`**: calling `sc%add_volume(...)` multiple times registers independent grids and transfer functions (each `u8` or continuous FP32) composited simultaneously with order-invariant additive Beer–Lambert extinction.
 2. **8-bit `u8` or continuous FP32 `v32` storage**: `u8` stays compact for large shock volumes (`to_u8`), while `use_fp32=.true.` (optionally with explicit `v_range=[vmin, vmax]`) raycasts continuous FP32 scalars with linear LUT interpolation and exact physical central-difference gradients (eliminating 8-bit gradient banding on smooth fields).
-3. **Local gradient shading only**: no volumetric self-shadowing or multiple scattering yet (the directional shadow map applies to opaque surfaces, not volume extinction).
+3. **Volumetric self-shadowing & Henyey–Greenstein single scattering**: enabling `vol_shadows=.true.` precomputes a 3D key-light transmittance grid $T_{\text{light}}(x, y, z) = V_{\text{opaque}}\,\exp(-\int_0^\infty \sigma(\mathbf{x} + s\,\mathbf{l}_{\text{key}})\,ds)$ on CPU OpenMP or FUNDAL GPU (combining volume extinction with 3×3 PCF opaque shadow-map visibility so solid bodies cast shadow shafts into surrounding clouds) and pairs with the normalized Henyey–Greenstein phase function `hg_phase(cos_th, g)` ($\int_{4\pi} p\,d\Omega = 1$, default isotropic $g = 0$). Multiple scattering remains out of scope.
 4. **Mixed K-buffer translucent meshes + volume runs on CPU OpenMP** (GPU offload accelerates the opaque + volume and multi-volume paths).
 5. **MPI sort-last volume compositing assumes convex, non-overlapping rank sub-volumes** whose visibility order is well-defined by centroid depth.
 
@@ -146,6 +148,8 @@ flowchart LR
 ![Composite 3D Q-criterion wake isosurface inside translucent conical shock volume](/examples/cb_volume_q_composite.png)
 
 ![Simultaneous dual-volume FP32 raycasting: magma bow-shock shell and overlapping oslo ionized wake around an opaque reentry capsule](/examples/cb_3d_multivol.png)
+
+![Volumetric self-shadowing, opaque-to-volume shadow shaft, and Henyey-Greenstein forward scattering on a turbulent plume](/examples/cb_3d_vol_shadows.png)
 
 ## Headless IRIS 3D Showcase & OpenMP Scaling (G6)
 

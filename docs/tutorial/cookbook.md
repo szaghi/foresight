@@ -2660,3 +2660,13 @@ extinction. See [Direct 3D Volume Raycasting](./08-cfd-3d-rendering/03-volume-ra
 <<< @/examples/snippets/cb_3d_multivol-multivol.f90{fortran}
 
 <Plot name="cb_3d_multivol" png :width="960" :height="640" caption="Simultaneous dual-volume FP32 raycasting: magma bow-shock shell and overlapping oslo ionized wake around an opaque capsule" />
+
+### Volumetric self-shadowing, opaque-to-volume shadows, and Henyey–Greenstein scattering
+
+Enable `vol_shadows=.true.` and `scattering_g` on `scene3d_object%add_volume` with a custom world-space key light
+(`set_key_light`) to cast volumetric self-shadows and opaque body shadow shafts through turbulent plumes on CPU OpenMP
+and FUNDAL GPU. See [Direct 3D Volume Raycasting](./08-cfd-3d-rendering/03-volume-raycasting#volumetric-self-shadowing-and-henyey-greenstein-scattering).
+
+<<< @/examples/snippets/cb_3d_vol_shadows-vol_shadows.f90{fortran}
+
+<Plot name="cb_3d_vol_shadows" png :width="960" :height="640" caption="Volumetric self-shadowing, opaque sphere shadow tunnel, and Henyey-Greenstein forward scattering on a turbulent plume" />

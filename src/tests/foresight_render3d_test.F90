@@ -11,7 +11,7 @@ use foresight_figure, only : figure_object
 use foresight_gpu, only : gpu_backend_name, gpu_is_available, gpu_set_enabled, gpu_sync
 use foresight_isosurface, only : isosurface_object
 use foresight_png, only : png_read
-use foresight_render3d, only : build_scene_dsl, scene3d_object, transfer_function_object
+use foresight_render3d, only : build_scene_dsl, hg_phase, scene3d_object, transfer_function_object
 use foresight_script, only : script_object
 use foresight_surface, only : surface_object
 use foresight_volume, only : volume_object
@@ -40,12 +40,13 @@ call check_3d_annotations(nfail)
 call check_fundal_gpu_volume(nfail)
 call check_fp32_volume_raycast(nfail)
 call check_multivolume_scene(nfail)
+call check_volumetric_shadows_scattering(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 14 checks passed.'
+print '(A)', 'foresight_render3d_test: all 15 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -1092,6 +1093,132 @@ contains
             ' ord_diff=', ndiff_ord, ' 2run_diff=', ndiff_run, ' gpu_ok=', 100.0_R8P * frac_ok, '% live_allocs=', n_live
    endif
    endsubroutine check_multivolume_scene
+
+   subroutine check_volumetric_shadows_scattering(nfail)
+   !< Verify precomputed 3D key-light transmittance shadows + Henyey-Greenstein single scattering (D1):
+   !< 1. Uniform optical-depth slab `T_light(z)` matches exact `exp(-sigma * (L - z))` within `<= 5e-3`.
+   !< 2. Opaque box upstream of uniform cloud darkens leeward shadow column luminance by `>= 30%`.
+   !< 3. HG phase integral `2*pi * int_{-1}^{1} hg_phase(mu, g) dmu = 1 +- 1e-3`, and backlit cloud with `g = +0.6`
+   !<    is brighter than isotropic `g = 0.0`.
+   !< 4. GPU vs CPU parity `>= 99.9% <= 1/255`, `2run_diff = 0`, `live_allocs = 0`.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: N = 24_I4P, W = 64_I4P, H = 64_I4P, NQ = 2000_I4P
+   real(R8P),    parameter     :: PI = acos(-1.0_R8P)
+   type(volume_object)         :: vol_slab, vol_cld
+   type(transfer_function_object) :: tf_slab, tf_cld, tf_back
+   type(surface_object)        :: occ
+   type(scene3d_object)        :: sc_sh, sc_iso, sc_fwd
+   real(R8P),    allocatable   :: tv(:,:,:)
+   integer(I4P), allocatable   :: r_sh(:,:,:), r_sh2(:,:,:), r_cpu(:,:,:), r_iso(:,:,:), r_fwd(:,:,:)
+   real(R8P)                   :: dx, zc, exact_tl, err_tl, hg_int, mu, g_arr(3), max_hg_err
+   real(R8P)                   :: lum_lit, lum_sh, drop_frac, lum_iso, lum_fwd, frac_ok
+   integer(I4P)                :: k, ig, q, px, py, ios, ndiff, n_gt1
+   integer(I8P)                :: n_live, b_live
+   character(len=:), allocatable :: msg
+
+   ! 1. Analytic 3D T_light(z) on uniform FP32 slab (sigma = 1.5, L = 1.0, light along +z)
+   dx = 1.0_R8P / real(N, R8P)
+   call vol_slab%init(N, N, N, [-0.5_R8P, -0.5_R8P, -0.5_R8P], [dx, dx, dx])
+   vol_slab%v = 1.0_R4P
+   call tf_slab%set_extinction(1.5_R8P, palette='gray')
+   call sc_sh%init(width=W, height=H, background='#000000', ssao=.false.)
+   call sc_sh%set_camera([0.0_R8P, -3.0_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc_sh%add_volume(vol_slab, tf_slab, sample_step=0.25_R8P, shade=.false., jitter=.false., &
+                         use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], vol_shadows=.true., vol_shadow_strength=0.85_R8P)
+   call sc_sh%volumes(1)%compute_light_transmittance([0.0_R4P, 0.0_R4P, 1.0_R4P], sync_host=.true.)
+   err_tl = 0.0_R8P
+   do k = 1_I4P, N
+      zc = -0.5_R8P + (real(k, R8P) - 0.5_R8P) * dx
+      exact_tl = exp(-1.5_R8P * (0.5_R8P - zc))
+      err_tl = max(err_tl, abs(real(sc_sh%volumes(1)%t_light(N / 2_I4P, N / 2_I4P, k), R8P) - exact_tl))
+   enddo
+   call sc_sh%free()
+
+   ! 2. Opaque occluder upstream of uniform cloud (light from -x -> +x, occluder at x in [-0.95, -0.55])
+   call vol_cld%init(N, N, N, [-0.4_R8P, -0.8_R8P, -0.8_R8P], &
+                     [1.2_R8P / real(N, R8P), 1.6_R8P / real(N, R8P), 1.6_R8P / real(N, R8P)])
+   vol_cld%v = 1.0_R4P
+   call tf_cld%set_extinction(2.5_R8P, palette='gray')
+   tf_cld%lut_rgb = 0.90_R4P
+   call make_box_surface([-0.95_R8P, -0.85_R8P, -0.32_R8P], [-0.55_R8P, 0.85_R8P, 0.32_R8P], tv)
+   call occ%set_triangles(tv, ios, msg)
+
+   call sc_sh%init(width=W, height=H, background='#080a10', ssao=.false., shadows=.true., shadow_size=256_I4P)
+   call sc_sh%set_camera([0.2_R8P, -3.2_R8P, 0.0_R8P], [0.2_R8P, 0.0_R8P, 0.0_R8P], &
+                         up=[0.0_R8P, 0.0_R8P, 1.0_R8P], orthographic=.true., ortho_scale=0.95_R8P)
+   call sc_sh%set_key_light([-1.0_R8P, 0.0_R8P, 0.0_R8P])
+   call sc_sh%add_surface(occ, color='#404854')
+   call sc_sh%add_volume(vol_cld, tf_cld, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                         use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], vol_shadows=.true., vol_shadow_strength=0.85_R8P)
+   call sc_sh%render(r_sh, ios, msg)
+   call sc_sh%render(r_sh2, ios, msg)
+   ndiff = count(r_sh /= r_sh2)
+
+   call gpu_set_enabled(.false.)
+   call sc_sh%render(r_cpu, ios, msg)
+   call gpu_set_enabled(.true.)
+   n_gt1 = 0_I4P
+   do py = 1_I4P, H
+      do px = 1_I4P, W
+         if (any(abs(r_sh(1:3, px, py) - r_cpu(1:3, px, py)) > 1_I4P)) n_gt1 = n_gt1 + 1_I4P
+      enddo
+   enddo
+   frac_ok = 1.0_R8P - real(n_gt1, R8P) / real(W * H, R8P)
+   ! Compare cloud center in occluder's shadow (py = H/2) vs unoccluded upper cloud (py = H/5)
+   lum_sh  = real(sum(r_sh(1:3, W / 2_I4P, H / 2_I4P)), R8P)
+   lum_lit = real(sum(r_sh(1:3, W / 2_I4P, H / 5_I4P)), R8P)
+   drop_frac = (lum_lit - lum_sh) / max(lum_lit, 1.0_R8P)
+   call sc_sh%free()
+
+   ! 3. HG phase normalization & forward scattering brightening on backlit cloud
+   g_arr = [-0.6_R8P, 0.0_R8P, 0.6_R8P]
+   max_hg_err = 0.0_R8P
+   do ig = 1_I4P, 3_I4P
+      hg_int = 0.0_R8P
+      do q = 1_I4P, NQ
+         mu = -1.0_R8P + (real(q, R8P) - 0.5_R8P) * (2.0_R8P / real(NQ, R8P))
+         hg_int = hg_int + hg_phase(mu, g_arr(ig)) * (2.0_R8P / real(NQ, R8P))
+      enddo
+      hg_int = 2.0_R8P * PI * hg_int
+      max_hg_err = max(max_hg_err, abs(hg_int - 1.0_R8P))
+   enddo
+
+   call tf_back%set_extinction(1.5_R8P, palette='gray')
+   tf_back%lut_rgb = 0.25_R4P
+   call sc_iso%init(width=W, height=H, background='#000000', ssao=.false.)
+   call sc_iso%set_camera([0.0_R8P, -3.0_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], &
+                          up=[0.0_R8P, 0.0_R8P, 1.0_R8P], orthographic=.true., ortho_scale=0.6_R8P)
+   call sc_iso%set_key_light([0.0_R8P, 1.0_R8P, 0.0_R8P]) ! Backlit along camera look direction (+y)
+   call sc_iso%add_volume(vol_slab, tf_back, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                          use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], vol_shadows=.true., &
+                          vol_shadow_strength=0.80_R8P, scattering_g=0.0_R8P)
+   call sc_iso%render(r_iso, ios, msg)
+   lum_iso = real(sum(r_iso(1:3, W / 2_I4P, H / 2_I4P)), R8P)
+   call sc_iso%free()
+
+   call sc_fwd%init(width=W, height=H, background='#000000', ssao=.false.)
+   call sc_fwd%set_camera([0.0_R8P, -3.0_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], &
+                          up=[0.0_R8P, 0.0_R8P, 1.0_R8P], orthographic=.true., ortho_scale=0.6_R8P)
+   call sc_fwd%set_key_light([0.0_R8P, 1.0_R8P, 0.0_R8P])
+   call sc_fwd%add_volume(vol_slab, tf_back, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                          use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], vol_shadows=.true., &
+                          vol_shadow_strength=0.80_R8P, scattering_g=0.6_R8P)
+   call sc_fwd%render(r_fwd, ios, msg)
+   lum_fwd = real(sum(r_fwd(1:3, W / 2_I4P, H / 2_I4P)), R8P)
+   call sc_fwd%free()
+
+   call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
+   if (ios /= 0_I4P .or. err_tl > 5.0e-3_R8P .or. drop_frac < 0.30_R8P .or. max_hg_err > 1.0e-3_R8P .or. &
+       lum_fwd <= 1.5_R8P * lum_iso .or. ndiff /= 0_I4P .or. frac_ok < 0.999_R8P .or. n_live /= 0_I8P) then
+      print '(A,I4,3ES11.3,2F8.1,2I6,F8.4,I6)', 'FAIL check_volumetric_shadows_scattering:', &
+            ios, err_tl, drop_frac, max_hg_err, lum_iso, lum_fwd, ndiff, n_gt1, frac_ok, n_live
+      nfail = nfail + 1_I4P
+   else
+      print '(A,ES9.2,A,F5.1,A,ES9.2,A,F5.1,A,F5.1,A,F7.3,A,I0)', '  ok vol shadows + HG: tl_err=', err_tl, &
+            ' occ_drop=', 100.0_R8P * drop_frac, '% hg_err=', max_hg_err, ' back_lum=', lum_iso, '->', lum_fwd, &
+            ' gpu_ok=', 100.0_R8P * frac_ok, '% live_allocs=', n_live
+   endif
+   endsubroutine check_volumetric_shadows_scattering
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)

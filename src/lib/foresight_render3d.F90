@@ -29,7 +29,7 @@ use foresight_surface, only : surface_object
 use foresight_unstructured, only : unstructured_mesh_object
 use foresight_unstructured_ops, only : slice_oblique_unstructured, slice_unstructured
 use foresight_volume, only : oblique_to_mesh, plane_to_mesh, volume_object
-use foresight_volume_render, only : MAX_VOLUMES, raycast_multivolume_composite, raycast_multivolume_ray, &
+use foresight_volume_render, only : MAX_VOLUMES, hg_phase, raycast_multivolume_composite, raycast_multivolume_ray, &
                                     raycast_volume_composite, raycast_volume_ray, transfer_function_object, volume_render_item
 use penf, only : I4P, R4P, R8P
 #ifdef _OPENMP
@@ -41,6 +41,7 @@ private
 public :: axes_box3d_object
 public :: build_scene_dsl
 public :: camera3d_object
+public :: hg_phase
 public :: material3d_object
 public :: mesh3d_item
 public :: parse_hex_rgb
@@ -127,6 +128,8 @@ type :: scene3d_object
    integer(I4P)                    :: shadow_size = 1024_I4P !< Shadow map resolution [px] (`N x N`).
    real(R4P)                       :: shadow_bias = 0.004_R4P !< Shadow depth bias (fraction of scene diagonal).
    real(R4P)                       :: shadow_strength = 0.65_R4P !< Shadow attenuation strength (`0..1`).
+   logical                         :: custom_light = .false. !< Override studio key light with `custom_light_dir`.
+   real(R4P)                       :: custom_light_dir(3) = [0.0_R4P, 0.0_R4P, 1.0_R4P] !< World vector toward light.
    type(camera3d_object)           :: camera
    integer(I4P)                    :: n_meshes = 0_I4P
    type(mesh3d_item),  allocatable :: meshes(:)
@@ -139,10 +142,17 @@ type :: scene3d_object
    ! Last rendered G-buffer (exposed for volume raycaster Z-buffer interop in step 6.4)
    real(R4P),          allocatable :: last_zbuf(:,:)    !< Linear view-space depth `(W, H)` (`Z_INF` on bg).
    real(R4P),          allocatable :: last_rgb(:,:,:)   !< Opaque shaded RGB `(3, W, H)` in `0..1`.
+   ! Last opaque key-light shadow map (reused for opaque-to-volume shadows)
+   logical                         :: has_last_smap = .false.
+   real(R4P),          allocatable :: last_smap(:,:)
+   real(R4P)                       :: last_sm_lr(3) = 0.0_R4P, last_sm_lu(3) = 0.0_R4P, last_sm_lf(3) = 0.0_R4P
+   real(R4P)                       :: last_sm_umin = 0.0_R4P, last_sm_vmin = 0.0_R4P
+   real(R4P)                       :: last_sm_inv_s = 1.0_R4P, last_sm_bias = 0.0_R4P
    contains
       procedure, pass(self) :: free               !< Release all meshes and cached buffers.
       procedure, pass(self) :: init               !< Configure canvas size, background, SSAO, SSAA, shadows.
       procedure, pass(self) :: set_camera         !< Set camera position, focal point, up vector, FOV/ortho.
+      procedure, pass(self) :: set_key_light      !< Override world-space key-light direction (unit vector toward light).
       procedure, pass(self) :: set_shadows        !< Configure directional key-light shadow map (3x3 PCF).
       procedure, pass(self) :: set_axes_box       !< Configure 3D bounding-box wireframe axes and automatic ticks.
       procedure, pass(self) :: set_triad          !< Configure corner XYZ orientation triad gizmo.
@@ -228,6 +238,9 @@ contains
    if (allocated(self%meshes)) deallocate(self%meshes)
    if (allocated(self%last_zbuf)) deallocate(self%last_zbuf)
    if (allocated(self%last_rgb)) deallocate(self%last_rgb)
+   if (allocated(self%last_smap)) deallocate(self%last_smap)
+   self%has_last_smap = .false.
+   self%custom_light = .false.
    endsubroutine free
 
    impure elemental subroutine scene3d_finalize(self)
@@ -268,6 +281,28 @@ contains
    self%shadow_strength = 0.65_R4P
    call self%set_shadows(on=shadows, size=shadow_size, bias=shadow_bias, strength=shadow_strength)
    endsubroutine init
+
+   pure subroutine set_key_light(self, dir, reset)
+   !< Set a custom world-space key-light direction `dir` (pointing toward the light), or pass `reset=.true.` for studio default.
+   class(scene3d_object), intent(inout)        :: self
+   real(R8P),             intent(in), optional :: dir(3)
+   logical,               intent(in), optional :: reset
+   real(R8P)                                   :: nrm
+
+   if (present(reset)) then
+      if (reset) then
+         self%custom_light = .false.
+         return
+      endif
+   endif
+   if (present(dir)) then
+      nrm = sqrt(dot_product(dir, dir))
+      if (nrm > 1.0e-20_R8P) then
+         self%custom_light_dir = real(dir / nrm, R4P)
+         self%custom_light = .true.
+      endif
+   endif
+   endsubroutine set_key_light
 
    pure subroutine set_shadows(self, on, size, bias, strength)
    !< Configure directional key-light orthographic shadow map with 3x3 PCF soft shadows.
@@ -520,7 +555,8 @@ contains
    endsubroutine add_oblique
 
    subroutine add_volume(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
-                         cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only, use_fp32, v_range)
+                         cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only, use_fp32, v_range, &
+                         vol_shadows, vol_shadow_strength, scattering_g)
    !< Attach a 3D translucent `volume_object` (8-bit `u8` or direct FP32 `v` via `use_fp32=.true.`) for raycasting.
    !< Multiple calls append up to `MAX_VOLUMES` simultaneous overlapping volumes with additive Beer-Lambert mixing.
    class(scene3d_object),          intent(inout)        :: self
@@ -536,6 +572,9 @@ contains
    logical,                        intent(in), optional :: cutaway_bow_only
    logical,                        intent(in), optional :: use_fp32
    real(R8P),                      intent(in), optional :: v_range(2)
+   logical,                        intent(in), optional :: vol_shadows
+   real(R8P),                      intent(in), optional :: vol_shadow_strength
+   real(R8P),                      intent(in), optional :: scattering_g
    integer(I4P)                                         :: slot
 
    if (.not. allocated(self%volumes)) allocate(self%volumes(MAX_VOLUMES))
@@ -548,7 +587,8 @@ contains
    call self%volumes(slot)%setup(vol, tf, sample_step=sample_step, shade=shade, ambient=ambient, diffuse=diffuse, &
                                  specular=specular, shininess=shininess, jitter=jitter, cutaway=cutaway, &
                                  cutaway_axis=cutaway_axis, cutaway_angle=cutaway_angle, cutaway_bow_only=cutaway_bow_only, &
-                                 use_fp32=use_fp32, v_range=v_range)
+                                 use_fp32=use_fp32, v_range=v_range, vol_shadows=vol_shadows, &
+                                 vol_shadow_strength=vol_shadow_strength, scattering_g=scattering_g)
    endsubroutine add_volume
 
    subroutine upload_volumes_device(self)
@@ -782,24 +822,43 @@ contains
 
    ! 4. Deferred Blinn-Phong studio lighting + deterministic SSAO + optional 3x3 PCF shadows (parallel over rows)
    ! View-space lights (camera looks along +z_view, viewer direction V = -ray ~ (0, 0, -1))
-   lkey  = [ 0.42_R4P,  0.55_R4P, -0.72_R4P]
-   lkey  = lkey / sqrt(sum(lkey * lkey))
+   cpos = real(self%camera%position, R4P)
+   cr = real(self%camera%right, R4P) ; cu = real(self%camera%cam_up, R4P) ; cf = real(self%camera%forward, R4P)
+   if (self%custom_light) then
+      lkey = [dot_product(self%custom_light_dir, cr), dot_product(self%custom_light_dir, cu), &
+              dot_product(self%custom_light_dir, cf)]
+      lkey = lkey / max(sqrt(sum(lkey * lkey)), 1.0e-20_R4P)
+   else
+      lkey = [ 0.42_R4P,  0.55_R4P, -0.72_R4P]
+      lkey = lkey / sqrt(sum(lkey * lkey))
+   endif
    lfill = [-0.65_R4P, -0.25_R4P, -0.72_R4P]
    lfill = lfill / sqrt(sum(lfill * lfill))
    lrim  = [ 0.00_R4P,  0.70_R4P,  0.71_R4P]
    lrim  = lrim / sqrt(sum(lrim * lrim))
 
-   cpos = real(self%camera%position, R4P)
-   cr = real(self%camera%right, R4P) ; cu = real(self%camera%cam_up, R4P) ; cf = real(self%camera%forward, R4P)
    hw = 0.5_R4P * real(w, R4P) ; hh = 0.5_R4P * real(h, R4P)
    inv_so = 1.0_R4P / max(sc_o, 1.0e-12_R4P)
    do_shad = self%shadows .and. self%shadow_strength > 1.0e-5_R4P
+   self%has_last_smap = .false.
+   if (allocated(self%last_smap)) deallocate(self%last_smap)
    sm_n = 1_I4P ; sm_umin = 0.0_R4P ; sm_vmin = 0.0_R4P ; sm_inv_s = 1.0_R4P ; sm_tex_w = 0.0_R4P ; sm_diag = 1.0_R4P
    lr_w = 0.0_R4P ; lu_w = 0.0_R4P ; lf_w = 0.0_R4P
-   if (do_shad) then
-      sm_n = self%shadow_size
-      call build_shadow_map(self, lkey, sm_n, smap, lr_w, lu_w, lf_w, sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag)
-      if (.not. allocated(smap)) do_shad = .false.
+   if (do_shad .or. (allocated(self%volumes) .and. self%n_volumes > 0_I4P)) then
+      if (do_shad .or. any(self%volumes(1:self%n_volumes)%vol_shadows)) then
+         sm_n = self%shadow_size
+         call build_shadow_map(self, lkey, sm_n, smap, lr_w, lu_w, lf_w, sm_umin, sm_vmin, sm_inv_s, sm_tex_w, sm_diag)
+         if (allocated(smap)) then
+            allocate(self%last_smap(sm_n, sm_n))
+            self%last_smap = smap
+            self%last_sm_lr = lr_w ; self%last_sm_lu = lu_w ; self%last_sm_lf = lf_w
+            self%last_sm_umin = sm_umin ; self%last_sm_vmin = sm_vmin ; self%last_sm_inv_s = sm_inv_s
+            self%last_sm_bias = max(self%shadow_bias * sm_diag, 1.5_R4P * sm_tex_w)
+            self%has_last_smap = .true.
+         else
+            do_shad = .false.
+         endif
+      endif
    endif
    if (.not. allocated(smap)) allocate(smap(1, 1))
 
@@ -1523,15 +1582,58 @@ contains
       call self%render_translucent(rw, rh, rgb, zbuf)
    elseif (self%n_volumes == 1_I4P .and. allocated(self%volumes)) then
       if (self%volumes(1)%active) then
-         call raycast_volume_composite(self%volumes(1), self%camera%position, self%camera%right, self%camera%cam_up, &
-                                       self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
-                                       self%camera%eff_ortho, self%camera%eff_near, rw, rh, rgb, zbuf)
+         if (self%custom_light .and. self%has_last_smap) then
+            call raycast_volume_composite(self%volumes(1), self%camera%position, self%camera%right, self%camera%cam_up, &
+                                          self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
+                                          self%camera%eff_ortho, self%camera%eff_near, rw, rh, rgb, zbuf, &
+                                          key_light=self%custom_light_dir, smap=self%last_smap, sm_lr=self%last_sm_lr, &
+                                          sm_lu=self%last_sm_lu, sm_lf=self%last_sm_lf, sm_umin=self%last_sm_umin, &
+                                          sm_vmin=self%last_sm_vmin, sm_inv_s=self%last_sm_inv_s, sm_bias=self%last_sm_bias)
+         elseif (self%custom_light) then
+            call raycast_volume_composite(self%volumes(1), self%camera%position, self%camera%right, self%camera%cam_up, &
+                                          self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
+                                          self%camera%eff_ortho, self%camera%eff_near, rw, rh, rgb, zbuf, &
+                                          key_light=self%custom_light_dir)
+         elseif (self%has_last_smap) then
+            call raycast_volume_composite(self%volumes(1), self%camera%position, self%camera%right, self%camera%cam_up, &
+                                          self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
+                                          self%camera%eff_ortho, self%camera%eff_near, rw, rh, rgb, zbuf, &
+                                          smap=self%last_smap, sm_lr=self%last_sm_lr, sm_lu=self%last_sm_lu, &
+                                          sm_lf=self%last_sm_lf, sm_umin=self%last_sm_umin, sm_vmin=self%last_sm_vmin, &
+                                          sm_inv_s=self%last_sm_inv_s, sm_bias=self%last_sm_bias)
+         else
+            call raycast_volume_composite(self%volumes(1), self%camera%position, self%camera%right, self%camera%cam_up, &
+                                          self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
+                                          self%camera%eff_ortho, self%camera%eff_near, rw, rh, rgb, zbuf)
+         endif
       endif
    elseif (self%n_volumes > 1_I4P .and. allocated(self%volumes)) then
-      call raycast_multivolume_composite(self%volumes, self%n_volumes, self%camera%position, self%camera%right, &
-                                         self%camera%cam_up, self%camera%forward, self%camera%fov_deg, &
-                                         self%camera%orthographic, self%camera%eff_ortho, self%camera%eff_near, &
-                                         rw, rh, rgb, zbuf)
+      if (self%custom_light .and. self%has_last_smap) then
+         call raycast_multivolume_composite(self%volumes, self%n_volumes, self%camera%position, self%camera%right, &
+                                            self%camera%cam_up, self%camera%forward, self%camera%fov_deg, &
+                                            self%camera%orthographic, self%camera%eff_ortho, self%camera%eff_near, &
+                                            rw, rh, rgb, zbuf, key_light=self%custom_light_dir, smap=self%last_smap, &
+                                            sm_lr=self%last_sm_lr, sm_lu=self%last_sm_lu, sm_lf=self%last_sm_lf, &
+                                            sm_umin=self%last_sm_umin, sm_vmin=self%last_sm_vmin, &
+                                            sm_inv_s=self%last_sm_inv_s, sm_bias=self%last_sm_bias)
+      elseif (self%custom_light) then
+         call raycast_multivolume_composite(self%volumes, self%n_volumes, self%camera%position, self%camera%right, &
+                                            self%camera%cam_up, self%camera%forward, self%camera%fov_deg, &
+                                            self%camera%orthographic, self%camera%eff_ortho, self%camera%eff_near, &
+                                            rw, rh, rgb, zbuf, key_light=self%custom_light_dir)
+      elseif (self%has_last_smap) then
+         call raycast_multivolume_composite(self%volumes, self%n_volumes, self%camera%position, self%camera%right, &
+                                            self%camera%cam_up, self%camera%forward, self%camera%fov_deg, &
+                                            self%camera%orthographic, self%camera%eff_ortho, self%camera%eff_near, &
+                                            rw, rh, rgb, zbuf, smap=self%last_smap, sm_lr=self%last_sm_lr, &
+                                            sm_lu=self%last_sm_lu, sm_lf=self%last_sm_lf, sm_umin=self%last_sm_umin, &
+                                            sm_vmin=self%last_sm_vmin, sm_inv_s=self%last_sm_inv_s, sm_bias=self%last_sm_bias)
+      else
+         call raycast_multivolume_composite(self%volumes, self%n_volumes, self%camera%position, self%camera%right, &
+                                            self%camera%cam_up, self%camera%forward, self%camera%fov_deg, &
+                                            self%camera%orthographic, self%camera%eff_ortho, self%camera%eff_near, &
+                                            rw, rh, rgb, zbuf)
+      endif
    endif
 
    allocate(rgba(4, w, h))
