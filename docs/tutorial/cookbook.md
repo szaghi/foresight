@@ -2650,3 +2650,13 @@ See [In-Situ Solver Bridge](./09-batch-hpc/04-in-situ-solver-bridge).
 <<< @/examples/snippets/cb_insitu_composite-insitu.f90{fortran}
 
 <Plot name="cb_insitu_composite" png :width="960" :height="640" caption="4-partition sort-last 3D Q-criterion composite over an ADAM-layout |grad(rho)| floor slice with global annotations" />
+
+### Simultaneous multi-volume FP32 raycasting (shock + wake)
+
+Register up to `MAX_VOLUMES = 4` overlapping 3D scalar volumes on a single `scene3d_object` with independent palettes,
+transfer functions, and optional cutaways; overlapping regions combine via order-invariant additive Beer–Lambert
+extinction. See [Direct 3D Volume Raycasting](./08-cfd-3d-rendering/03-volume-raycasting#simultaneous-multi-volume-compositing).
+
+<<< @/examples/snippets/cb_3d_multivol-multivol.f90{fortran}
+
+<Plot name="cb_3d_multivol" png :width="960" :height="640" caption="Simultaneous dual-volume FP32 raycasting: magma bow-shock shell and overlapping oslo ionized wake around an opaque capsule" />

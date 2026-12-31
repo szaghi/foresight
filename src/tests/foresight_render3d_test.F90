@@ -15,7 +15,7 @@ use foresight_render3d, only : build_scene_dsl, scene3d_object, transfer_functio
 use foresight_script, only : script_object
 use foresight_surface, only : surface_object
 use foresight_volume, only : volume_object
-use foresight_volume_render, only : raycast_volume_composite
+use foresight_volume_render, only : raycast_multivolume_composite, raycast_volume_composite
 use fundal, only : dev_get_alloc_stats
 use penf, only : I1P, I4P, I8P, R4P, R8P
 #ifdef _OPENMP
@@ -39,12 +39,13 @@ call check_directional_shadows(nfail)
 call check_3d_annotations(nfail)
 call check_fundal_gpu_volume(nfail)
 call check_fp32_volume_raycast(nfail)
+call check_multivolume_scene(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 13 checks passed.'
+print '(A)', 'foresight_render3d_test: all 14 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -821,7 +822,7 @@ contains
    call sc%set_camera([3.4_R8P, -2.9_R8P, 2.2_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=34.0_R8P)
    call sc%add_surface(box, color='#4a5568')
    call sc%add_volume(vol, tf, sample_step=0.5_R8P, cutaway=.true., cutaway_angle=90.0_R8P, cutaway_bow_only=.false.)
-   call sc%vol_item%upload_device()
+   call sc%upload_volumes_device()
 
    ! Warmup GPU render + 2 deterministic GPU runs
    call sc%render(r_gpu1, ios, msg)
@@ -898,7 +899,7 @@ contains
    call sc_slab%add_volume(vol_slab, tf_slab, sample_step=0.25_R8P, shade=.false., jitter=.false., &
                            use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
    call sc_slab%render_opaque(W, H, rgb, zbuf)
-   call raycast_volume_composite(sc_slab%vol_item, sc_slab%camera%position, sc_slab%camera%right, &
+   call raycast_volume_composite(sc_slab%volumes(1), sc_slab%camera%position, sc_slab%camera%right, &
                                  sc_slab%camera%cam_up, sc_slab%camera%forward, sc_slab%camera%fov_deg, &
                                  sc_slab%camera%orthographic, sc_slab%camera%eff_ortho, sc_slab%camera%eff_near, &
                                  W, H, rgb, zbuf, use_gpu=.false.)
@@ -973,6 +974,124 @@ contains
             ' grad_nerr=', max_nerr, ' gpu_ok=', 100.0_R8P * frac_ok, '% live_allocs=', n_live
    endif
    endsubroutine check_fp32_volume_raycast
+
+   subroutine check_multivolume_scene(nfail)
+   !< Verify simultaneous multi-volume raycasting (`MAX_VOLUMES = 4`):
+   !< 1. Two coextensive overlapping FP32 slabs (`sig1 = 1.2` red, `sig2 = 0.8` blue, thickness `L = 1.0`) match
+   !<    exact simultaneous Beer-Lambert `(1 - exp(-2.0)) * [0.6, 0, 0.4]` within `<= 1e-5`.
+   !< 2. Two partially overlapping heterogeneous volumes (offset spheres + opaque box) are strictly order-invariant
+   !<    (`0` byte diffs when swapping volume registration order), clip cleanly against opaque Z-buffer, and match
+   !<    between FUNDAL GPU and CPU (`100% <= 1/255`, `2run_diff = 0`, `live_allocs = 0`).
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: N = 24_I4P, W = 64_I4P, H = 64_I4P
+   type(volume_object)         :: v1, v2, sp1, sp2
+   type(transfer_function_object) :: tf1, tf2, tfs1, tfs2
+   type(surface_object)        :: box
+   type(scene3d_object)        :: sc_mix, sc_ab, sc_ba
+   real(R8P),    allocatable   :: tv(:,:,:)
+   real(R4P),    allocatable   :: rgb(:,:,:), zbuf(:,:)
+   integer(I4P), allocatable   :: r_ab(:,:,:), r_ab2(:,:,:), r_ba(:,:,:), r_cpu(:,:,:)
+   real(R8P)                   :: dx, x, y, z, r1, r2, exact_r, exact_b, err_mix, frac_ok
+   integer(I4P)                :: i, j, k, px, py, ios, ndiff_ord, ndiff_run, n_gt1
+   integer(I8P)                :: n_live, b_live
+   character(len=:), allocatable :: msg
+
+   ! 1. Analytic simultaneous Beer-Lambert overlap
+   dx = 1.0_R8P / real(N, R8P)
+   call v1%init(N, N, N, [-0.5_R8P, -0.5_R8P, -0.5_R8P], [dx, dx, dx])
+   call v2%init(N, N, N, [-0.5_R8P, -0.5_R8P, -0.5_R8P], [dx, dx, dx])
+   v1%v = 1.0_R4P ; v2%v = 1.0_R4P
+   call tf1%set_extinction(1.2_R8P, palette='gray')
+   tf1%lut_rgb(1, :) = 1.0_R4P ; tf1%lut_rgb(2, :) = 0.0_R4P ; tf1%lut_rgb(3, :) = 0.0_R4P
+   call tf2%set_extinction(0.8_R8P, palette='gray')
+   tf2%lut_rgb(1, :) = 0.0_R4P ; tf2%lut_rgb(2, :) = 0.0_R4P ; tf2%lut_rgb(3, :) = 1.0_R4P
+
+   call sc_mix%init(width=W, height=H, background='#000000', ssao=.false.)
+   call sc_mix%set_camera([0.0_R8P, 0.0_R8P, 2.5_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], &
+                          up=[0.0_R8P, 1.0_R8P, 0.0_R8P], orthographic=.true., ortho_scale=0.6_R8P)
+   call sc_mix%add_volume(v1, tf1, sample_step=0.25_R8P, shade=.false., jitter=.false., &
+                          use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+   call sc_mix%add_volume(v2, tf2, sample_step=0.25_R8P, shade=.false., jitter=.false., &
+                          use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+   call sc_mix%render_opaque(W, H, rgb, zbuf)
+   call raycast_multivolume_composite(sc_mix%volumes, sc_mix%n_volumes, sc_mix%camera%position, sc_mix%camera%right, &
+                                      sc_mix%camera%cam_up, sc_mix%camera%forward, sc_mix%camera%fov_deg, &
+                                      sc_mix%camera%orthographic, sc_mix%camera%eff_ortho, sc_mix%camera%eff_near, &
+                                      W, H, rgb, zbuf, use_gpu=.false.)
+   exact_r = (1.0_R8P - exp(-2.0_R8P)) * 0.6_R8P
+   exact_b = (1.0_R8P - exp(-2.0_R8P)) * 0.4_R8P
+   err_mix = max(abs(real(rgb(1, W / 2_I4P, H / 2_I4P), R8P) - exact_r), &
+                 abs(real(rgb(3, W / 2_I4P, H / 2_I4P), R8P) - exact_b))
+   call sc_mix%free()
+
+   ! 2. Partially overlapping heterogeneous spheres + opaque box: order invariance + GPU/CPU parity
+   call sp1%init(N, N, N, [-1.2_R8P, -0.9_R8P, -0.9_R8P], &
+                 [1.8_R8P / real(N, R8P), 1.8_R8P / real(N, R8P), 1.8_R8P / real(N, R8P)])
+   call sp2%init(N, N, N, [-0.6_R8P, -0.9_R8P, -0.9_R8P], &
+                 [1.8_R8P / real(N, R8P), 1.8_R8P / real(N, R8P), 1.8_R8P / real(N, R8P)])
+   do k = 1_I4P, N
+      do j = 1_I4P, N
+         do i = 1_I4P, N
+            x = sp1%lo(1) + (real(i, R8P) - 0.5_R8P) * sp1%spacing(1)
+            y = sp1%lo(2) + (real(j, R8P) - 0.5_R8P) * sp1%spacing(2)
+            z = sp1%lo(3) + (real(k, R8P) - 0.5_R8P) * sp1%spacing(3)
+            r1 = sqrt((x + 0.3_R8P)**2 + y * y + z * z)
+            sp1%v(i, j, k) = real(exp(-((r1 - 0.45_R8P) / 0.16_R8P)**2), R4P)
+            x = sp2%lo(1) + (real(i, R8P) - 0.5_R8P) * sp2%spacing(1)
+            r2 = sqrt((x - 0.3_R8P)**2 + y * y + z * z)
+            sp2%v(i, j, k) = real(exp(-(r2 / 0.42_R8P)**2), R4P)
+         enddo
+      enddo
+   enddo
+   call tfs1%init(palette='magma', unit_distance=0.30_R8P)
+   call tfs1%set_piecewise([0.0_R8P, 0.12_R8P, 1.0_R8P], [0.0_R8P, 0.0_R8P, 0.75_R8P])
+   call tfs2%init(palette='viridis', unit_distance=0.30_R8P)
+   call tfs2%set_piecewise([0.0_R8P, 0.12_R8P, 1.0_R8P], [0.0_R8P, 0.0_R8P, 0.70_R8P])
+   call make_box_surface([-0.18_R8P, -0.18_R8P, -0.18_R8P], [0.18_R8P, 0.18_R8P, 0.18_R8P], tv)
+   call box%set_triangles(tv, ios, msg)
+
+   call sc_ab%init(width=W, height=H, background='#0d1117', ssao=.false.)
+   call sc_ab%set_camera([0.0_R8P, -3.2_R8P, 1.6_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=38.0_R8P)
+   call sc_ab%add_surface(box, color='#9aa5b1')
+   call sc_ab%add_volume(sp1, tfs1, sample_step=0.5_R8P, use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+   call sc_ab%add_volume(sp2, tfs2, sample_step=0.5_R8P, use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+
+   call sc_ba%init(width=W, height=H, background='#0d1117', ssao=.false.)
+   call sc_ba%set_camera([0.0_R8P, -3.2_R8P, 1.6_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=38.0_R8P)
+   call sc_ba%add_surface(box, color='#9aa5b1')
+   call sc_ba%add_volume(sp2, tfs2, sample_step=0.5_R8P, use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+   call sc_ba%add_volume(sp1, tfs1, sample_step=0.5_R8P, use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+
+   call sc_ab%render(r_ab, ios, msg)
+   call sc_ab%render(r_ab2, ios, msg)
+   call sc_ba%render(r_ba, ios, msg)
+   ndiff_run = count(r_ab /= r_ab2)
+   ndiff_ord = count(r_ab /= r_ba)
+
+   call gpu_set_enabled(.false.)
+   call sc_ab%render(r_cpu, ios, msg)
+   call gpu_set_enabled(.true.)
+   n_gt1 = 0_I4P
+   do py = 1_I4P, H
+      do px = 1_I4P, W
+         if (any(abs(r_ab(1:3, px, py) - r_cpu(1:3, px, py)) > 1_I4P)) n_gt1 = n_gt1 + 1_I4P
+      enddo
+   enddo
+   frac_ok = 1.0_R8P - real(n_gt1, R8P) / real(W * H, R8P)
+   call sc_ab%free()
+   call sc_ba%free()
+   call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
+
+   if (ios /= 0_I4P .or. err_mix > 1.0e-5_R8P .or. ndiff_ord /= 0_I4P .or. ndiff_run /= 0_I4P .or. &
+       frac_ok < 1.0_R8P .or. n_live /= 0_I8P) then
+      print '(A,I4,ES12.3,3I6,F9.5,I6)', 'FAIL check_multivolume_scene:', ios, err_mix, ndiff_ord, ndiff_run, n_gt1, &
+            frac_ok, n_live
+      nfail = nfail + 1_I4P
+   else
+      print '(A,ES9.2,A,I0,A,I0,A,F7.3,A,I0)', '  ok multi-volume scene: mix_err=', err_mix, &
+            ' ord_diff=', ndiff_ord, ' 2run_diff=', ndiff_run, ' gpu_ok=', 100.0_R8P * frac_ok, '% live_allocs=', n_live
+   endif
+   endsubroutine check_multivolume_scene
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)

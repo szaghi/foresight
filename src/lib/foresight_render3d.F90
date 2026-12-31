@@ -29,7 +29,8 @@ use foresight_surface, only : surface_object
 use foresight_unstructured, only : unstructured_mesh_object
 use foresight_unstructured_ops, only : slice_oblique_unstructured, slice_unstructured
 use foresight_volume, only : oblique_to_mesh, plane_to_mesh, volume_object
-use foresight_volume_render, only : raycast_volume_composite, raycast_volume_ray, transfer_function_object, volume_render_item
+use foresight_volume_render, only : MAX_VOLUMES, raycast_multivolume_composite, raycast_multivolume_ray, &
+                                    raycast_volume_composite, raycast_volume_ray, transfer_function_object, volume_render_item
 use penf, only : I4P, R4P, R8P
 #ifdef _OPENMP
 use omp_lib, only : omp_get_max_threads
@@ -129,7 +130,8 @@ type :: scene3d_object
    type(camera3d_object)           :: camera
    integer(I4P)                    :: n_meshes = 0_I4P
    type(mesh3d_item),  allocatable :: meshes(:)
-   type(volume_render_item)        :: vol_item
+   integer(I4P)                    :: n_volumes = 0_I4P
+   type(volume_render_item), allocatable :: volumes(:)
    type(render3d_gpu_cache)        :: gpu_cache
    type(axes_box3d_object)         :: axes_box
    type(triad3d_object)            :: triad
@@ -149,12 +151,14 @@ type :: scene3d_object
       procedure, pass(self) :: add_isosurface  !< Add an `isosurface_object` (solid or scalar-colored).
       procedure, pass(self) :: add_plane       !< Add an axis-aligned `mesh_plane` as a colored 3D sheet.
       procedure, pass(self) :: add_oblique     !< Add an arbitrary `mesh_oblique_plane` as a colored 3D sheet.
-      procedure, pass(self) :: add_volume      !< Attach a 3D translucent `volume_object` for direct raycasting.
+      procedure, pass(self) :: add_volume            !< Attach a 3D translucent `volume_object` (up to `MAX_VOLUMES`).
+      procedure, pass(self) :: upload_volumes_device !< Upload all active volumes to GPU via FUNDAL (no-op on CPU).
       procedure, pass(self) :: render_opaque      !< Rasterize opaque meshes into `rgb(3,w,h)` and `zbuf(w,h)`.
       procedure, pass(self) :: render_translucent !< Composite translucent meshes (K-buffer) & optional volume over `rgb`.
       procedure, pass(self) :: render             !< Render full scene into 8-bit `rgba(4, width, height)`.
       procedure, pass(self) :: save            !< Render scene and write standalone PNG via `png_write`.
       procedure, pass(self) :: embed_in_figure !< Render scene and embed into a `figure_object` panel.
+      final                 :: scene3d_finalize !< Automatic GPU and buffer cleanup on scope exit.
 endtype scene3d_object
 
 contains
@@ -205,11 +209,18 @@ contains
    endsubroutine compute_basis
 
    subroutine free(self)
-   !< Release all scene meshes, annotations, and cached G-buffers.
+   !< Release all scene meshes, volumes, annotations, and cached G-buffers.
    class(scene3d_object), intent(inout) :: self !< Scene.
+   integer(I4P)                         :: iv   !< Volume counter.
 
    self%n_meshes = 0_I4P
-   call self%vol_item%free()
+   if (allocated(self%volumes)) then
+      do iv = 1_I4P, self%n_volumes
+         call self%volumes(iv)%free()
+      enddo
+      deallocate(self%volumes)
+   endif
+   self%n_volumes = 0_I4P
    call self%gpu_cache%release()
    self%axes_box = axes_box3d_object()
    self%triad = triad3d_object()
@@ -218,6 +229,13 @@ contains
    if (allocated(self%last_zbuf)) deallocate(self%last_zbuf)
    if (allocated(self%last_rgb)) deallocate(self%last_rgb)
    endsubroutine free
+
+   impure elemental subroutine scene3d_finalize(self)
+   !< Automatic finalizer ensuring all persistent GPU volume/cache buffers are released on scope exit.
+   type(scene3d_object), intent(inout) :: self
+
+   call self%free()
+   endsubroutine scene3d_finalize
 
    subroutine init(self, width, height, background, ssao, ssao_radius, ssao_strength, ssaa, shadows, shadow_size, &
                    shadow_bias, shadow_strength)
@@ -504,6 +522,7 @@ contains
    subroutine add_volume(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
                          cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only, use_fp32, v_range)
    !< Attach a 3D translucent `volume_object` (8-bit `u8` or direct FP32 `v` via `use_fp32=.true.`) for raycasting.
+   !< Multiple calls append up to `MAX_VOLUMES` simultaneous overlapping volumes with additive Beer-Lambert mixing.
    class(scene3d_object),          intent(inout)        :: self
    type(volume_object),            intent(in)           :: vol
    type(transfer_function_object), intent(in)           :: tf
@@ -517,12 +536,31 @@ contains
    logical,                        intent(in), optional :: cutaway_bow_only
    logical,                        intent(in), optional :: use_fp32
    real(R8P),                      intent(in), optional :: v_range(2)
+   integer(I4P)                                         :: slot
 
-   call self%vol_item%setup(vol, tf, sample_step=sample_step, shade=shade, ambient=ambient, diffuse=diffuse, &
-                            specular=specular, shininess=shininess, jitter=jitter, cutaway=cutaway, &
-                            cutaway_axis=cutaway_axis, cutaway_angle=cutaway_angle, cutaway_bow_only=cutaway_bow_only, &
-                            use_fp32=use_fp32, v_range=v_range)
+   if (.not. allocated(self%volumes)) allocate(self%volumes(MAX_VOLUMES))
+   if (self%n_volumes < MAX_VOLUMES) then
+      self%n_volumes = self%n_volumes + 1_I4P
+      slot = self%n_volumes
+   else
+      slot = MAX_VOLUMES
+   endif
+   call self%volumes(slot)%setup(vol, tf, sample_step=sample_step, shade=shade, ambient=ambient, diffuse=diffuse, &
+                                 specular=specular, shininess=shininess, jitter=jitter, cutaway=cutaway, &
+                                 cutaway_axis=cutaway_axis, cutaway_angle=cutaway_angle, cutaway_bow_only=cutaway_bow_only, &
+                                 use_fp32=use_fp32, v_range=v_range)
    endsubroutine add_volume
+
+   subroutine upload_volumes_device(self)
+   !< Pre-upload all active volumes in `self` to GPU via FUNDAL (no-op on CPU builds).
+   class(scene3d_object), intent(inout) :: self
+   integer(I4P)                         :: iv
+
+   if (.not. allocated(self%volumes)) return
+   do iv = 1_I4P, self%n_volumes
+      if (self%volumes(iv)%active) call self%volumes(iv)%upload_device()
+   enddo
+   endsubroutine upload_volumes_device
 
    subroutine render_opaque(self, w, h, rgb, zbuf)
    !< Rasterize all opaque triangle meshes at resolution `(w, h)` into `rgb(3, w, h)` (`0..1`) and `zbuf(w, h)`.
@@ -1121,7 +1159,14 @@ contains
    if (n_est < 1_I4P) return
 
    is_ortho = self%camera%orthographic
-   do_vol = self%vol_item%active .and. self%vol_item%tf%min_visible_u8 <= 255_I4P
+   do_vol = .false.
+   if (allocated(self%volumes)) then
+      do m = 1_I4P, self%n_volumes
+         if (self%volumes(m)%active .and. self%volumes(m)%tf%min_visible_u8 <= 255_I4P) then
+            do_vol = .true. ; exit
+         endif
+      enddo
+   endif
    fy_p = real(0.5_R8P * real(h, R8P) / tan(0.5_R8P * min(max(self%camera%fov_deg, 1.0_R8P), 170.0_R8P) * PI_R8 / 180.0_R8P), R4P)
    sc_o = real(0.5_R8P * real(h, R8P) / max(self%camera%eff_ortho, 1.0e-12_R8P), R4P)
    inv_fy = 1.0_R4P / max(fy_p, 1.0e-12_R4P)
@@ -1136,9 +1181,16 @@ contains
    call project_scene_triangles(self, w, h, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only=.true.)
    if (pt%n < 1_I4P) then
       if (do_vol) then
-         call raycast_volume_composite(self%vol_item, self%camera%position, self%camera%right, self%camera%cam_up, &
-                                       self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
-                                       self%camera%eff_ortho, self%camera%eff_near, w, h, rgb, zbuf)
+         if (self%n_volumes == 1_I4P) then
+            call raycast_volume_composite(self%volumes(1), self%camera%position, self%camera%right, self%camera%cam_up, &
+                                          self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
+                                          self%camera%eff_ortho, self%camera%eff_near, w, h, rgb, zbuf)
+         else
+            call raycast_multivolume_composite(self%volumes, self%n_volumes, self%camera%position, self%camera%right, &
+                                               self%camera%cam_up, self%camera%forward, self%camera%fov_deg, &
+                                               self%camera%orthographic, self%camera%eff_ortho, self%camera%eff_near, &
+                                               w, h, rgb, zbuf)
+         endif
       endif
       return
    endif
@@ -1180,19 +1232,22 @@ contains
    cr = real(self%camera%right, R4P) ; cu = real(self%camera%cam_up, R4P) ; cf = real(self%camera%forward, R4P)
    lkey_w = 0.42_R4P * cr + 0.55_R4P * cu - 0.72_R4P * cf
    lkey_w = lkey_w / max(sqrt(sum(lkey_w * lkey_w)), 1.0e-20_R4P)
-   select case (self%vol_item%cutaway_axis)
-   case (1_I4P) ; cut_a1 = 2_I4P ; cut_a2 = 3_I4P
-   case (2_I4P) ; cut_a1 = 1_I4P ; cut_a2 = 3_I4P
-   case default ; cut_a1 = 1_I4P ; cut_a2 = 2_I4P
-   endselect
-   cam_az = [cpos(cut_a1), cpos(cut_a2)]
-   r_uv = sqrt(cam_az(1) * cam_az(1) + cam_az(2) * cam_az(2))
-   if (r_uv > 1.0e-12_R4P) then
-      cam_az = cam_az / r_uv
-   else
-      cam_az = [1.0_R4P, 0.0_R4P]
+   cut_a1 = 2_I4P ; cut_a2 = 3_I4P ; cam_az = [1.0_R4P, 0.0_R4P] ; cos_cut = 1.0_R4P
+   if (do_vol .and. self%n_volumes == 1_I4P) then
+      select case (self%volumes(1)%cutaway_axis)
+      case (1_I4P) ; cut_a1 = 2_I4P ; cut_a2 = 3_I4P
+      case (2_I4P) ; cut_a1 = 1_I4P ; cut_a2 = 3_I4P
+      case default ; cut_a1 = 1_I4P ; cut_a2 = 2_I4P
+      endselect
+      cam_az = [cpos(cut_a1), cpos(cut_a2)]
+      r_uv = sqrt(cam_az(1) * cam_az(1) + cam_az(2) * cam_az(2))
+      if (r_uv > 1.0e-12_R4P) then
+         cam_az = cam_az / r_uv
+      else
+         cam_az = [1.0_R4P, 0.0_R4P]
+      endif
+      cos_cut = real(cos(0.5_R8P * real(self%volumes(1)%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
    endif
-   cos_cut = real(cos(0.5_R8P * real(self%vol_item%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
 
    !$omp parallel default(none) &
    !$omp shared(ntiles, ntx, w, h, tile_off, tile_tris, pt, self, is_ortho, do_vol, rgb, zbuf, &
@@ -1381,8 +1436,13 @@ contains
                t_prev = zn * inv_cos
                do fk = 1_I4P, cnt
                   t_cur = min(tkz(fk, lx, ly) * inv_cos, t_op)
-                  call raycast_volume_ray(self%vol_item, ro, rd, px, py, t_prev, t_cur, lkey_w, cam_az, cos_cut, &
-                                          cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+                  if (self%n_volumes == 1_I4P) then
+                     call raycast_volume_ray(self%volumes(1), ro, rd, px, py, t_prev, t_cur, lkey_w, cam_az, cos_cut, &
+                                             cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+                  else
+                     call raycast_multivolume_ray(self%volumes, self%n_volumes, ro, rd, px, py, t_prev, t_cur, &
+                                                  lkey_w, cpos, acc_r, acc_g, acc_b, acc_a)
+                  endif
                   one_ma = 1.0_R4P - acc_a
                   a_f = tka(fk, lx, ly)
                   acc_r = acc_r + one_ma * a_f * tkrgb(1, fk, lx, ly)
@@ -1393,8 +1453,13 @@ contains
                   if (acc_a >= 0.995_R4P) exit
                enddo
                if (acc_a < 0.995_R4P) then
-                  call raycast_volume_ray(self%vol_item, ro, rd, px, py, t_prev, t_op, lkey_w, cam_az, cos_cut, &
-                                          cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+                  if (self%n_volumes == 1_I4P) then
+                     call raycast_volume_ray(self%volumes(1), ro, rd, px, py, t_prev, t_op, lkey_w, cam_az, cos_cut, &
+                                             cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+                  else
+                     call raycast_multivolume_ray(self%volumes, self%n_volumes, ro, rd, px, py, t_prev, t_op, &
+                                                  lkey_w, cpos, acc_r, acc_g, acc_b, acc_a)
+                  endif
                endif
             else
                do fk = 1_I4P, cnt
@@ -1456,10 +1521,17 @@ contains
    enddo
    if (has_trans) then
       call self%render_translucent(rw, rh, rgb, zbuf)
-   elseif (self%vol_item%active) then
-      call raycast_volume_composite(self%vol_item, self%camera%position, self%camera%right, self%camera%cam_up, &
-                                    self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
-                                    self%camera%eff_ortho, self%camera%eff_near, rw, rh, rgb, zbuf)
+   elseif (self%n_volumes == 1_I4P .and. allocated(self%volumes)) then
+      if (self%volumes(1)%active) then
+         call raycast_volume_composite(self%volumes(1), self%camera%position, self%camera%right, self%camera%cam_up, &
+                                       self%camera%forward, self%camera%fov_deg, self%camera%orthographic, &
+                                       self%camera%eff_ortho, self%camera%eff_near, rw, rh, rgb, zbuf)
+      endif
+   elseif (self%n_volumes > 1_I4P .and. allocated(self%volumes)) then
+      call raycast_multivolume_composite(self%volumes, self%n_volumes, self%camera%position, self%camera%right, &
+                                         self%camera%cam_up, self%camera%forward, self%camera%fov_deg, &
+                                         self%camera%orthographic, self%camera%eff_ortho, self%camera%eff_near, &
+                                         rw, rh, rgb, zbuf)
    endif
 
    allocate(rgba(4, w, h))
@@ -1505,10 +1577,14 @@ contains
             has_bnds = .true.
          enddo
       enddo
-      if (self%vol_item%active) then
-         sbmin = min(sbmin, real(self%vol_item%lo, R8P))
-         sbmax = max(sbmax, real(self%vol_item%hi, R8P))
-         has_bnds = .true.
+      if (allocated(self%volumes)) then
+         do iv = 1_I4P, self%n_volumes
+            if (self%volumes(iv)%active) then
+               sbmin = min(sbmin, real(self%volumes(iv)%lo, R8P))
+               sbmax = max(sbmax, real(self%volumes(iv)%hi, R8P))
+               has_bnds = .true.
+            endif
+         enddo
       endif
       if (.not. has_bnds) then
          sbmin = 0.0_R8P ; sbmax = 1.0_R8P

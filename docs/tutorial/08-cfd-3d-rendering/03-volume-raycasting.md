@@ -46,6 +46,19 @@ to rear keeps the interior cross-section open toward the viewer in every frame:
   <Plot name="fig-259-3d-rear" png :width="1280" :height="720" caption="Rear view: same volume, cutaway automatically rotated toward the rear camera" />
 </div>
 
+## Simultaneous Multi-Volume Compositing
+
+Call `sc%add_volume(...)` up to `MAX_VOLUMES = 4` times on the same `scene3d_object` to render overlapping physical
+fields together (for example, a bow-shock density shell in `magma` overlapping an ionized wake plume in `oslo` around
+an opaque capsule). Wherever volumes overlap, `foresight` integrates their combined Beer–Lambert extinction
+$\sigma_{\text{tot}} = \sum_m \sigma_m$ and extinction-weighted radiance $(\sum_m \sigma_m \mathbf{c}_m)/\sigma_{\text{tot}}$
+simultaneously on CPU OpenMP and FUNDAL GPU (`DEV_OAC` / `DEV_OMP`), so the result is completely independent of volume
+registration order:
+
+<<< @/examples/snippets/cb_3d_multivol-multivol.f90{fortran}
+
+<Plot name="cb_3d_multivol" png :width="960" :height="640" />
+
 ## Customizing Transfer Functions (`transfer_function_object`)
 
 - **`tf%set_iris_shock_preset(palette='magma', unit_distance=0.06_R8P)`** — ready-made 5-band Gaussian opacity ramp (`0.50..0.90`, `peak=0.75`, `width=0.012`) tuned for bow shocks on a white background.

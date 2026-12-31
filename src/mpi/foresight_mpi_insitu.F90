@@ -24,7 +24,7 @@ use foresight_optical, only : interferogram_filter, schlieren_filter, shadowgrap
 use foresight_png, only : png_write
 use foresight_render3d, only : scene3d_object
 use foresight_render3d_annot, only : draw_scene3d_annotations
-use foresight_volume_render, only : raycast_volume_ray
+use foresight_volume_render, only : raycast_multivolume_ray, raycast_volume_ray
 use mpi_f08
 use penf, only : I4P, I8P, R4P, R8P
 
@@ -628,7 +628,12 @@ contains
    endif
 
    ! 3. Optional visibility-ordered sort-last 3D volume raycasting + Porter-Duff binary-tree compositing
-   has_vol = merge(1, 0, local_scene%vol_item%active)
+   has_vol = 0
+   if (allocated(local_scene%volumes)) then
+      do iv = 1_I4P, local_scene%n_volumes
+         if (local_scene%volumes(iv)%active) then ; has_vol = 1 ; exit ; endif
+      enddo
+   endif
    call MPI_Allreduce(has_vol, any_vol, 1, MPI_INTEGER, MPI_MAX, bridge%comm, mpi_err)
    if (any_vol > 0) then
       ! Broadcast global opaque Z-buffer so every rank clips its volume rays against all ranks' opaque geometry
@@ -636,8 +641,15 @@ contains
 
       allocate(vrgba(4, rw, rh))
       vrgba = 0.0_R4P
-      if (local_scene%vol_item%active) then
-         vctr = 0.5_R8P * (real(local_scene%vol_item%lo, R8P) + real(local_scene%vol_item%hi, R8P))
+      if (has_vol > 0) then
+         lbmin = huge(1.0_R8P) ; lbmax = -huge(1.0_R8P)
+         do iv = 1_I4P, local_scene%n_volumes
+            if (local_scene%volumes(iv)%active) then
+               lbmin = min(lbmin, real(local_scene%volumes(iv)%lo, R8P))
+               lbmax = max(lbmax, real(local_scene%volumes(iv)%hi, R8P))
+            endif
+         enddo
+         vctr = 0.5_R8P * (lbmin + lbmax)
          my_depth = dot_product(vctr - local_scene%camera%position, local_scene%camera%forward)
 
          cpos = real(local_scene%camera%position, R4P)
@@ -652,15 +664,18 @@ contains
          inv_so = real(max(local_scene%camera%eff_ortho, 1.0e-12_R8P) / (0.5_R8P * real(rh, R8P)), R4P)
          lkey_w = 0.42_R4P * cr + 0.55_R4P * cu - 0.72_R4P * cf
          lkey_w = lkey_w / max(sqrt(sum(lkey_w * lkey_w)), 1.0e-20_R4P)
-         select case (local_scene%vol_item%cutaway_axis)
-         case (1_I4P) ; cut_a1 = 2_I4P ; cut_a2 = 3_I4P
-         case (2_I4P) ; cut_a1 = 1_I4P ; cut_a2 = 3_I4P
-         case default ; cut_a1 = 1_I4P ; cut_a2 = 2_I4P
-         endselect
-         cam_az = [cpos(cut_a1), cpos(cut_a2)]
-         r_uv = sqrt(cam_az(1) * cam_az(1) + cam_az(2) * cam_az(2))
-         if (r_uv > 1.0e-12_R4P) then ; cam_az = cam_az / r_uv ; else ; cam_az = [1.0_R4P, 0.0_R4P] ; endif
-         cos_cut = real(cos(0.5_R8P * real(local_scene%vol_item%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
+         cut_a1 = 2_I4P ; cut_a2 = 3_I4P ; cam_az = [1.0_R4P, 0.0_R4P] ; cos_cut = 1.0_R4P
+         if (local_scene%n_volumes == 1_I4P) then
+            select case (local_scene%volumes(1)%cutaway_axis)
+            case (1_I4P) ; cut_a1 = 2_I4P ; cut_a2 = 3_I4P
+            case (2_I4P) ; cut_a1 = 1_I4P ; cut_a2 = 3_I4P
+            case default ; cut_a1 = 1_I4P ; cut_a2 = 2_I4P
+            endselect
+            cam_az = [cpos(cut_a1), cpos(cut_a2)]
+            r_uv = sqrt(cam_az(1) * cam_az(1) + cam_az(2) * cam_az(2))
+            if (r_uv > 1.0e-12_R4P) then ; cam_az = cam_az / r_uv ; else ; cam_az = [1.0_R4P, 0.0_R4P] ; endif
+            cos_cut = real(cos(0.5_R8P * real(local_scene%volumes(1)%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
+         endif
 
          !$omp parallel do default(none) &
          !$omp shared(rw, rh, local_scene, lzbuf, vrgba, cpos, cr, cu, cf, zn, hw, hh, inv_fy, inv_so, is_ortho, &
@@ -685,8 +700,13 @@ contains
                   t_op = Z_INF
                endif
                acc_r = 0.0_R4P ; acc_g = 0.0_R4P ; acc_b = 0.0_R4P ; acc_a = 0.0_R4P
-               call raycast_volume_ray(local_scene%vol_item, ro, rd, px, py, zn, t_op, lkey_w, cam_az, cos_cut, &
-                                       cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+               if (local_scene%n_volumes == 1_I4P) then
+                  call raycast_volume_ray(local_scene%volumes(1), ro, rd, px, py, zn, t_op, lkey_w, cam_az, cos_cut, &
+                                          cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+               else
+                  call raycast_multivolume_ray(local_scene%volumes, local_scene%n_volumes, ro, rd, px, py, zn, t_op, &
+                                               lkey_w, cpos, acc_r, acc_g, acc_b, acc_a)
+               endif
                vrgba(1, px, py) = acc_r ; vrgba(2, px, py) = acc_g
                vrgba(3, px, py) = acc_b ; vrgba(4, px, py) = acc_a
             enddo
@@ -794,10 +814,14 @@ contains
             has_local_bnds = .true.
          enddo
       enddo
-      if (local_scene%vol_item%active) then
-         lbmin = min(lbmin, real(local_scene%vol_item%lo, R8P))
-         lbmax = max(lbmax, real(local_scene%vol_item%hi, R8P))
-         has_local_bnds = .true.
+      if (allocated(local_scene%volumes)) then
+         do iv = 1_I4P, local_scene%n_volumes
+            if (local_scene%volumes(iv)%active) then
+               lbmin = min(lbmin, real(local_scene%volumes(iv)%lo, R8P))
+               lbmax = max(lbmax, real(local_scene%volumes(iv)%hi, R8P))
+               has_local_bnds = .true.
+            endif
+         enddo
       endif
       has_bnds_i = merge(1, 0, has_local_bnds)
       call MPI_Reduce(lbmin,      gbmin,      3, MPI_DOUBLE_PRECISION, MPI_MIN, 0, bridge%comm, mpi_err)

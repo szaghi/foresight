@@ -14,18 +14,22 @@ module foresight_volume_render
 use foresight_gpu, only : gpu_init, gpu_is_available, gpu_sync
 use foresight_palette, only : palette_object, palette_words
 use foresight_volume, only : volume_object
-use foresight_volume_render_kernels, only : raycast_volume_composite_dev
+use foresight_volume_render_kernels, only : raycast_multivolume_composite_dev, raycast_volume_composite_dev
 use fundal, only : dev_alloc, dev_free, dev_memcpy_from_device, dev_memcpy_to_device, mydev
 use penf, only : I1P, I4P, I8P, R4P, R8P
 
 implicit none
 private
+public :: MAX_VOLUMES
+public :: raycast_multivolume_composite
+public :: raycast_multivolume_ray
 public :: raycast_volume_composite
 public :: raycast_volume_ray
 public :: transfer_function_object
 public :: volume_render_item
 
-integer(I4P), parameter :: BRICK_SIZE = 8_I4P !< Empty-space skipping brick width [voxels].
+integer(I4P), parameter :: BRICK_SIZE  = 8_I4P !< Empty-space skipping brick width [voxels].
+integer(I4P), parameter :: MAX_VOLUMES = 4_I4P !< Maximum simultaneous overlapping volumes in a scene.
 real(R8P),    parameter :: PI_R8      = acos(-1.0_R8P)
 real(R4P),    parameter :: Z_INF      = 1.0e30_R4P
 
@@ -242,8 +246,8 @@ contains
    if (allocated(self%brick_max_f)) deallocate(self%brick_max_f)
    endsubroutine free
 
-   subroutine volume_render_item_finalize(self)
-   !< Automatic finalizer releasing persistent FUNDAL device buffers on scope exit.
+   impure elemental subroutine volume_render_item_finalize(self)
+   !< Automatic elemental finalizer releasing persistent FUNDAL device buffers on scalar or array scope exit.
    type(volume_render_item), intent(inout) :: self
 
    call self%release_device()
@@ -807,17 +811,20 @@ contains
                endif
 
                if (do_shade) then
-                  ic = min(max(nint(fx, I4P), 1_I4P), nx)
-                  jc = min(max(nint(fy, I4P), 1_I4P), ny)
-                  kc = min(max(nint(fz, I4P), 1_I4P), nz)
-                  im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
-                  jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
-                  km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
                   if (is_fp32) then
-                     gx = (vol%v32(ip, jc, kc) - vol%v32(im, jc, kc)) * inv_sp(1) / real(max(ip - im, 1_I4P), R4P)
-                     gy = (vol%v32(ic, jp, kc) - vol%v32(ic, jm, kc)) * inv_sp(2) / real(max(jp - jm, 1_I4P), R4P)
-                     gz = (vol%v32(ic, jc, kp) - vol%v32(ic, jc, km)) * inv_sp(3) / real(max(kp - km, 1_I4P), R4P)
+                     gx = ((1.0_R4P - tz) * ((1.0_R4P - ty) * (s100 - s000) + ty * (s110 - s010)) + &
+                           tz             * ((1.0_R4P - ty) * (s101 - s001) + ty * (s111 - s011))) * inv_sp(1)
+                     gy = ((1.0_R4P - tz) * ((1.0_R4P - tx) * (s010 - s000) + tx * (s110 - s100)) + &
+                           tz             * ((1.0_R4P - tx) * (s011 - s001) + tx * (s111 - s101))) * inv_sp(2)
+                     gz = ((1.0_R4P - ty) * ((1.0_R4P - tx) * (s001 - s000) + tx * (s101 - s100)) + &
+                           ty             * ((1.0_R4P - tx) * (s011 - s010) + tx * (s111 - s110))) * inv_sp(3)
                   else
+                     ic = min(max(nint(fx, I4P), 1_I4P), nx)
+                     jc = min(max(nint(fy, I4P), 1_I4P), ny)
+                     kc = min(max(nint(fz, I4P), 1_I4P), nz)
+                     im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
+                     jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
+                     km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
                      gx = real(iand(int(vol%u8(ip, jc, kc), I4P), 255_I4P) - iand(int(vol%u8(im, jc, kc), I4P), 255_I4P), R4P)
                      gy = real(iand(int(vol%u8(ic, jp, kc), I4P), 255_I4P) - iand(int(vol%u8(ic, jm, kc), I4P), 255_I4P), R4P)
                      gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
@@ -1041,17 +1048,20 @@ contains
             c_s = vol%tf%lut_rgb(:, lut_i)
          endif
          if (vol%shade) then
-            ic = min(max(nint(fx, I4P), 1_I4P), nx)
-            jc = min(max(nint(fy, I4P), 1_I4P), ny)
-            kc = min(max(nint(fz, I4P), 1_I4P), nz)
-            im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
-            jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
-            km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
             if (is_fp32) then
-               gx = (vol%v32(ip, jc, kc) - vol%v32(im, jc, kc)) * inv_sp(1) / real(max(ip - im, 1_I4P), R4P)
-               gy = (vol%v32(ic, jp, kc) - vol%v32(ic, jm, kc)) * inv_sp(2) / real(max(jp - jm, 1_I4P), R4P)
-               gz = (vol%v32(ic, jc, kp) - vol%v32(ic, jc, km)) * inv_sp(3) / real(max(kp - km, 1_I4P), R4P)
+               gx = ((1.0_R4P - tz) * ((1.0_R4P - ty) * (s100 - s000) + ty * (s110 - s010)) + &
+                     tz             * ((1.0_R4P - ty) * (s101 - s001) + ty * (s111 - s011))) * inv_sp(1)
+               gy = ((1.0_R4P - tz) * ((1.0_R4P - tx) * (s010 - s000) + tx * (s110 - s100)) + &
+                     tz             * ((1.0_R4P - tx) * (s011 - s001) + tx * (s111 - s101))) * inv_sp(2)
+               gz = ((1.0_R4P - ty) * ((1.0_R4P - tx) * (s001 - s000) + tx * (s101 - s100)) + &
+                     ty             * ((1.0_R4P - tx) * (s011 - s010) + tx * (s111 - s110))) * inv_sp(3)
             else
+               ic = min(max(nint(fx, I4P), 1_I4P), nx)
+               jc = min(max(nint(fy, I4P), 1_I4P), ny)
+               kc = min(max(nint(fz, I4P), 1_I4P), nz)
+               im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
+               jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
+               km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
                gx = real(iand(int(vol%u8(ip, jc, kc), I4P), 255_I4P) - iand(int(vol%u8(im, jc, kc), I4P), 255_I4P), R4P)
                gy = real(iand(int(vol%u8(ic, jp, kc), I4P), 255_I4P) - iand(int(vol%u8(ic, jm, kc), I4P), 255_I4P), R4P)
                gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
@@ -1086,4 +1096,566 @@ contains
       t = t_next
    enddo
    endsubroutine raycast_volume_ray
+
+   subroutine raycast_multivolume_composite(vols, n_vols, cam_pos, cam_right, cam_up, cam_fwd, fov_deg, is_ortho, &
+                                            ortho_scale, z_near, w, h, rgb, zbuf, use_gpu)
+   !< Simultaneously raycast `n_vols` overlapping 3D volumes (`vols(1:n_vols)`) using additive Beer-Lambert extinction
+   !< (`sigma_tot = sum_m sigma_m`) and extinction-weighted color mixing, compositing front-to-back over `(rgb, zbuf)`.
+   type(volume_render_item), intent(inout)        :: vols(:)       !< Volume render items (`1:n_vols`).
+   integer(I4P),             intent(in)           :: n_vols        !< Number of volume slots.
+   real(R8P),                intent(in)           :: cam_pos(3), cam_right(3), cam_up(3), cam_fwd(3)
+   real(R8P),                intent(in)           :: fov_deg, ortho_scale, z_near
+   logical,                  intent(in)           :: is_ortho
+   integer(I4P),             intent(in)           :: w, h
+   real(R4P),                intent(inout)        :: rgb(3, w, h)
+   real(R4P),                intent(in)           :: zbuf(w, h)
+   logical,                  intent(in), optional :: use_gpu
+
+   integer(I4P)              :: act_idx(MAX_VOLUMES), n_act, iv, m, ierr, px, py
+   integer(I4P)              :: nx, ny, nz, nbx, nby, nbz, ca1, ca2, do_jit_i
+   integer(I8P)              :: tot_u8, tot_v32, tot_brk, tot_bow, ncell, nbcell
+   integer(I1P), allocatable :: u8_h(:), bow_h(:)
+   real(R4P),    allocatable :: v32_h(:)
+   integer(I4P), allocatable :: brk_h(:), dims_h(:,:), bdims_h(:,:), vflags_h(:,:)
+   integer(I8P), allocatable :: off_u8_h(:), off_v32_h(:), off_brk_h(:), off_bow_h(:)
+   real(R4P),    allocatable :: vlo_h(:,:), vhi_h(:,:), inv_sp_h(:,:), bsw_h(:,:), vparams_h(:,:)
+   real(R4P),    allocatable :: lut_rgb_h(:,:,:), lut_sig_h(:,:)
+   integer(I1P), pointer     :: u8_d(:), bow_d(:)
+   real(R4P),    pointer     :: v32_d(:), vlo_d(:,:), vhi_d(:,:), inv_sp_d(:,:), bsw_d(:,:), vparams_d(:,:)
+   real(R4P),    pointer     :: lut_rgb_d(:,:,:), lut_sig_d(:,:), rgb_d(:,:,:), zbuf_d(:,:)
+   integer(I4P), pointer     :: brk_d(:), dims_d(:,:), bdims_d(:,:), vflags_d(:,:)
+   integer(I8P), pointer     :: off_u8_d(:), off_v32_d(:), off_brk_d(:), off_bow_d(:)
+   real(R4P)                 :: cpos(3), cr(3), cu(3), cf(3), lkey_w(3), ulo(3), uhi(3)
+   real(R4P)                 :: inv_fy, inv_so, hw, hh, zn, step_w, cam_az(2), r_uv, cos_cut
+   real(R4P)                 :: sx, sy, ro(3), rd(3), cos_th, t_op, acc_r, acc_g, acc_b, acc_a, one_ma
+   logical                   :: run_gpu, any_jit
+
+   n_act = 0_I4P
+   do iv = 1_I4P, min(n_vols, size(vols))
+      if (vols(iv)%active .and. vols(iv)%tf%min_visible_u8 <= 255_I4P) then
+         if (n_act < MAX_VOLUMES) then
+            n_act = n_act + 1_I4P
+            act_idx(n_act) = iv
+         endif
+      endif
+   enddo
+   if (n_act == 0_I4P) return
+   if (n_act == 1_I4P) then
+      call raycast_volume_composite(vols(act_idx(1)), cam_pos, cam_right, cam_up, cam_fwd, fov_deg, is_ortho, &
+                                    ortho_scale, z_near, w, h, rgb, zbuf, use_gpu=use_gpu)
+      return
+   endif
+
+   cpos = real(cam_pos, R4P)
+   cr = real(cam_right, R4P) ; cu = real(cam_up, R4P) ; cf = real(cam_fwd, R4P)
+   zn = real(z_near, R4P)
+   hw = 0.5_R4P * real(w, R4P) ; hh = 0.5_R4P * real(h, R4P)
+   inv_fy = real(tan(0.5_R8P * min(max(fov_deg, 1.0_R8P), 170.0_R8P) * PI_R8 / 180.0_R8P) / (0.5_R8P * real(h, R8P)), R4P)
+   inv_so = real(max(ortho_scale, 1.0e-12_R8P) / (0.5_R8P * real(h, R8P)), R4P)
+   lkey_w = 0.42_R4P * cr + 0.55_R4P * cu - 0.72_R4P * cf
+   lkey_w = lkey_w / max(sqrt(sum(lkey_w * lkey_w)), 1.0e-20_R4P)
+
+   run_gpu = gpu_is_available()
+   if (present(use_gpu)) run_gpu = run_gpu .and. use_gpu
+
+   if (run_gpu) then
+      call gpu_init()
+      ulo = huge(1.0_R4P) ; uhi = -huge(1.0_R4P)
+      step_w = huge(1.0_R4P) ; any_jit = .false.
+      tot_u8 = 0_I8P ; tot_v32 = 0_I8P ; tot_brk = 0_I8P ; tot_bow = 0_I8P
+
+      allocate(off_u8_h(n_act), off_v32_h(n_act), off_brk_h(n_act), off_bow_h(n_act))
+      allocate(dims_h(3, n_act), bdims_h(3, n_act), vflags_h(7, n_act))
+      allocate(vlo_h(3, n_act), vhi_h(3, n_act), inv_sp_h(3, n_act), bsw_h(3, n_act), vparams_h(9, n_act))
+      allocate(lut_rgb_h(3, 256, n_act), lut_sig_h(256, n_act))
+
+      do m = 1_I4P, n_act
+         iv = act_idx(m)
+         ulo = min(ulo, vols(iv)%lo) ; uhi = max(uhi, vols(iv)%hi)
+         step_w = min(step_w, vols(iv)%sample_step * minval(vols(iv)%spacing))
+         any_jit = any_jit .or. vols(iv)%jitter
+         nx = vols(iv)%nx ; ny = vols(iv)%ny ; nz = vols(iv)%nz
+         nbx = vols(iv)%nbx ; nby = vols(iv)%nby ; nbz = vols(iv)%nbz
+         ncell = int(nx, I8P) * int(ny, I8P) * int(nz, I8P)
+         nbcell = int(nbx, I8P) * int(nby, I8P) * int(nbz, I8P)
+         dims_h(:, m) = [nx, ny, nz]
+         bdims_h(:, m) = [nbx, nby, nbz]
+         vlo_h(:, m) = vols(iv)%lo
+         vhi_h(:, m) = vols(iv)%hi
+         inv_sp_h(:, m) = vols(iv)%inv_sp
+         bsw_h(:, m) = real(BRICK_SIZE, R4P) * vols(iv)%spacing
+         off_brk_h(m) = tot_brk ; tot_brk = tot_brk + nbcell
+         if (vols(iv)%use_fp32) then
+            off_v32_h(m) = tot_v32 ; tot_v32 = tot_v32 + ncell
+            off_u8_h(m) = 0_I8P
+         else
+            off_u8_h(m) = tot_u8 ; tot_u8 = tot_u8 + ncell
+            off_v32_h(m) = 0_I8P
+         endif
+         if (vols(iv)%cutaway .and. vols(iv)%cutaway_angle > 0.0_R4P .and. &
+             vols(iv)%cutaway_bow_only .and. vols(iv)%has_bow) then
+            off_bow_h(m) = tot_bow ; tot_bow = tot_bow + ncell
+         else
+            off_bow_h(m) = 0_I8P
+         endif
+         select case (vols(iv)%cutaway_axis)
+         case (1_I4P) ; ca1 = 2_I4P ; ca2 = 3_I4P
+         case (2_I4P) ; ca1 = 1_I4P ; ca2 = 3_I4P
+         case default ; ca1 = 1_I4P ; ca2 = 2_I4P
+         endselect
+         cam_az = [cpos(ca1), cpos(ca2)]
+         r_uv = sqrt(cam_az(1) * cam_az(1) + cam_az(2) * cam_az(2))
+         if (r_uv > 1.0e-12_R4P) then ; cam_az = cam_az / r_uv ; else ; cam_az = [1.0_R4P, 0.0_R4P] ; endif
+         cos_cut = real(cos(0.5_R8P * real(vols(iv)%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
+         vflags_h(1, m) = merge(1_I4P, 0_I4P, vols(iv)%use_fp32)
+         vflags_h(2, m) = vols(iv)%tf%min_visible_u8
+         vflags_h(3, m) = merge(1_I4P, 0_I4P, vols(iv)%shade)
+         vflags_h(4, m) = merge(1_I4P, 0_I4P, vols(iv)%cutaway .and. vols(iv)%cutaway_angle > 0.0_R4P)
+         vflags_h(5, m) = merge(1_I4P, 0_I4P, vols(iv)%cutaway_bow_only .and. vols(iv)%has_bow)
+         vflags_h(6, m) = ca1
+         vflags_h(7, m) = ca2
+         vparams_h(1, m) = vols(iv)%v_min
+         vparams_h(2, m) = vols(iv)%v_inv_span
+         vparams_h(3, m) = vols(iv)%ambient
+         vparams_h(4, m) = vols(iv)%diffuse
+         vparams_h(5, m) = vols(iv)%specular
+         vparams_h(6, m) = vols(iv)%shininess
+         vparams_h(7, m) = cos_cut
+         vparams_h(8, m) = cam_az(1)
+         vparams_h(9, m) = cam_az(2)
+         lut_rgb_h(:, 1:256, m) = vols(iv)%tf%lut_rgb(:, 0:255)
+         lut_sig_h(1:256, m) = vols(iv)%tf%lut_sigma(0:255)
+      enddo
+
+      allocate(u8_h(max(tot_u8, 1_I8P)), v32_h(max(tot_v32, 1_I8P)), &
+               brk_h(max(tot_brk, 1_I8P)), bow_h(max(tot_bow, 1_I8P)))
+      u8_h = 0_I1P ; v32_h = 0.0_R4P ; brk_h = 0_I4P ; bow_h = 0_I1P
+      do m = 1_I4P, n_act
+         iv = act_idx(m)
+         ncell = int(vols(iv)%nx, I8P) * int(vols(iv)%ny, I8P) * int(vols(iv)%nz, I8P)
+         nbcell = int(vols(iv)%nbx, I8P) * int(vols(iv)%nby, I8P) * int(vols(iv)%nbz, I8P)
+         brk_h(off_brk_h(m) + 1_I8P : off_brk_h(m) + nbcell) = reshape(vols(iv)%brick_max, [nbcell])
+         if (vols(iv)%use_fp32) then
+            v32_h(off_v32_h(m) + 1_I8P : off_v32_h(m) + ncell) = reshape(vols(iv)%v32, [ncell])
+         else
+            u8_h(off_u8_h(m) + 1_I8P : off_u8_h(m) + ncell) = reshape(vols(iv)%u8, [ncell])
+         endif
+         if (vflags_h(4, m) /= 0_I4P .and. vflags_h(5, m) /= 0_I4P) then
+            bow_h(off_bow_h(m) + 1_I8P : off_bow_h(m) + ncell) = &
+               merge(1_I1P, 0_I1P, reshape(vols(iv)%bow_band, [ncell]))
+         endif
+      enddo
+
+      call dev_alloc(fptr_dev=u8_d,      ubounds=[size(u8_h)],      ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=v32_d,     ubounds=[size(v32_h)],     ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=brk_d,     ubounds=[size(brk_h)],     ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=bow_d,     ubounds=[size(bow_h)],     ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=off_u8_d,  ubounds=[n_act],           ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=off_v32_d, ubounds=[n_act],           ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=off_brk_d, ubounds=[n_act],           ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=off_bow_d, ubounds=[n_act],           ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=dims_d,    ubounds=[3, n_act],        ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=bdims_d,   ubounds=[3, n_act],        ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=vflags_d,  ubounds=[7, n_act],        ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=vlo_d,     ubounds=[3, n_act],        ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=vhi_d,     ubounds=[3, n_act],        ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=inv_sp_d,  ubounds=[3, n_act],        ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=bsw_d,     ubounds=[3, n_act],        ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=vparams_d, ubounds=[9, n_act],        ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=lut_rgb_d, ubounds=[3, 256, n_act],   ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=lut_sig_d, ubounds=[256, n_act],      ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=rgb_d,     ubounds=[3, w, h],         ierr=ierr, dev_id=mydev)
+      call dev_alloc(fptr_dev=zbuf_d,    ubounds=[w, h],            ierr=ierr, dev_id=mydev)
+
+      call dev_memcpy_to_device(dst=u8_d,      src=u8_h)
+      call dev_memcpy_to_device(dst=v32_d,     src=v32_h)
+      call dev_memcpy_to_device(dst=brk_d,     src=brk_h)
+      call dev_memcpy_to_device(dst=bow_d,     src=bow_h)
+      call dev_memcpy_to_device(dst=off_u8_d,  src=off_u8_h)
+      call dev_memcpy_to_device(dst=off_v32_d, src=off_v32_h)
+      call dev_memcpy_to_device(dst=off_brk_d, src=off_brk_h)
+      call dev_memcpy_to_device(dst=off_bow_d, src=off_bow_h)
+      call dev_memcpy_to_device(dst=dims_d,    src=dims_h)
+      call dev_memcpy_to_device(dst=bdims_d,   src=bdims_h)
+      call dev_memcpy_to_device(dst=vflags_d,  src=vflags_h)
+      call dev_memcpy_to_device(dst=vlo_d,     src=vlo_h)
+      call dev_memcpy_to_device(dst=vhi_d,     src=vhi_h)
+      call dev_memcpy_to_device(dst=inv_sp_d,  src=inv_sp_h)
+      call dev_memcpy_to_device(dst=bsw_d,     src=bsw_h)
+      call dev_memcpy_to_device(dst=vparams_d, src=vparams_h)
+      call dev_memcpy_to_device(dst=lut_rgb_d, src=lut_rgb_h)
+      call dev_memcpy_to_device(dst=lut_sig_d, src=lut_sig_h)
+      call dev_memcpy_to_device(dst=rgb_d,     src=rgb)
+      call dev_memcpy_to_device(dst=zbuf_d,    src=zbuf)
+
+      do_jit_i = merge(1_I4P, 0_I4P, any_jit)
+      call raycast_multivolume_composite_dev(n_act, size(u8_h, kind=I4P), size(v32_h, kind=I4P), &
+                                             size(brk_h, kind=I4P), size(bow_h, kind=I4P), w, h, &
+                                             u8_d, v32_d, brk_d, bow_d, &
+                                             off_u8_d, off_v32_d, off_brk_d, off_bow_d, &
+                                             dims_d, bdims_d, vflags_d, vlo_d, vhi_d, inv_sp_d, bsw_d, vparams_d, &
+                                             lut_rgb_d, lut_sig_d, rgb_d, zbuf_d, &
+                                             ulo(1), ulo(2), ulo(3), uhi(1), uhi(2), uhi(3), step_w, do_jit_i, &
+                                             cpos(1), cpos(2), cpos(3), cr(1), cr(2), cr(3), &
+                                             cu(1), cu(2), cu(3), cf(1), cf(2), cf(3), &
+                                             zn, hw, hh, inv_fy, inv_so, merge(1_I4P, 0_I4P, is_ortho), &
+                                             lkey_w(1), lkey_w(2), lkey_w(3))
+      call gpu_sync()
+      call dev_memcpy_from_device(dst=rgb, src=rgb_d)
+
+      call dev_free(u8_d,      mydev)
+      call dev_free(v32_d,     mydev)
+      call dev_free(brk_d,     mydev)
+      call dev_free(bow_d,     mydev)
+      call dev_free(off_u8_d,  mydev)
+      call dev_free(off_v32_d, mydev)
+      call dev_free(off_brk_d, mydev)
+      call dev_free(off_bow_d, mydev)
+      call dev_free(dims_d,    mydev)
+      call dev_free(bdims_d,   mydev)
+      call dev_free(vflags_d,  mydev)
+      call dev_free(vlo_d,     mydev)
+      call dev_free(vhi_d,     mydev)
+      call dev_free(inv_sp_d,  mydev)
+      call dev_free(bsw_d,     mydev)
+      call dev_free(vparams_d, mydev)
+      call dev_free(lut_rgb_d, mydev)
+      call dev_free(lut_sig_d, mydev)
+      call dev_free(rgb_d,     mydev)
+      call dev_free(zbuf_d,    mydev)
+      return
+   endif
+
+   !$omp parallel do default(none) &
+   !$omp shared(w, h, vols, n_vols, cpos, cr, cu, cf, zn, hw, hh, inv_fy, inv_so, is_ortho, lkey_w, rgb, zbuf) &
+   !$omp private(px, py, sx, sy, ro, rd, cos_th, t_op, acc_r, acc_g, acc_b, acc_a, one_ma) &
+   !$omp schedule(dynamic, 1)
+   do py = 1_I4P, h
+      sy = hh - (real(py, R4P) - 0.5_R4P)
+      do px = 1_I4P, w
+         sx = (real(px, R4P) - 0.5_R4P) - hw
+         if (is_ortho) then
+            ro = cpos + (sx * inv_so) * cr + (sy * inv_so) * cu
+            rd = cf ; cos_th = 1.0_R4P
+         else
+            ro = cpos
+            rd = (sx * inv_fy) * cr + (sy * inv_fy) * cu + cf
+            cos_th = 1.0_R4P / sqrt(rd(1) * rd(1) + rd(2) * rd(2) + rd(3) * rd(3))
+            rd = rd * cos_th
+         endif
+         if (zbuf(px, py) < Z_INF * 0.5_R4P) then
+            t_op = zbuf(px, py) / cos_th
+         else
+            t_op = Z_INF
+         endif
+         acc_r = 0.0_R4P ; acc_g = 0.0_R4P ; acc_b = 0.0_R4P ; acc_a = 0.0_R4P
+         call raycast_multivolume_ray(vols, n_vols, ro, rd, px, py, zn, t_op, lkey_w, cpos, acc_r, acc_g, acc_b, acc_a)
+         if (acc_a > 0.0_R4P) then
+            one_ma = 1.0_R4P - acc_a
+            rgb(1, px, py) = min(1.0_R4P, max(0.0_R4P, acc_r + one_ma * rgb(1, px, py)))
+            rgb(2, px, py) = min(1.0_R4P, max(0.0_R4P, acc_g + one_ma * rgb(2, px, py)))
+            rgb(3, px, py) = min(1.0_R4P, max(0.0_R4P, acc_b + one_ma * rgb(3, px, py)))
+         endif
+      enddo
+   enddo
+   !$omp end parallel do
+   endsubroutine raycast_multivolume_composite
+
+   subroutine raycast_multivolume_ray(vols, n_vols, ro, rd, px, py, t_from, t_to, lkey_w, cpos, &
+                                      acc_r, acc_g, acc_b, acc_a)
+   !< Integrate `n_vols` simultaneous volumes along a single ray over `[t_from, t_to]` with additive Beer-Lambert
+   !< extinction (`sigma_tot = sum_m sigma_m`) and extinction-weighted color mixing.
+   type(volume_render_item), intent(in)    :: vols(:)
+   integer(I4P),             intent(in)    :: n_vols
+   real(R4P),                intent(in)    :: ro(3), rd(3), t_from, t_to, lkey_w(3), cpos(3)
+   integer(I4P),             intent(in)    :: px, py
+   real(R4P),                intent(inout) :: acc_r, acc_g, acc_b, acc_a
+
+   integer(I4P) :: act_idx(MAX_VOLUMES), ca1_a(MAX_VOLUMES), ca2_a(MAX_VOLUMES), n_act, iv, m
+   real(R4P)    :: cam_az_a(2, MAX_VOLUMES), cos_cut_a(MAX_VOLUMES), bsw_a(3, MAX_VOLUMES)
+   real(R4P)    :: ulo(3), uhi(3), inv_rd(3), step_w, r_uv, jit_f
+   real(R4P)    :: t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, t_st, t_ed, t, t_next, dt, t_skip_min, t_skip_m
+   real(R4P)    :: p(3), fx, fy, fz, tx, ty, tz, blo_w(3), bhi_w(3), b_ex_x, b_ex_y, b_ex_z
+   real(R4P)    :: vm0x, vm1x, vm0y, vm1y, vm0z, vm1z, tm_in, tm_out
+   real(R4P)    :: s000, s100, s010, s110, s001, s101, s011, s111, sval, u_lut, tf_w, sig, alpha_s
+   real(R4P)    :: sig_tot, cr_tot, cg_tot, cb_tot, inv_sig, c_s(3), gx, gy, gz, g2, inv_g
+   real(R4P)    :: ndl, hvec(3), ndh, shade_f, spec_f, u_c, v_c, one_ma
+   integer(I4P) :: nx, ny, nz, nbx, nby, nbz, min_vis, nsteps, st, bx, by, bz
+   integer(I4P) :: i0, j0, k0, i1, j1, k1, lut_i, lut_i1, ic, jc, kc, im, ip, jm, jp, km, kp, hval
+   integer(I8P) :: h64
+   logical      :: any_jit, any_active, is_fp32, do_cut, cut_bow
+
+   if (acc_a >= 0.995_R4P .or. t_to <= t_from + 1.0e-6_R4P) return
+
+   n_act = 0_I4P
+   ulo = huge(1.0_R4P) ; uhi = -huge(1.0_R4P)
+   step_w = huge(1.0_R4P) ; any_jit = .false.
+   do iv = 1_I4P, min(n_vols, size(vols))
+      if (vols(iv)%active .and. vols(iv)%tf%min_visible_u8 <= 255_I4P) then
+         if (n_act < MAX_VOLUMES) then
+            n_act = n_act + 1_I4P
+            act_idx(n_act) = iv
+            ulo = min(ulo, vols(iv)%lo) ; uhi = max(uhi, vols(iv)%hi)
+            step_w = min(step_w, vols(iv)%sample_step * minval(vols(iv)%spacing))
+            any_jit = any_jit .or. vols(iv)%jitter
+            bsw_a(:, n_act) = real(BRICK_SIZE, R4P) * vols(iv)%spacing
+            select case (vols(iv)%cutaway_axis)
+            case (1_I4P) ; ca1_a(n_act) = 2_I4P ; ca2_a(n_act) = 3_I4P
+            case (2_I4P) ; ca1_a(n_act) = 1_I4P ; ca2_a(n_act) = 3_I4P
+            case default ; ca1_a(n_act) = 1_I4P ; ca2_a(n_act) = 2_I4P
+            endselect
+            cam_az_a(:, n_act) = [cpos(ca1_a(n_act)), cpos(ca2_a(n_act))]
+            r_uv = sqrt(cam_az_a(1, n_act)**2 + cam_az_a(2, n_act)**2)
+            if (r_uv > 1.0e-12_R4P) then
+               cam_az_a(:, n_act) = cam_az_a(:, n_act) / r_uv
+            else
+               cam_az_a(:, n_act) = [1.0_R4P, 0.0_R4P]
+            endif
+            cos_cut_a(n_act) = real(cos(0.5_R8P * real(vols(iv)%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
+         endif
+      endif
+   enddo
+   if (n_act == 0_I4P) return
+   if (n_act == 1_I4P) then
+      call raycast_volume_ray(vols(act_idx(1)), ro, rd, px, py, t_from, t_to, lkey_w, cam_az_a(:, 1), &
+                              cos_cut_a(1), ca1_a(1), ca2_a(1), acc_r, acc_g, acc_b, acc_a)
+      return
+   endif
+
+   if (abs(rd(1)) > 1.0e-12_R4P) then
+      inv_rd(1) = 1.0_R4P / rd(1) ; t0x = (ulo(1) - ro(1)) * inv_rd(1) ; t1x = (uhi(1) - ro(1)) * inv_rd(1)
+   else
+      inv_rd(1) = 0.0_R4P ; if (ro(1) < ulo(1) .or. ro(1) > uhi(1)) return ; t0x = -Z_INF ; t1x = Z_INF
+   endif
+   if (abs(rd(2)) > 1.0e-12_R4P) then
+      inv_rd(2) = 1.0_R4P / rd(2) ; t0y = (ulo(2) - ro(2)) * inv_rd(2) ; t1y = (uhi(2) - ro(2)) * inv_rd(2)
+   else
+      inv_rd(2) = 0.0_R4P ; if (ro(2) < ulo(2) .or. ro(2) > uhi(2)) return ; t0y = -Z_INF ; t1y = Z_INF
+   endif
+   if (abs(rd(3)) > 1.0e-12_R4P) then
+      inv_rd(3) = 1.0_R4P / rd(3) ; t0z = (ulo(3) - ro(3)) * inv_rd(3) ; t1z = (uhi(3) - ro(3)) * inv_rd(3)
+   else
+      inv_rd(3) = 0.0_R4P ; if (ro(3) < ulo(3) .or. ro(3) > uhi(3)) return ; t0z = -Z_INF ; t1z = Z_INF
+   endif
+   tmin = max(min(t0x, t1x), max(min(t0y, t1y), min(t0z, t1z)))
+   tmax = min(max(t0x, t1x), min(max(t0y, t1y), max(t0z, t1z)))
+   t_st = max(tmin, t_from)
+   t_ed = min(tmax, t_to)
+   if (t_ed <= t_st + 1.0e-6_R4P) return
+
+   if (any_jit) then
+      h64 = ieor(int(px, I8P) * 73856093_I8P, int(py, I8P) * 19349663_I8P)
+      h64 = ieor(h64, ishft(h64, -13_I4P))
+      h64 = mod(abs(h64) * 2654435761_I8P, 2147483647_I8P)
+      hval = int(iand(ieor(h64, ishft(h64, -11_I4P)), 65535_I8P), I4P)
+      jit_f = (real(hval, R4P) + 0.5_R4P) / 65536.0_R4P
+   else
+      jit_f = 0.5_R4P
+   endif
+
+   t = t_st
+   nsteps = int((t_ed - t_st) / step_w, I4P) + 4_I4P
+   st = 0_I4P
+   do while (t < t_ed .and. st < nsteps)
+      st = st + 1_I4P
+      if (st == 1_I4P) then ; t_next = min(t + jit_f * step_w, t_ed) ; else ; t_next = min(t + step_w, t_ed) ; endif
+      dt = t_next - t
+      if (dt <= 1.0e-7_R4P) exit
+
+      p = ro + (t + 0.5_R4P * dt) * rd
+      sig_tot = 0.0_R4P ; cr_tot = 0.0_R4P ; cg_tot = 0.0_R4P ; cb_tot = 0.0_R4P
+      any_active = .false.
+      t_skip_min = Z_INF
+
+      do m = 1_I4P, n_act
+         iv = act_idx(m)
+         if (p(1) < vols(iv)%lo(1) .or. p(1) > vols(iv)%hi(1) .or. &
+             p(2) < vols(iv)%lo(2) .or. p(2) > vols(iv)%hi(2) .or. &
+             p(3) < vols(iv)%lo(3) .or. p(3) > vols(iv)%hi(3)) then
+            if (abs(rd(1)) > 1.0e-12_R4P) then
+               vm0x = (vols(iv)%lo(1) - ro(1)) * inv_rd(1) ; vm1x = (vols(iv)%hi(1) - ro(1)) * inv_rd(1)
+            elseif (ro(1) < vols(iv)%lo(1) .or. ro(1) > vols(iv)%hi(1)) then
+               cycle
+            else
+               vm0x = -Z_INF ; vm1x = Z_INF
+            endif
+            if (abs(rd(2)) > 1.0e-12_R4P) then
+               vm0y = (vols(iv)%lo(2) - ro(2)) * inv_rd(2) ; vm1y = (vols(iv)%hi(2) - ro(2)) * inv_rd(2)
+            elseif (ro(2) < vols(iv)%lo(2) .or. ro(2) > vols(iv)%hi(2)) then
+               cycle
+            else
+               vm0y = -Z_INF ; vm1y = Z_INF
+            endif
+            if (abs(rd(3)) > 1.0e-12_R4P) then
+               vm0z = (vols(iv)%lo(3) - ro(3)) * inv_rd(3) ; vm1z = (vols(iv)%hi(3) - ro(3)) * inv_rd(3)
+            elseif (ro(3) < vols(iv)%lo(3) .or. ro(3) > vols(iv)%hi(3)) then
+               cycle
+            else
+               vm0z = -Z_INF ; vm1z = Z_INF
+            endif
+            tm_in  = max(min(vm0x, vm1x), max(min(vm0y, vm1y), min(vm0z, vm1z)))
+            tm_out = min(max(vm0x, vm1x), min(max(vm0y, vm1y), max(vm0z, vm1z)))
+            if (tm_out > tm_in .and. tm_in > t) t_skip_min = min(t_skip_min, tm_in)
+            cycle
+         endif
+
+         fx = (p(1) - vols(iv)%lo(1)) * vols(iv)%inv_sp(1)
+         fy = (p(2) - vols(iv)%lo(2)) * vols(iv)%inv_sp(2)
+         fz = (p(3) - vols(iv)%lo(3)) * vols(iv)%inv_sp(3)
+         nbx = vols(iv)%nbx ; nby = vols(iv)%nby ; nbz = vols(iv)%nbz
+         bx = min(max(int(floor(fx), I4P) / BRICK_SIZE + 1_I4P, 1_I4P), nbx)
+         by = min(max(int(floor(fy), I4P) / BRICK_SIZE + 1_I4P, 1_I4P), nby)
+         bz = min(max(int(floor(fz), I4P) / BRICK_SIZE + 1_I4P, 1_I4P), nbz)
+         min_vis = vols(iv)%tf%min_visible_u8
+         if (vols(iv)%brick_max(bx, by, bz) < min_vis) then
+            blo_w(1) = vols(iv)%lo(1) + real(bx - 1_I4P, R4P) * bsw_a(1, m)
+            blo_w(2) = vols(iv)%lo(2) + real(by - 1_I4P, R4P) * bsw_a(2, m)
+            blo_w(3) = vols(iv)%lo(3) + real(bz - 1_I4P, R4P) * bsw_a(3, m)
+            bhi_w = blo_w + bsw_a(:, m)
+            b_ex_x = merge((bhi_w(1) - ro(1)) * inv_rd(1), (blo_w(1) - ro(1)) * inv_rd(1), rd(1) >= 0.0_R4P)
+            b_ex_y = merge((bhi_w(2) - ro(2)) * inv_rd(2), (blo_w(2) - ro(2)) * inv_rd(2), rd(2) >= 0.0_R4P)
+            b_ex_z = merge((bhi_w(3) - ro(3)) * inv_rd(3), (blo_w(3) - ro(3)) * inv_rd(3), rd(3) >= 0.0_R4P)
+            if (abs(rd(1)) <= 1.0e-12_R4P) b_ex_x = Z_INF
+            if (abs(rd(2)) <= 1.0e-12_R4P) b_ex_y = Z_INF
+            if (abs(rd(3)) <= 1.0e-12_R4P) b_ex_z = Z_INF
+            t_skip_m = min(b_ex_x, min(b_ex_y, b_ex_z))
+            t_skip_min = min(t_skip_min, t_skip_m)
+            cycle
+         endif
+
+         any_active = .true.
+         nx = vols(iv)%nx ; ny = vols(iv)%ny ; nz = vols(iv)%nz
+         do_cut = vols(iv)%cutaway .and. vols(iv)%cutaway_angle > 0.0_R4P
+         cut_bow = vols(iv)%cutaway_bow_only .and. vols(iv)%has_bow
+         if (do_cut) then
+            u_c = p(ca1_a(m)) ; v_c = p(ca2_a(m))
+            r_uv = sqrt(u_c * u_c + v_c * v_c)
+            if (r_uv > 1.0e-6_R4P .and. (u_c * cam_az_a(1, m) + v_c * cam_az_a(2, m)) > r_uv * cos_cut_a(m)) then
+               if (.not. cut_bow) then
+                  cycle
+               else
+                  ic = min(max(int(floor(fx), I4P) + 1_I4P, 1_I4P), nx)
+                  jc = min(max(int(floor(fy), I4P) + 1_I4P, 1_I4P), ny)
+                  kc = min(max(int(floor(fz), I4P) + 1_I4P, 1_I4P), nz)
+                  if (vols(iv)%bow_band(ic, jc, kc)) cycle
+               endif
+            endif
+         endif
+
+         fx = fx + 0.5_R4P ; fy = fy + 0.5_R4P ; fz = fz + 0.5_R4P
+         i0 = min(max(int(floor(fx), I4P), 1_I4P), nx) ; i1 = min(i0 + 1_I4P, nx)
+         tx = min(max(fx - real(i0, R4P), 0.0_R4P), 1.0_R4P)
+         j0 = min(max(int(floor(fy), I4P), 1_I4P), ny) ; j1 = min(j0 + 1_I4P, ny)
+         ty = min(max(fy - real(j0, R4P), 0.0_R4P), 1.0_R4P)
+         k0 = min(max(int(floor(fz), I4P), 1_I4P), nz) ; k1 = min(k0 + 1_I4P, nz)
+         tz = min(max(fz - real(k0, R4P), 0.0_R4P), 1.0_R4P)
+
+         is_fp32 = vols(iv)%use_fp32
+         if (is_fp32) then
+            s000 = vols(iv)%v32(i0, j0, k0) ; s100 = vols(iv)%v32(i1, j0, k0)
+            s010 = vols(iv)%v32(i0, j1, k0) ; s110 = vols(iv)%v32(i1, j1, k0)
+            s001 = vols(iv)%v32(i0, j0, k1) ; s101 = vols(iv)%v32(i1, j0, k1)
+            s011 = vols(iv)%v32(i0, j1, k1) ; s111 = vols(iv)%v32(i1, j1, k1)
+            sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
+                                     ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
+                   tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
+                                     ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+            u_lut = min(1.0_R4P, max(0.0_R4P, (sval - vols(iv)%v_min) * vols(iv)%v_inv_span)) * 255.0_R4P
+            lut_i = min(254_I4P, max(0_I4P, int(floor(u_lut), I4P)))
+            lut_i1 = lut_i + 1_I4P
+            tf_w = u_lut - real(lut_i, R4P)
+            sig = (1.0_R4P - tf_w) * vols(iv)%tf%lut_sigma(lut_i) + tf_w * vols(iv)%tf%lut_sigma(lut_i1)
+         else
+            s000 = real(iand(int(vols(iv)%u8(i0, j0, k0), I4P), 255_I4P), R4P)
+            s100 = real(iand(int(vols(iv)%u8(i1, j0, k0), I4P), 255_I4P), R4P)
+            s010 = real(iand(int(vols(iv)%u8(i0, j1, k0), I4P), 255_I4P), R4P)
+            s110 = real(iand(int(vols(iv)%u8(i1, j1, k0), I4P), 255_I4P), R4P)
+            s001 = real(iand(int(vols(iv)%u8(i0, j0, k1), I4P), 255_I4P), R4P)
+            s101 = real(iand(int(vols(iv)%u8(i1, j0, k1), I4P), 255_I4P), R4P)
+            s011 = real(iand(int(vols(iv)%u8(i0, j1, k1), I4P), 255_I4P), R4P)
+            s111 = real(iand(int(vols(iv)%u8(i1, j1, k1), I4P), 255_I4P), R4P)
+            sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
+                                     ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
+                   tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
+                                     ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+            lut_i = min(255_I4P, max(0_I4P, nint(sval, I4P)))
+            lut_i1 = lut_i
+            tf_w = 0.0_R4P
+            sig = vols(iv)%tf%lut_sigma(lut_i)
+         endif
+
+         if (sig > 1.0e-6_R4P) then
+            if (is_fp32) then
+               c_s = (1.0_R4P - tf_w) * vols(iv)%tf%lut_rgb(:, lut_i) + tf_w * vols(iv)%tf%lut_rgb(:, lut_i1)
+            else
+               c_s = vols(iv)%tf%lut_rgb(:, lut_i)
+            endif
+            if (vols(iv)%shade) then
+               if (is_fp32) then
+                  gx = ((1.0_R4P - tz) * ((1.0_R4P - ty) * (s100 - s000) + ty * (s110 - s010)) + &
+                        tz             * ((1.0_R4P - ty) * (s101 - s001) + ty * (s111 - s011))) * vols(iv)%inv_sp(1)
+                  gy = ((1.0_R4P - tz) * ((1.0_R4P - tx) * (s010 - s000) + tx * (s110 - s100)) + &
+                        tz             * ((1.0_R4P - tx) * (s011 - s001) + tx * (s111 - s101))) * vols(iv)%inv_sp(2)
+                  gz = ((1.0_R4P - ty) * ((1.0_R4P - tx) * (s001 - s000) + tx * (s101 - s100)) + &
+                        ty             * ((1.0_R4P - tx) * (s011 - s010) + tx * (s111 - s110))) * vols(iv)%inv_sp(3)
+               else
+                  ic = min(max(nint(fx, I4P), 1_I4P), nx)
+                  jc = min(max(nint(fy, I4P), 1_I4P), ny)
+                  kc = min(max(nint(fz, I4P), 1_I4P), nz)
+                  im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
+                  jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
+                  km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
+                  gx = real(iand(int(vols(iv)%u8(ip, jc, kc), I4P), 255_I4P) - &
+                            iand(int(vols(iv)%u8(im, jc, kc), I4P), 255_I4P), R4P)
+                  gy = real(iand(int(vols(iv)%u8(ic, jp, kc), I4P), 255_I4P) - &
+                            iand(int(vols(iv)%u8(ic, jm, kc), I4P), 255_I4P), R4P)
+                  gz = real(iand(int(vols(iv)%u8(ic, jc, kp), I4P), 255_I4P) - &
+                            iand(int(vols(iv)%u8(ic, jc, km), I4P), 255_I4P), R4P)
+               endif
+               g2 = gx * gx + gy * gy + gz * gz
+               if ((is_fp32 .and. g2 > 1.0e-12_R4P) .or. (.not. is_fp32 .and. g2 > 1.0_R4P)) then
+                  inv_g = 1.0_R4P / sqrt(g2)
+                  gx = gx * inv_g ; gy = gy * inv_g ; gz = gz * inv_g
+                  if (-(gx * rd(1) + gy * rd(2) + gz * rd(3)) < 0.0_R4P) then
+                     gx = -gx ; gy = -gy ; gz = -gz
+                  endif
+                  ndl = max(0.0_R4P, gx * lkey_w(1) + gy * lkey_w(2) + gz * lkey_w(3))
+                  hvec = lkey_w - rd
+                  hvec = hvec / max(sqrt(hvec(1)*hvec(1) + hvec(2)*hvec(2) + hvec(3)*hvec(3)), 1.0e-20_R4P)
+                  ndh = max(0.0_R4P, gx * hvec(1) + gy * hvec(2) + gz * hvec(3))
+                  shade_f = vols(iv)%ambient + vols(iv)%diffuse * ndl
+                  if (ndl > 0.0_R4P .and. ndh > 1.0e-3_R4P) then
+                     spec_f = vols(iv)%specular * (ndh**vols(iv)%shininess)
+                  else
+                     spec_f = 0.0_R4P
+                  endif
+                  c_s = min(1.0_R4P, c_s * shade_f + spec_f)
+               endif
+            endif
+            sig_tot = sig_tot + sig
+            cr_tot = cr_tot + sig * c_s(1)
+            cg_tot = cg_tot + sig * c_s(2)
+            cb_tot = cb_tot + sig * c_s(3)
+         endif
+      enddo
+
+      if (.not. any_active) then
+         if (t_skip_min >= Z_INF * 0.5_R4P) exit
+         t = max(t_next, min(t_skip_min + 1.0e-4_R4P * step_w, t_ed))
+         cycle
+      endif
+
+      if (sig_tot > 1.0e-6_R4P) then
+         alpha_s = 1.0_R4P - exp(-sig_tot * dt)
+         inv_sig = 1.0_R4P / sig_tot
+         one_ma = 1.0_R4P - acc_a
+         acc_r = acc_r + one_ma * alpha_s * (cr_tot * inv_sig)
+         acc_g = acc_g + one_ma * alpha_s * (cg_tot * inv_sig)
+         acc_b = acc_b + one_ma * alpha_s * (cb_tot * inv_sig)
+         acc_a = acc_a + one_ma * alpha_s
+         if (acc_a >= 0.995_R4P) exit
+      endif
+      t = t_next
+   enddo
+   endsubroutine raycast_multivolume_ray
 endmodule foresight_volume_render

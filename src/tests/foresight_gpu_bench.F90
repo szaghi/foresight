@@ -98,7 +98,7 @@ contains
       return
    endif
 
-   call sc%vol_item%upload_device()
+   call sc%upload_volumes_device()
    call sc%render(r_g1, ios, msg) ! Warmup
    call gpu_sync()
    call system_clock(c0, crate)
@@ -483,7 +483,7 @@ contains
       return
    endif
 
-   call sc%vol_item%upload_device()
+   call sc%upload_volumes_device()
    call sc%render(r_g1, ios, msg)
    call gpu_sync()
    call system_clock(c0, crate)

@@ -130,20 +130,22 @@ flowchart LR
 
 ### Execution Paths & Current Engine Boundaries
 
-- **Opaque meshes + volume (CPU or FUNDAL GPU)**: dispatches to `raycast_volume_composite` — running `raycast_volume_composite_dev` in FP32 on GPU (`DEV_OAC` / `DEV_OMP`, with persistent `upload_device()` buffers reused across orbit frames and freed automatically by Fortran `final :: volume_render_item_finalize`) or OpenMP CPU (`default(none)`, `schedule(dynamic, 1)`).
-- **Translucent meshes (`opacity < 1`) + volume**: dispatches to `render_translucent` on CPU OpenMP, collecting up to `K_TRANS = 8` depth-sorted mesh fragments per pixel and invoking `raycast_volume_ray` across every depth interval $[t_{\text{prev}}, t_{\text{frag}}]$ between translucent shells.
-- **Distributed MPI sort-last (`mpi_insitu_render3d`)**: reduces opaque Z-buffers in $O(\log P)$ stages, broadcasts the global `zbuf` to every rank, raycasts each rank's sub-volume via `raycast_volume_ray`, sorts ranks front-to-back by sub-volume centroid depth, and merges via $O(\log P)$ binary-tree Porter–Duff `OVER` ($O(W\cdot H)$ memory/communication per rank).
+- **Opaque meshes + volume (CPU or FUNDAL GPU)**: dispatches to `raycast_volume_composite` (single volume, zero overhead) or `raycast_multivolume_composite` (`2..MAX_VOLUMES` simultaneous overlapping volumes) — running FP32 `*_dev` kernels on GPU (`DEV_OAC` / `DEV_OMP`, with persistent `upload_volumes_device()` buffers reused across orbit frames and freed automatically by Fortran `final :: volume_render_item_finalize`) or OpenMP CPU (`default(none)`, `schedule(dynamic, 1)`). When multiple volumes overlap at a ray sample, extinctions add physically ($\sigma_{\text{tot}} = \sum_m \sigma_m$) and colors mix by extinction weight ($\mathbf{c}_{\text{eff}} = (\sum_m \sigma_m \mathbf{c}_m)/\sigma_{\text{tot}}$), making compositing strictly order-invariant.
+- **Translucent meshes (`opacity < 1`) + volume**: dispatches to `render_translucent` on CPU OpenMP, collecting up to `K_TRANS = 8` depth-sorted mesh fragments per pixel and invoking `raycast_volume_ray` / `raycast_multivolume_ray` across every depth interval $[t_{\text{prev}}, t_{\text{frag}}]$ between translucent shells.
+- **Distributed MPI sort-last (`mpi_insitu_render3d`)**: reduces opaque Z-buffers in $O(\log P)$ stages, broadcasts the global `zbuf` to every rank, raycasts each rank's sub-volume(s) via `raycast_volume_ray` / `raycast_multivolume_ray`, sorts ranks front-to-back by sub-volume centroid depth, and merges via $O(\log P)$ binary-tree Porter–Duff `OVER` ($O(W\cdot H)$ memory/communication per rank).
 
 **Current engine boundaries:**
-1. **Single active `volume_render_item` per `scene3d_object`** (multi-volume scenes require pooling into one grid or compositing across MPI ranks).
+1. **Up to `MAX_VOLUMES = 4` simultaneous overlapping volumes per `scene3d_object`**: calling `sc%add_volume(...)` multiple times registers independent grids and transfer functions (each `u8` or continuous FP32) composited simultaneously with order-invariant additive Beer–Lambert extinction.
 2. **8-bit `u8` or continuous FP32 `v32` storage**: `u8` stays compact for large shock volumes (`to_u8`), while `use_fp32=.true.` (optionally with explicit `v_range=[vmin, vmax]`) raycasts continuous FP32 scalars with linear LUT interpolation and exact physical central-difference gradients (eliminating 8-bit gradient banding on smooth fields).
-3. **Local gradient shading only**: no volumetric self-shadowing or multiple scattering (the directional shadow map applies to opaque surfaces, not volume extinction).
-4. **Mixed K-buffer translucent meshes + volume runs on CPU OpenMP** (GPU offload accelerates the opaque + volume path).
+3. **Local gradient shading only**: no volumetric self-shadowing or multiple scattering yet (the directional shadow map applies to opaque surfaces, not volume extinction).
+4. **Mixed K-buffer translucent meshes + volume runs on CPU OpenMP** (GPU offload accelerates the opaque + volume and multi-volume paths).
 5. **MPI sort-last volume compositing assumes convex, non-overlapping rank sub-volumes** whose visibility order is well-defined by centroid depth.
 
 ![Headless 3D shock volume with 5-band magma transfer function, opaque body, and 90-degree wedge cutaway](/examples/cb_volume_shock.png)
 
 ![Composite 3D Q-criterion wake isosurface inside translucent conical shock volume](/examples/cb_volume_q_composite.png)
+
+![Simultaneous dual-volume FP32 raycasting: magma bow-shock shell and overlapping oslo ionized wake around an opaque reentry capsule](/examples/cb_3d_multivol.png)
 
 ## Headless IRIS 3D Showcase & OpenMP Scaling (G6)
 

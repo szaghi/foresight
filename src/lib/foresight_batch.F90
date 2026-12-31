@@ -633,7 +633,7 @@ contains
    call ensure_directory(out_dir, iostat, iomsg)
    if (iostat /= 0_I4P) return
    call manifest%init(orbit%n_frames)
-   if (scene%vol_item%active) call scene%vol_item%upload_device()
+   call scene%upload_volumes_device()
 
    do k = k0, k1, ks
       call orbit%camera_at(k, pos)
