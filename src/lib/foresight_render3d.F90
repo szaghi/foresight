@@ -502,8 +502,8 @@ contains
    endsubroutine add_oblique
 
    subroutine add_volume(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
-                         cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only)
-   !< Attach a 3D translucent `volume_object` to `self` for direct volume raycasting composited against the Z-buffer.
+                         cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only, use_fp32, v_range)
+   !< Attach a 3D translucent `volume_object` (8-bit `u8` or direct FP32 `v` via `use_fp32=.true.`) for raycasting.
    class(scene3d_object),          intent(inout)        :: self
    type(volume_object),            intent(in)           :: vol
    type(transfer_function_object), intent(in)           :: tf
@@ -515,10 +515,13 @@ contains
    integer(I4P),                   intent(in), optional :: cutaway_axis
    real(R8P),                      intent(in), optional :: cutaway_angle
    logical,                        intent(in), optional :: cutaway_bow_only
+   logical,                        intent(in), optional :: use_fp32
+   real(R8P),                      intent(in), optional :: v_range(2)
 
    call self%vol_item%setup(vol, tf, sample_step=sample_step, shade=shade, ambient=ambient, diffuse=diffuse, &
                             specular=specular, shininess=shininess, jitter=jitter, cutaway=cutaway, &
-                            cutaway_axis=cutaway_axis, cutaway_angle=cutaway_angle, cutaway_bow_only=cutaway_bow_only)
+                            cutaway_axis=cutaway_axis, cutaway_angle=cutaway_angle, cutaway_bow_only=cutaway_bow_only, &
+                            use_fp32=use_fp32, v_range=v_range)
    endsubroutine add_volume
 
    subroutine render_opaque(self, w, h, rgb, zbuf)

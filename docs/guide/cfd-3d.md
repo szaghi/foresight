@@ -118,6 +118,7 @@ flowchart LR
 
 | Parameter | Default | Meaning |
 | :--- | :--- | :--- |
+| `use_fp32`, `v_range` | `.false.`, auto `[min, max]` | Raycast continuous FP32 `vol%v` directly with linear LUT interpolation & FP32 physical gradients (no 8-bit loss) |
 | `unit_distance` | `0.06` | Reference optical length $d_{\text{unit}}$ converting `lut_alpha` to Beer–Lambert extinction $\sigma$ |
 | `sample_step` | `0.5` voxels | Ray-marching step multiplier (clamped $\ge 0.05$; use `0.25` for very thin shocks) |
 | `BRICK_SIZE` | `8` voxels | Empty-space skipping brick size (`brick_max` padded by `+1` voxel for trilinear safety) |
@@ -135,7 +136,7 @@ flowchart LR
 
 **Current engine boundaries:**
 1. **Single active `volume_render_item` per `scene3d_object`** (multi-volume scenes require pooling into one grid or compositing across MPI ranks).
-2. **8-bit quantized voxel storage (`u8`)**: compact and fast on GPU/CPU, relying on `volume_object%to_u8` log-compression up front rather than raw FP32 dynamic range inside the ray loop.
+2. **8-bit `u8` or continuous FP32 `v32` storage**: `u8` stays compact for large shock volumes (`to_u8`), while `use_fp32=.true.` (optionally with explicit `v_range=[vmin, vmax]`) raycasts continuous FP32 scalars with linear LUT interpolation and exact physical central-difference gradients (eliminating 8-bit gradient banding on smooth fields).
 3. **Local gradient shading only**: no volumetric self-shadowing or multiple scattering (the directional shadow map applies to opaque surfaces, not volume extinction).
 4. **Mixed K-buffer translucent meshes + volume runs on CPU OpenMP** (GPU offload accelerates the opaque + volume path).
 5. **MPI sort-last volume compositing assumes convex, non-overlapping rank sub-volumes** whose visibility order is well-defined by centroid depth.

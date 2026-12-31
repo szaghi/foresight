@@ -30,6 +30,7 @@ call bench_deferred_shading(nfail)
 call bench_marching_cubes(nfail)
 call bench_marching_tets(nfail)
 call bench_adam_device_slice(nfail)
+call bench_fp32_volume_raycast(nfail)
 
 call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
 if (n_live /= 0_I8P) then
@@ -41,7 +42,7 @@ if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_gpu_bench: FAILED (', nfail, ' failures)'
    error stop 'foresight_gpu_bench failed'
 endif
-print '(A,I0)', 'foresight_gpu_bench: all 5 GPU/CPU checks passed. live_allocs=', n_live
+print '(A,I0)', 'foresight_gpu_bench: all 6 GPU/CPU checks passed. live_allocs=', n_live
 
 contains
    subroutine bench_volume_raycast(nfail)
@@ -436,6 +437,92 @@ contains
       print '(A,ES9.2)', '  ok GPU/CPU ADAM-layout device slice (zero 3D D2H): grad_err=', err_g
    endif
    endsubroutine bench_adam_device_slice
+
+   subroutine bench_fp32_volume_raycast(nfail)
+   !< Direct FP32 volume raycasting benchmark (256^3 at 1280x720 on GPU, 48^3 on CPU fallback): parity, 2-run 0 diffs, speedup.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P)                :: nv, w, h, nrep, i, j, k, ios, px, py, ndiff, n_gt1, max_err
+   type(volume_object)         :: vol
+   type(transfer_function_object) :: tf
+   type(scene3d_object)        :: sc
+   integer(I4P), allocatable   :: r_cpu(:,:,:), r_g1(:,:,:), r_g2(:,:,:)
+   real(R8P)                   :: x, y, z, r, t_cpu, t_gpu, frac_ok
+   integer(I8P)                :: c0, c1, crate
+   character(len=:), allocatable :: msg
+
+   if (gpu_is_available()) then
+      nv = 256_I4P ; w = 1280_I4P ; h = 720_I4P ; nrep = 5_I4P
+   else
+      nv = 48_I4P  ; w = 320_I4P  ; h = 180_I4P ; nrep = 1_I4P
+   endif
+
+   call vol%init(nv, nv, nv, [-1.5_R8P, -1.5_R8P, -1.5_R8P], &
+                 [3.0_R8P / real(nv, R8P), 3.0_R8P / real(nv, R8P), 3.0_R8P / real(nv, R8P)])
+   do k = 1_I4P, nv
+      z = vol%lo(3) + (real(k, R8P) - 0.5_R8P) * vol%spacing(3)
+      do j = 1_I4P, nv
+         y = vol%lo(2) + (real(j, R8P) - 0.5_R8P) * vol%spacing(2)
+         do i = 1_I4P, nv
+            x = vol%lo(1) + (real(i, R8P) - 0.5_R8P) * vol%spacing(1)
+            r = sqrt(y * y + z * z)
+            vol%v(i, j, k) = real(exp(-28.0_R8P * (r - 0.45_R8P - 0.35_R8P * max(x + 1.0_R8P, 0.0_R8P))**2), R4P)
+         enddo
+      enddo
+   enddo
+   call tf%set_iris_shock_preset(palette='magma')
+
+   call sc%init(width=w, height=h, background='#ffffff', ssao=.false.)
+   call sc%set_camera([3.4_R8P, -2.9_R8P, 2.2_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=34.0_R8P)
+   call sc%add_volume(vol, tf, sample_step=0.5_R8P, cutaway=.true., cutaway_angle=90.0_R8P, cutaway_bow_only=.false., &
+                      use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+
+   if (.not. gpu_is_available()) then
+      call sc%render(r_cpu, ios, msg)
+      call sc%free()
+      if (ios /= 0_I4P) then ; nfail = nfail + 1_I4P ; else ; print '(A)', '  ok FP32 volume raycast (CPU fallback)' ; endif
+      return
+   endif
+
+   call sc%vol_item%upload_device()
+   call sc%render(r_g1, ios, msg)
+   call gpu_sync()
+   call system_clock(c0, crate)
+   do i = 1_I4P, nrep
+      call sc%render(r_g1, ios, msg)
+   enddo
+   call gpu_sync()
+   call system_clock(c1)
+   t_gpu = real(c1 - c0, R8P) / (real(max(crate, 1_I8P), R8P) * real(nrep, R8P))
+
+   call sc%render(r_g2, ios, msg)
+   ndiff = count(r_g1 /= r_g2)
+
+   call gpu_set_enabled(.false.)
+   call system_clock(c0, crate)
+   call sc%render(r_cpu, ios, msg)
+   call system_clock(c1)
+   t_cpu = real(c1 - c0, R8P) / real(max(crate, 1_I8P), R8P)
+   call gpu_set_enabled(.true.)
+
+   max_err = 0_I4P ; n_gt1 = 0_I4P
+   do py = 1_I4P, h
+      do px = 1_I4P, w
+         if (any(abs(r_g1(1:3, px, py) - r_cpu(1:3, px, py)) > 1_I4P)) n_gt1 = n_gt1 + 1_I4P
+         max_err = max(max_err, maxval(abs(r_g1(1:3, px, py) - r_cpu(1:3, px, py))))
+      enddo
+   enddo
+   frac_ok = 1.0_R8P - real(n_gt1, R8P) / real(w * h, R8P)
+   call sc%free()
+
+   if (ios /= 0_I4P .or. ndiff /= 0_I4P .or. frac_ok < 0.999_R8P) then
+      print '(A,3I8,F10.6)', 'FAIL bench_fp32_volume_raycast:', ios, ndiff, n_gt1, frac_ok
+      nfail = nfail + 1_I4P
+   else
+      print '(A,I0,A,I0,A,I0,A,F8.4,A,I2,A,I0,A,F7.4,A,F7.4,A,F6.1,A)', &
+            '  ok GPU FP32 volume ', nv, '^3 ', w, 'x', h, ': <=1/255=', 100.0_R8P * frac_ok, '% max_err=', max_err, &
+            ' 2run_diff=', ndiff, ' t_gpu=', t_gpu, 's t_cpu=', t_cpu, 's speedup=', t_cpu / max(t_gpu, 1.0e-6_R8P), 'x'
+   endif
+   endsubroutine bench_fp32_volume_raycast
 
    pure subroutine add_tet(conn, cstart, ctypes, c, v1, v2, v3, v4)
    integer(I4P), intent(inout) :: conn(:), cstart(:), ctypes(:), c

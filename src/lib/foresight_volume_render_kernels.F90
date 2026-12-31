@@ -23,9 +23,11 @@ integer(I4P), parameter :: BRICK_SIZE = 8_I4P
 real(R4P),    parameter :: Z_INF      = 1.0e30_R4P
 
 contains
-   subroutine raycast_volume_composite_dev(nx, ny, nz, nbx, nby, nbz, nbow_x, nbow_y, nbow_z, w, h, &
-                                           u8_dev, brick_max_dev, bow_dev, lut_rgb_dev, lut_sigma_dev, &
+   subroutine raycast_volume_composite_dev(nx, ny, nz, nu_x, nu_y, nu_z, nv_x, nv_y, nv_z, &
+                                           nbx, nby, nbz, nbow_x, nbow_y, nbow_z, w, h, &
+                                           u8_dev, v32_dev, brick_max_dev, bow_dev, lut_rgb_dev, lut_sigma_dev, &
                                            rgb_dev, zbuf_dev, &
+                                           use_fp32_i, v_min, v_inv_span, &
                                            vlo1, vlo2, vlo3, vhi1, vhi2, vhi3, &
                                            vsp1, vsp2, vsp3, inv_sp1, inv_sp2, inv_sp3, &
                                            bsw1, bsw2, bsw3, min_vis, step_w, &
@@ -34,15 +36,20 @@ contains
                                            lkey1, lkey2, lkey3, do_shade_i, do_jit_i, do_cut_i, cut_bow_i, &
                                            cut_a1, cut_a2, cam_az1, cam_az2, cos_cut, &
                                            ambient, diffuse, specular, shininess)
-   !< FUNDAL device kernel: march all `w x h` camera rays in FP32 and composite front-to-back over `(rgb_dev, zbuf_dev)`.
-   integer(I4P), intent(in)    :: nx, ny, nz, nbx, nby, nbz, nbow_x, nbow_y, nbow_z, w, h
-   integer(I1P), intent(in)    :: u8_dev(nx, ny, nz)
+   !< FUNDAL device kernel: march all `w x h` camera rays in FP32 (8-bit `u8_dev` or direct FP32 `v32_dev`) and
+   !< composite front-to-back over `(rgb_dev, zbuf_dev)`.
+   integer(I4P), intent(in)    :: nx, ny, nz, nu_x, nu_y, nu_z, nv_x, nv_y, nv_z
+   integer(I4P), intent(in)    :: nbx, nby, nbz, nbow_x, nbow_y, nbow_z, w, h
+   integer(I1P), intent(in)    :: u8_dev(nu_x, nu_y, nu_z)
+   real(R4P),    intent(in)    :: v32_dev(nv_x, nv_y, nv_z)
    integer(I4P), intent(in)    :: brick_max_dev(nbx, nby, nbz)
    integer(I1P), intent(in)    :: bow_dev(nbow_x, nbow_y, nbow_z)
    real(R4P),    intent(in)    :: lut_rgb_dev(3, 256)
    real(R4P),    intent(in)    :: lut_sigma_dev(256)
    real(R4P),    intent(inout) :: rgb_dev(3, w, h)
    real(R4P),    intent(in)    :: zbuf_dev(w, h)
+   integer(I4P), intent(in)    :: use_fp32_i
+   real(R4P),    intent(in)    :: v_min, v_inv_span
    real(R4P),    intent(in)    :: vlo1, vlo2, vlo3, vhi1, vhi2, vhi3
    real(R4P),    intent(in)    :: vsp1, vsp2, vsp3, inv_sp1, inv_sp2, inv_sp3
    real(R4P),    intent(in)    :: bsw1, bsw2, bsw3, step_w
@@ -53,30 +60,30 @@ contains
    real(R4P),    intent(in)    :: lkey1, lkey2, lkey3, cam_az1, cam_az2, cos_cut
    real(R4P),    intent(in)    :: ambient, diffuse, specular, shininess
 
-   integer(I4P) :: px, py, i0, j0, k0, i1, j1, k1, bx, by, bz, lut_i, nsteps, st
+   integer(I4P) :: px, py, i0, j0, k0, i1, j1, k1, bx, by, bz, lut_i, lut_i1, nsteps, st
    integer(I4P) :: ic, jc, kc, im, ip, jm, jp, km, kp, hval
    integer(I8P) :: h64
    real(R4P)    :: sx, sy, ro1, ro2, ro3, rd1, rd2, rd3, ird1, ird2, ird3, cos_th, t_op
    real(R4P)    :: t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, t_st, t_ed, t, t_next, dt, t_skip
    real(R4P)    :: acc_r, acc_g, acc_b, acc_a, one_ma, p1, p2, p3, fx, fy, fz, tx, ty, tz
-   real(R4P)    :: s000, s100, s010, s110, s001, s101, s011, s111, sval, sig, alpha_s
+   real(R4P)    :: s000, s100, s010, s110, s001, s101, s011, s111, sval, u_lut, tf_w, sig, alpha_s
    real(R4P)    :: cr_s, cg_s, cb_s, gx, gy, gz, g2, inv_g, ndl, hv1, hv2, hv3, inv_h, ndh
    real(R4P)    :: shade_f, spec_f, jit_f, u_c, v_c, r_uv, b_ex_x, b_ex_y, b_ex_z
    real(R4P)    :: blo1, blo2, blo3, bhi1, bhi2, bhi3
 
    !$acc parallel loop independent gang vector collapse(2) &
-   !$acc DEVICEVAR(u8_dev, brick_max_dev, bow_dev, lut_rgb_dev, lut_sigma_dev, rgb_dev, zbuf_dev)
+   !$acc DEVICEVAR(u8_dev, v32_dev, brick_max_dev, bow_dev, lut_rgb_dev, lut_sigma_dev, rgb_dev, zbuf_dev)
    !$omp OMPLOOP collapse(2) &
-   !$omp private(i0, j0, k0, i1, j1, k1, bx, by, bz, lut_i, nsteps, st, &
+   !$omp private(i0, j0, k0, i1, j1, k1, bx, by, bz, lut_i, lut_i1, nsteps, st, &
    !$omp         ic, jc, kc, im, ip, jm, jp, km, kp, hval, h64, &
    !$omp         sx, sy, ro1, ro2, ro3, rd1, rd2, rd3, ird1, ird2, ird3, cos_th, t_op, &
    !$omp         t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, t_st, t_ed, t, t_next, dt, t_skip, &
    !$omp         acc_r, acc_g, acc_b, acc_a, one_ma, p1, p2, p3, fx, fy, fz, tx, ty, tz, &
-   !$omp         s000, s100, s010, s110, s001, s101, s011, s111, sval, sig, alpha_s, &
+   !$omp         s000, s100, s010, s110, s001, s101, s011, s111, sval, u_lut, tf_w, sig, alpha_s, &
    !$omp         cr_s, cg_s, cb_s, gx, gy, gz, g2, inv_g, ndl, hv1, hv2, hv3, inv_h, ndh, &
    !$omp         shade_f, spec_f, jit_f, u_c, v_c, r_uv, b_ex_x, b_ex_y, b_ex_z, &
    !$omp         blo1, blo2, blo3, bhi1, bhi2, bhi3) &
-   !$omp DEVICEPTR(u8_dev, brick_max_dev, bow_dev, lut_rgb_dev, lut_sigma_dev, rgb_dev, zbuf_dev)
+   !$omp DEVICEPTR(u8_dev, v32_dev, brick_max_dev, bow_dev, lut_rgb_dev, lut_sigma_dev, rgb_dev, zbuf_dev)
    do py = 1_I4P, h
       do px = 1_I4P, w
          sy = hh - (real(py, R4P) - 0.5_R4P)
@@ -225,26 +232,50 @@ contains
             k0 = min(max(int(floor(fz), I4P), 1_I4P), nz) ; k1 = min(k0 + 1_I4P, nz)
             tz = min(max(fz - real(k0, R4P), 0.0_R4P), 1.0_R4P)
 
-            s000 = real(iand(int(u8_dev(i0, j0, k0), I4P), 255_I4P), R4P)
-            s100 = real(iand(int(u8_dev(i1, j0, k0), I4P), 255_I4P), R4P)
-            s010 = real(iand(int(u8_dev(i0, j1, k0), I4P), 255_I4P), R4P)
-            s110 = real(iand(int(u8_dev(i1, j1, k0), I4P), 255_I4P), R4P)
-            s001 = real(iand(int(u8_dev(i0, j0, k1), I4P), 255_I4P), R4P)
-            s101 = real(iand(int(u8_dev(i1, j0, k1), I4P), 255_I4P), R4P)
-            s011 = real(iand(int(u8_dev(i0, j1, k1), I4P), 255_I4P), R4P)
-            s111 = real(iand(int(u8_dev(i1, j1, k1), I4P), 255_I4P), R4P)
-            sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
-                                     ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
-                   tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
-                                     ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+            if (use_fp32_i /= 0_I4P) then
+               s000 = v32_dev(i0, j0, k0) ; s100 = v32_dev(i1, j0, k0)
+               s010 = v32_dev(i0, j1, k0) ; s110 = v32_dev(i1, j1, k0)
+               s001 = v32_dev(i0, j0, k1) ; s101 = v32_dev(i1, j0, k1)
+               s011 = v32_dev(i0, j1, k1) ; s111 = v32_dev(i1, j1, k1)
+               sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
+                                        ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
+                      tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
+                                        ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+               u_lut = min(1.0_R4P, max(0.0_R4P, (sval - v_min) * v_inv_span)) * 255.0_R4P
+               lut_i = min(254_I4P, max(0_I4P, int(floor(u_lut), I4P))) + 1_I4P
+               lut_i1 = lut_i + 1_I4P
+               tf_w = u_lut - real(lut_i - 1_I4P, R4P)
+               sig = (1.0_R4P - tf_w) * lut_sigma_dev(lut_i) + tf_w * lut_sigma_dev(lut_i1)
+            else
+               s000 = real(iand(int(u8_dev(i0, j0, k0), I4P), 255_I4P), R4P)
+               s100 = real(iand(int(u8_dev(i1, j0, k0), I4P), 255_I4P), R4P)
+               s010 = real(iand(int(u8_dev(i0, j1, k0), I4P), 255_I4P), R4P)
+               s110 = real(iand(int(u8_dev(i1, j1, k0), I4P), 255_I4P), R4P)
+               s001 = real(iand(int(u8_dev(i0, j0, k1), I4P), 255_I4P), R4P)
+               s101 = real(iand(int(u8_dev(i1, j0, k1), I4P), 255_I4P), R4P)
+               s011 = real(iand(int(u8_dev(i0, j1, k1), I4P), 255_I4P), R4P)
+               s111 = real(iand(int(u8_dev(i1, j1, k1), I4P), 255_I4P), R4P)
+               sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
+                                        ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
+                      tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
+                                        ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+               lut_i = min(255_I4P, max(0_I4P, nint(sval, I4P))) + 1_I4P
+               lut_i1 = lut_i
+               tf_w = 0.0_R4P
+               sig = lut_sigma_dev(lut_i)
+            endif
 
-            lut_i = min(255_I4P, max(0_I4P, nint(sval, I4P))) + 1_I4P
-            sig = lut_sigma_dev(lut_i)
             if (sig > 1.0e-6_R4P) then
                alpha_s = 1.0_R4P - exp(-sig * dt)
-               cr_s = lut_rgb_dev(1, lut_i)
-               cg_s = lut_rgb_dev(2, lut_i)
-               cb_s = lut_rgb_dev(3, lut_i)
+               if (use_fp32_i /= 0_I4P) then
+                  cr_s = (1.0_R4P - tf_w) * lut_rgb_dev(1, lut_i) + tf_w * lut_rgb_dev(1, lut_i1)
+                  cg_s = (1.0_R4P - tf_w) * lut_rgb_dev(2, lut_i) + tf_w * lut_rgb_dev(2, lut_i1)
+                  cb_s = (1.0_R4P - tf_w) * lut_rgb_dev(3, lut_i) + tf_w * lut_rgb_dev(3, lut_i1)
+               else
+                  cr_s = lut_rgb_dev(1, lut_i)
+                  cg_s = lut_rgb_dev(2, lut_i)
+                  cb_s = lut_rgb_dev(3, lut_i)
+               endif
 
                if (do_shade_i /= 0_I4P) then
                   ic = min(max(nint(fx, I4P), 1_I4P), nx)
@@ -253,11 +284,18 @@ contains
                   im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
                   jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
                   km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
-                  gx = real(iand(int(u8_dev(ip, jc, kc), I4P), 255_I4P) - iand(int(u8_dev(im, jc, kc), I4P), 255_I4P), R4P)
-                  gy = real(iand(int(u8_dev(ic, jp, kc), I4P), 255_I4P) - iand(int(u8_dev(ic, jm, kc), I4P), 255_I4P), R4P)
-                  gz = real(iand(int(u8_dev(ic, jc, kp), I4P), 255_I4P) - iand(int(u8_dev(ic, jc, km), I4P), 255_I4P), R4P)
-                  g2 = gx * gx + gy * gy + gz * gz
-                  if (g2 > 1.0_R4P) then
+                  if (use_fp32_i /= 0_I4P) then
+                     gx = (v32_dev(ip, jc, kc) - v32_dev(im, jc, kc)) * inv_sp1 / real(max(ip - im, 1_I4P), R4P)
+                     gy = (v32_dev(ic, jp, kc) - v32_dev(ic, jm, kc)) * inv_sp2 / real(max(jp - jm, 1_I4P), R4P)
+                     gz = (v32_dev(ic, jc, kp) - v32_dev(ic, jc, km)) * inv_sp3 / real(max(kp - km, 1_I4P), R4P)
+                     g2 = gx * gx + gy * gy + gz * gz
+                  else
+                     gx = real(iand(int(u8_dev(ip, jc, kc), I4P), 255_I4P) - iand(int(u8_dev(im, jc, kc), I4P), 255_I4P), R4P)
+                     gy = real(iand(int(u8_dev(ic, jp, kc), I4P), 255_I4P) - iand(int(u8_dev(ic, jm, kc), I4P), 255_I4P), R4P)
+                     gz = real(iand(int(u8_dev(ic, jc, kp), I4P), 255_I4P) - iand(int(u8_dev(ic, jc, km), I4P), 255_I4P), R4P)
+                     g2 = gx * gx + gy * gy + gz * gz
+                  endif
+                  if ((use_fp32_i /= 0_I4P .and. g2 > 1.0e-12_R4P) .or. (use_fp32_i == 0_I4P .and. g2 > 1.0_R4P)) then
                      inv_g = 1.0_R4P / sqrt(g2)
                      gx = gx * inv_g ; gy = gy * inv_g ; gz = gz * inv_g
                      if (-(gx * rd1 + gy * rd2 + gz * rd3) < 0.0_R4P) then

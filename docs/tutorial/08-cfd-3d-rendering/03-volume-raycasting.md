@@ -51,6 +51,7 @@ to rear keeps the interior cross-section open toward the viewer in every frame:
 - **`tf%set_iris_shock_preset(palette='magma', unit_distance=0.06_R8P)`** — ready-made 5-band Gaussian opacity ramp (`0.50..0.90`, `peak=0.75`, `width=0.012`) tuned for bow shocks on a white background.
 - **`tf%init(palette, unit_distance)` + `tf%set_piecewise(knots_x, knots_op)` + `tf%add_gaussian_band(center, peak, width)`** — build any multi-shell opacity transfer function (e.g. separate shells for bow shock, shear layer, and Mach disk; note argument order: normalized `center`, `peak` opacity, Gaussian `width`).
 - **`tf%set_extinction(sigma_max, palette)`** — exact linear Beer–Lambert extinction $\sigma(u_8) = \sigma_{\max}\,u_8/255$ for semi-transparent volumetric clouds.
+- **Direct FP32 mode (`use_fp32=.true., v_range=[vmin, vmax]` in `sc%add_volume`)** — raycasts directly from `vol%v` without 8-bit quantization, using continuous linear transfer-function interpolation and exact physical central-difference normals (ideal for smooth plumes, weak acoustic waves, and analytical Beer–Lambert clouds).
 
 See [Direct Volume Raycasting internals](/guide/cfd-3d#direct-volume-raycasting-with-z-buffer-interop-and-wedge-cutaway) for the full Beer–Lambert formulation, default lighting parameters, FUNDAL GPU vs. CPU K-buffer execution paths, and engine boundaries.
 

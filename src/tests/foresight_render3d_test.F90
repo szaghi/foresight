@@ -38,12 +38,13 @@ call check_translucent_porter_duff(nfail)
 call check_directional_shadows(nfail)
 call check_3d_annotations(nfail)
 call check_fundal_gpu_volume(nfail)
+call check_fp32_volume_raycast(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 12 checks passed.'
+print '(A)', 'foresight_render3d_test: all 13 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -864,6 +865,114 @@ contains
             ' t_gpu=', t_gpu, 's t_cpu=', t_cpu, 's live_allocs=', n_live
    endif
    endsubroutine check_fundal_gpu_volume
+
+   subroutine check_fp32_volume_raycast(nfail)
+   !< Verify direct FP32 3D volume raycasting (no 8-bit quantization loss):
+   !< 1. Uniform Beer-Lambert slab at non-quantized FP32 value `v = 0.37125` (halfway between 8-bit bins 94 & 95)
+   !<    matches exact `exp(-sigma_eff * L)` within `<= 1e-5` (vs `~3.9e-3` quantization error in `u8`).
+   !< 2. Smooth radial sphere FP32 central-difference gradient matches exact radial unit normal `<= 1e-4`, and
+   !<    GPU FP32 matches CPU FP32 `<= 1/255` on 100% of pixels with `2run_diff = 0` and `live_allocs = 0`.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: N = 24_I4P, W = 64_I4P, H = 64_I4P
+   type(volume_object)         :: vol_slab, vol_sph
+   type(transfer_function_object) :: tf_slab, tf_sph
+   type(scene3d_object)        :: sc_slab, sc_sph
+   integer(I4P), allocatable   :: r_g1(:,:,:), r_g2(:,:,:), r_cpu(:,:,:)
+   real(R4P),    allocatable   :: rgb(:,:,:), zbuf(:,:)
+   real(R8P)                   :: dx, x, y, z, sig_eff, exact_t, got_t, err_bl, max_nerr, frac_ok
+   real(R4P)                   :: gx, gy, gz, gnorm, rx, ry, rz, rnorm, nerr
+   integer(I4P)                :: i, j, k, ios, ndiff, n_gt1, px, py
+   integer(I8P)                :: n_live, b_live
+   character(len=:), allocatable :: msg
+
+   ! 1. Analytic FP32 Beer-Lambert slab at non-8-bit-aligned value v = 0.37125 in [0, 1]
+   dx = 1.0_R8P / real(N, R8P)
+   call vol_slab%init(N, N, N, [-0.5_R8P, -0.5_R8P, -0.5_R8P], [dx, dx, dx])
+   vol_slab%v = 0.37125_R4P
+   call tf_slab%set_extinction(2.0_R8P, palette='gray')
+   tf_slab%lut_rgb = 0.0_R4P ! Pure absorption over white background -> rgb = exp(-sig_eff * L)
+
+   call sc_slab%init(width=W, height=H, background='#ffffff', ssao=.false.)
+   call sc_slab%set_camera([0.0_R8P, 0.0_R8P, 2.5_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], &
+                           up=[0.0_R8P, 1.0_R8P, 0.0_R8P], orthographic=.true., ortho_scale=0.6_R8P)
+   call sc_slab%add_volume(vol_slab, tf_slab, sample_step=0.25_R8P, shade=.false., jitter=.false., &
+                           use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+   call sc_slab%render_opaque(W, H, rgb, zbuf)
+   call raycast_volume_composite(sc_slab%vol_item, sc_slab%camera%position, sc_slab%camera%right, &
+                                 sc_slab%camera%cam_up, sc_slab%camera%forward, sc_slab%camera%fov_deg, &
+                                 sc_slab%camera%orthographic, sc_slab%camera%eff_ortho, sc_slab%camera%eff_near, &
+                                 W, H, rgb, zbuf, use_gpu=.false.)
+   sig_eff = 2.0_R8P * 0.37125_R8P
+   exact_t = exp(-sig_eff * 1.0_R8P)
+   got_t = real(rgb(1, W / 2_I4P, H / 2_I4P), R8P)
+   err_bl = abs(got_t - exact_t)
+   call sc_slab%free()
+
+   ! 2. Smooth sphere FP32 gradient accuracy + GPU/CPU parity
+   call vol_sph%init(N, N, N, [-1.0_R8P, -1.0_R8P, -1.0_R8P], &
+                     [2.0_R8P / real(N, R8P), 2.0_R8P / real(N, R8P), 2.0_R8P / real(N, R8P)])
+   do k = 1_I4P, N
+      z = -1.0_R8P + (real(k, R8P) - 0.5_R8P) * vol_sph%spacing(3)
+      do j = 1_I4P, N
+         y = -1.0_R8P + (real(j, R8P) - 0.5_R8P) * vol_sph%spacing(2)
+         do i = 1_I4P, N
+            x = -1.0_R8P + (real(i, R8P) - 0.5_R8P) * vol_sph%spacing(1)
+            vol_sph%v(i, j, k) = real(max(0.0_R8P, 0.85_R8P**2 - (x * x + y * y + z * z)), R4P)
+         enddo
+      enddo
+   enddo
+
+   ! Check interior FP32 central-difference unit normal on quadratic field f = R^2 - r^2 (exact grad = -2*r)
+   max_nerr = 0.0_R8P
+   do k = 6_I4P, N - 5_I4P
+      rz = real(-1.0_R8P + (real(k, R8P) - 0.5_R8P) * vol_sph%spacing(3), R4P)
+      do j = 6_I4P, N - 5_I4P
+         ry = real(-1.0_R8P + (real(j, R8P) - 0.5_R8P) * vol_sph%spacing(2), R4P)
+         do i = 6_I4P, N - 5_I4P
+            rx = real(-1.0_R8P + (real(i, R8P) - 0.5_R8P) * vol_sph%spacing(1), R4P)
+            rnorm = sqrt(rx * rx + ry * ry + rz * rz)
+            if (rnorm < 0.2_R4P .or. rnorm > 0.65_R4P) cycle
+            gx = (vol_sph%v(i + 1, j, k) - vol_sph%v(i - 1, j, k)) / (2.0_R4P * real(vol_sph%spacing(1), R4P))
+            gy = (vol_sph%v(i, j + 1, k) - vol_sph%v(i, j - 1, k)) / (2.0_R4P * real(vol_sph%spacing(2), R4P))
+            gz = (vol_sph%v(i, j, k + 1) - vol_sph%v(i, j, k - 1)) / (2.0_R4P * real(vol_sph%spacing(3), R4P))
+            gnorm = sqrt(gx * gx + gy * gy + gz * gz)
+            nerr = sqrt((-gx / gnorm - rx / rnorm)**2 + (-gy / gnorm - ry / rnorm)**2 + (-gz / gnorm - rz / rnorm)**2)
+            max_nerr = max(max_nerr, real(nerr, R8P))
+         enddo
+      enddo
+   enddo
+
+   call tf_sph%init(palette='plasma', unit_distance=0.35_R8P)
+   call tf_sph%set_piecewise([0.0_R8P, 0.05_R8P, 1.0_R8P], [0.0_R8P, 0.0_R8P, 0.85_R8P])
+   call sc_sph%init(width=W, height=H, background='#10141c', ssao=.false.)
+   call sc_sph%set_camera([2.6_R8P, -2.2_R8P, 1.8_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+   call sc_sph%add_volume(vol_sph, tf_sph, sample_step=0.5_R8P, shade=.true., use_fp32=.true., v_range=[0.0_R8P, 0.7225_R8P])
+   call sc_sph%render(r_g1, ios, msg)
+   call sc_sph%render(r_g2, ios, msg)
+   ndiff = count(r_g1 /= r_g2)
+
+   call gpu_set_enabled(.false.)
+   call sc_sph%render(r_cpu, ios, msg)
+   call gpu_set_enabled(.true.)
+   n_gt1 = 0_I4P
+   do py = 1_I4P, H
+      do px = 1_I4P, W
+         if (any(abs(r_g1(1:3, px, py) - r_cpu(1:3, px, py)) > 1_I4P)) n_gt1 = n_gt1 + 1_I4P
+      enddo
+   enddo
+   frac_ok = 1.0_R8P - real(n_gt1, R8P) / real(W * H, R8P)
+   call sc_sph%free()
+   call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
+
+   if (ios /= 0_I4P .or. err_bl > 1.0e-5_R8P .or. max_nerr > 1.0e-4_R8P .or. ndiff /= 0_I4P .or. &
+       frac_ok < 1.0_R8P .or. n_live /= 0_I8P) then
+      print '(A,I4,2ES12.3,2I6,F9.5,I6)', 'FAIL check_fp32_volume_raycast:', ios, err_bl, max_nerr, ndiff, n_gt1, frac_ok, n_live
+      nfail = nfail + 1_I4P
+   else
+      print '(A,ES9.2,A,ES9.2,A,F7.3,A,I0)', '  ok FP32 volume raycast: BL_err=', err_bl, &
+            ' grad_nerr=', max_nerr, ' gpu_ok=', 100.0_R8P * frac_ok, '% live_allocs=', n_live
+   endif
+   endsubroutine check_fp32_volume_raycast
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)

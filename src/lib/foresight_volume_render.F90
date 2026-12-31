@@ -49,13 +49,18 @@ endtype transfer_function_object
 type :: volume_render_item
    !< Volume data + transfer function + shading/cutaway parameters + brick max acceleration grid.
    logical                         :: active = .false.
+   logical                         :: use_fp32 = .false. !< Raycast continuous FP32 `v32` instead of 8-bit `u8`.
    integer(I4P)                    :: nx = 0_I4P, ny = 0_I4P, nz = 0_I4P
    real(R4P)                       :: lo(3) = 0.0_R4P, hi(3) = 0.0_R4P, spacing(3) = 1.0_R4P, inv_sp(3) = 1.0_R4P
+   real(R4P)                       :: v_min = 0.0_R4P, v_inv_span = 1.0_R4P !< FP32 normalization `clamp((v-v_min)*v_inv_span,0,1)`.
    integer(I1P),       allocatable :: u8(:,:,:)        !< Unsigned 8-bit volume `(nx, ny, nz)`.
+   real(R4P),          allocatable :: v32(:,:,:)       !< Continuous FP32 volume `(nx, ny, nz)` when `use_fp32=.true.`.
    logical,            allocatable :: bow_band(:,:,:)  !< Optional bow-shock band mask.
    logical                         :: has_bow = .false.
    integer(I4P)                    :: nbx = 0_I4P, nby = 0_I4P, nbz = 0_I4P
-   integer(I4P),       allocatable :: brick_max(:,:,:) !< Max `u8` per 8x8x8 brick (padded for trilinear footprint).
+   integer(I4P),       allocatable :: brick_max(:,:,:) !< Max quantized bin `0..255` per 8x8x8 brick (padded for trilinear).
+   real(R4P),          allocatable :: brick_min(:,:,:) !< Min FP32 value per 8x8x8 brick when `use_fp32=.true.`.
+   real(R4P),          allocatable :: brick_max_f(:,:,:) !< Max FP32 value per 8x8x8 brick when `use_fp32=.true.`.
    type(transfer_function_object)  :: tf
    real(R4P)                       :: sample_step      = 0.5_R4P  !< Step size in voxels (e.g. `0.5`, HQ `0.25`).
    logical                         :: shade            = .true.   !< Enable 3D gradient shading.
@@ -72,6 +77,7 @@ type :: volume_render_item
    logical                         :: on_device        = .false.
    integer(I4P)                    :: dev_w = 0_I4P, dev_h = 0_I4P
    integer(I1P),       pointer     :: u8_dev(:,:,:)        => null()
+   real(R4P),          pointer     :: v32_dev(:,:,:)       => null()
    integer(I4P),       pointer     :: brick_max_dev(:,:,:) => null()
    integer(I1P),       pointer     :: bow_dev(:,:,:)       => null()
    real(R4P),          pointer     :: lut_rgb_dev(:,:)     => null()
@@ -225,11 +231,15 @@ contains
 
    call self%release_device()
    self%active = .false.
+   self%use_fp32 = .false.
    self%has_bow = .false.
    self%nx = 0_I4P ; self%ny = 0_I4P ; self%nz = 0_I4P
    if (allocated(self%u8)) deallocate(self%u8)
+   if (allocated(self%v32)) deallocate(self%v32)
    if (allocated(self%bow_band)) deallocate(self%bow_band)
    if (allocated(self%brick_max)) deallocate(self%brick_max)
+   if (allocated(self%brick_min)) deallocate(self%brick_min)
+   if (allocated(self%brick_max_f)) deallocate(self%brick_max_f)
    endsubroutine free
 
    subroutine volume_render_item_finalize(self)
@@ -244,6 +254,7 @@ contains
    class(volume_render_item), intent(inout) :: self
 
    if (associated(self%u8_dev))        call dev_free(self%u8_dev, mydev)
+   if (associated(self%v32_dev))       call dev_free(self%v32_dev, mydev)
    if (associated(self%brick_max_dev)) call dev_free(self%brick_max_dev, mydev)
    if (associated(self%bow_dev))       call dev_free(self%bow_dev, mydev)
    if (associated(self%lut_rgb_dev))   call dev_free(self%lut_rgb_dev, mydev)
@@ -255,10 +266,11 @@ contains
    endsubroutine release_device
 
    subroutine upload_device(self)
-   !< Upload volume `u8`, `brick_max`, optional `bow_band`, and transfer function LUTs to GPU via FUNDAL.
+   !< Upload volume (`u8` or FP32 `v32`), `brick_max`, optional `bow_band`, and transfer function LUTs to GPU via FUNDAL.
    !< Persistent across orbit frames; no-op when already uploaded or when no GPU backend is active.
    class(volume_render_item), intent(inout), target :: self
-   integer(I1P), allocatable, target                :: bow_u8(:,:,:)
+   integer(I1P), allocatable, target                :: bow_u8(:,:,:), u8_dummy(:,:,:)
+   real(R4P),    allocatable, target                :: v32_dummy(:,:,:)
    real(R4P),                 target                :: lrgb(3, 256), lsig(256)
    integer(I4P)                                     :: ierr, nb_x, nb_y, nb_z, i, j, k
 
@@ -266,9 +278,21 @@ contains
    if (.not. gpu_is_available()) return
    call gpu_init()
 
-   call dev_alloc(fptr_dev=self%u8_dev, ubounds=[self%nx, self%ny, self%nz], ierr=ierr, label='vol_u8')
-   if (ierr /= 0_I4P) then ; call self%release_device() ; return ; endif
-   call dev_memcpy_to_device(dst=self%u8_dev, src=self%u8, ierr=ierr)
+   if (self%use_fp32) then
+      allocate(u8_dummy(1, 1, 1)) ; u8_dummy = 0_I1P
+      call dev_alloc(fptr_dev=self%u8_dev,  ubounds=[1_I4P, 1_I4P, 1_I4P],         ierr=ierr, label='vol_u8_d')
+      call dev_alloc(fptr_dev=self%v32_dev, ubounds=[self%nx, self%ny, self%nz],   ierr=ierr, label='vol_v32')
+      if (ierr /= 0_I4P) then ; call self%release_device() ; return ; endif
+      call dev_memcpy_to_device(dst=self%u8_dev,  src=u8_dummy, ierr=ierr)
+      call dev_memcpy_to_device(dst=self%v32_dev, src=self%v32, ierr=ierr)
+   else
+      allocate(v32_dummy(1, 1, 1)) ; v32_dummy = 0.0_R4P
+      call dev_alloc(fptr_dev=self%u8_dev,  ubounds=[self%nx, self%ny, self%nz],   ierr=ierr, label='vol_u8')
+      call dev_alloc(fptr_dev=self%v32_dev, ubounds=[1_I4P, 1_I4P, 1_I4P],         ierr=ierr, label='vol_v32_d')
+      if (ierr /= 0_I4P) then ; call self%release_device() ; return ; endif
+      call dev_memcpy_to_device(dst=self%u8_dev,  src=self%u8,   ierr=ierr)
+      call dev_memcpy_to_device(dst=self%v32_dev, src=v32_dummy, ierr=ierr)
+   endif
 
    call dev_alloc(fptr_dev=self%brick_max_dev, ubounds=[self%nbx, self%nby, self%nbz], ierr=ierr, label='vol_bricks')
    if (ierr /= 0_I4P) then ; call self%release_device() ; return ; endif
@@ -306,8 +330,9 @@ contains
    endsubroutine upload_device
 
    subroutine setup(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
-                    cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only)
-   !< Load `vol` (`u8` if allocated, else linearly quantized `v`), attach `tf`, and build 8x8x8 brick max grid.
+                    cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only, use_fp32, v_range)
+   !< Load `vol` (`v32` in continuous FP32 when `use_fp32=.true.` or `v_range` is present; else `u8` or linearly
+   !< quantized `v`), attach `tf`, and build 8x8x8 brick min/max acceleration grids.
    class(volume_render_item),      intent(inout)        :: self
    type(volume_object),            intent(in)           :: vol
    type(transfer_function_object), intent(in)           :: tf
@@ -319,17 +344,44 @@ contains
    integer(I4P),                   intent(in), optional :: cutaway_axis
    real(R8P),                      intent(in), optional :: cutaway_angle
    logical,                        intent(in), optional :: cutaway_bow_only
+   logical,                        intent(in), optional :: use_fp32
+   real(R8P),                      intent(in), optional :: v_range(2)
    integer(I4P)                                         :: nx, ny, nz, bx, by, bz, i0, i1, j0, j1, k0, k1, i, j, k, mx, v8
-   real(R4P)                                            :: vmax, inv_v
+   real(R4P)                                            :: vmin, vmax, inv_v, mn_f, mx_f, fv
+   logical                                              :: want_fp32
 
    call self%free()
-   if (allocated(vol%u8)) then
+   want_fp32 = present(v_range)
+   if (present(use_fp32)) want_fp32 = use_fp32
+   if (want_fp32 .and. allocated(vol%v)) then
+      nx = size(vol%v, 1, kind=I4P)
+      ny = size(vol%v, 2, kind=I4P)
+      nz = size(vol%v, 3, kind=I4P)
+      if (nx < 2_I4P .or. ny < 2_I4P .or. nz < 2_I4P) return
+      allocate(self%v32(nx, ny, nz))
+      self%v32 = vol%v
+      if (present(v_range)) then
+         vmin = real(v_range(1), R4P)
+         vmax = real(v_range(2), R4P)
+      else
+         vmin = minval(self%v32)
+         vmax = maxval(self%v32)
+      endif
+      self%v_min = vmin
+      if (vmax > vmin + 1.0e-30_R4P) then
+         self%v_inv_span = 1.0_R4P / (vmax - vmin)
+      else
+         self%v_inv_span = 0.0_R4P
+      endif
+      self%use_fp32 = .true.
+   elseif (allocated(vol%u8)) then
       nx = size(vol%u8, 1, kind=I4P)
       ny = size(vol%u8, 2, kind=I4P)
       nz = size(vol%u8, 3, kind=I4P)
       if (nx < 2_I4P .or. ny < 2_I4P .or. nz < 2_I4P) return
       allocate(self%u8(nx, ny, nz))
       self%u8 = vol%u8
+      self%use_fp32 = .false.
    elseif (allocated(vol%v)) then
       nx = size(vol%v, 1, kind=I4P)
       ny = size(vol%v, 2, kind=I4P)
@@ -346,6 +398,7 @@ contains
             enddo
          enddo
       enddo
+      self%use_fp32 = .false.
    else
       return
    endif
@@ -379,36 +432,69 @@ contains
    self%cutaway_bow_only = self%has_bow
    if (present(cutaway_bow_only)) self%cutaway_bow_only = cutaway_bow_only .and. self%has_bow
 
-   ! Build 8x8x8 brick max-value grid (padded by +1 voxel to cover trilinear footprint safely)
+   ! Build 8x8x8 brick min/max acceleration grids (padded by +1 voxel to cover trilinear footprint safely)
    self%nbx = (nx + BRICK_SIZE - 1_I4P) / BRICK_SIZE
    self%nby = (ny + BRICK_SIZE - 1_I4P) / BRICK_SIZE
    self%nbz = (nz + BRICK_SIZE - 1_I4P) / BRICK_SIZE
    allocate(self%brick_max(self%nbx, self%nby, self%nbz))
-   !$omp parallel do default(none) shared(self, nx, ny, nz) private(bx, by, bz, i0, i1, j0, j1, k0, k1, i, j, k, mx, v8) &
-   !$omp schedule(static)
-   do bz = 1_I4P, self%nbz
-      k0 = max(1_I4P, (bz - 1_I4P) * BRICK_SIZE)
-      k1 = min(nz, bz * BRICK_SIZE + 1_I4P)
-      do by = 1_I4P, self%nby
-         j0 = max(1_I4P, (by - 1_I4P) * BRICK_SIZE)
-         j1 = min(ny, by * BRICK_SIZE + 1_I4P)
-         do bx = 1_I4P, self%nbx
-            i0 = max(1_I4P, (bx - 1_I4P) * BRICK_SIZE)
-            i1 = min(nx, bx * BRICK_SIZE + 1_I4P)
-            mx = 0_I4P
-            do k = k0, k1
-               do j = j0, j1
-                  do i = i0, i1
-                     v8 = iand(int(self%u8(i, j, k), I4P), 255_I4P)
-                     if (v8 > mx) mx = v8
+   if (self%use_fp32) then
+      allocate(self%brick_min(self%nbx, self%nby, self%nbz), self%brick_max_f(self%nbx, self%nby, self%nbz))
+      !$omp parallel do default(none) shared(self, nx, ny, nz) &
+      !$omp private(bx, by, bz, i0, i1, j0, j1, k0, k1, i, j, k, mn_f, mx_f, fv) schedule(static)
+      do bz = 1_I4P, self%nbz
+         k0 = max(1_I4P, (bz - 1_I4P) * BRICK_SIZE)
+         k1 = min(nz, bz * BRICK_SIZE + 1_I4P)
+         do by = 1_I4P, self%nby
+            j0 = max(1_I4P, (by - 1_I4P) * BRICK_SIZE)
+            j1 = min(ny, by * BRICK_SIZE + 1_I4P)
+            do bx = 1_I4P, self%nbx
+               i0 = max(1_I4P, (bx - 1_I4P) * BRICK_SIZE)
+               i1 = min(nx, bx * BRICK_SIZE + 1_I4P)
+               mn_f = huge(1.0_R4P) ; mx_f = -huge(1.0_R4P)
+               do k = k0, k1
+                  do j = j0, j1
+                     do i = i0, i1
+                        fv = self%v32(i, j, k)
+                        if (fv < mn_f) mn_f = fv
+                        if (fv > mx_f) mx_f = fv
+                     enddo
                   enddo
                enddo
+               self%brick_min(bx, by, bz) = mn_f
+               self%brick_max_f(bx, by, bz) = mx_f
+               self%brick_max(bx, by, bz) = min(255_I4P, max(0_I4P, &
+                  ceiling(255.0_R4P * min(1.0_R4P, max(0.0_R4P, (mx_f - self%v_min) * self%v_inv_span)), I4P)))
             enddo
-            self%brick_max(bx, by, bz) = mx
          enddo
       enddo
-   enddo
-   !$omp end parallel do
+      !$omp end parallel do
+   else
+      !$omp parallel do default(none) shared(self, nx, ny, nz) private(bx, by, bz, i0, i1, j0, j1, k0, k1, i, j, k, mx, v8) &
+      !$omp schedule(static)
+      do bz = 1_I4P, self%nbz
+         k0 = max(1_I4P, (bz - 1_I4P) * BRICK_SIZE)
+         k1 = min(nz, bz * BRICK_SIZE + 1_I4P)
+         do by = 1_I4P, self%nby
+            j0 = max(1_I4P, (by - 1_I4P) * BRICK_SIZE)
+            j1 = min(ny, by * BRICK_SIZE + 1_I4P)
+            do bx = 1_I4P, self%nbx
+               i0 = max(1_I4P, (bx - 1_I4P) * BRICK_SIZE)
+               i1 = min(nx, bx * BRICK_SIZE + 1_I4P)
+               mx = 0_I4P
+               do k = k0, k1
+                  do j = j0, j1
+                     do i = i0, i1
+                        v8 = iand(int(self%u8(i, j, k), I4P), 255_I4P)
+                        if (v8 > mx) mx = v8
+                     enddo
+                  enddo
+               enddo
+               self%brick_max(bx, by, bz) = mx
+            enddo
+         enddo
+      enddo
+      !$omp end parallel do
+   endif
    self%active = .true.
    endsubroutine setup
 
@@ -431,16 +517,16 @@ contains
    real(R4P)                                      :: step_w, vlo(3), vhi(3), vsp(3), inv_sp(3), bsize_w(3)
    real(R4P)                                      :: lkey_w(3), cam_az(2), cos_cut, c_axis_c(2)
    integer(I4P)                                   :: nx, ny, nz, nbx, nby, nbz, min_vis, cut_a1, cut_a2
-   integer(I4P)                                   :: ierr, nb_x, nb_y, nb_z
-   logical                                        :: do_shade, do_jit, do_cut, cut_bow, run_gpu
+   integer(I4P)                                   :: ierr, nb_x, nb_y, nb_z, nu_x, nu_y, nu_z, nv_x, nv_y, nv_z
+   logical                                        :: do_shade, do_jit, do_cut, cut_bow, run_gpu, is_fp32
    ! Thread-private loop variables
-   integer(I4P)                            :: px, py, i0, j0, k0, i1, j1, k1, bx, by, bz, lut_i, nsteps, st
+   integer(I4P)                            :: px, py, i0, j0, k0, i1, j1, k1, bx, by, bz, lut_i, lut_i1, nsteps, st
    integer(I4P)                            :: ic, jc, kc, im, ip, jm, jp, km, kp
    real(R4P)                               :: sx, sy, ro(3), rd(3), inv_rd(3), cos_th, t_op, t_en, t_ex, t_st, t_ed
    real(R4P)                               :: t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, t, t_next, dt, t_skip
    real(R4P)                               :: acc_r, acc_g, acc_b, acc_a, one_ma, p(3), fx, fy, fz, tx, ty, tz
-   real(R4P)                               :: s000, s100, s010, s110, s001, s101, s011, s111, sval, sig, alpha_s
-   real(R4P)                               :: c_s(3), gx, gy, gz, g2, inv_g, ndl, hvec(3), ndh, shade_f, spec_f
+   real(R4P)                               :: s000, s100, s010, s110, s001, s101, s011, s111, sval, u_lut, tf_w, sig, alpha_s
+   real(R4P)                               :: c_s(3), gx, gy, gz, g2, inv_g, ndl, hvec(3), ndh, shade_f, spec_f, v_min, v_inv_sp
    real(R4P)                               :: jit_f, u_c, v_c, r_uv, b_ex_x, b_ex_y, b_ex_z, blo_w(3), bhi_w(3)
    integer(I4P)                            :: hval
    integer(I8P)                            :: h64
@@ -467,8 +553,11 @@ contains
 
    do_shade = vol%shade
    do_jit = vol%jitter
+   is_fp32 = vol%use_fp32
+   v_min = vol%v_min ; v_inv_sp = vol%v_inv_span
    do_cut = vol%cutaway .and. vol%cutaway_angle > 0.0_R4P
    cut_bow = vol%cutaway_bow_only .and. vol%has_bow
+   is_fp32 = vol%use_fp32
    select case (vol%cutaway_axis)
    case (1_I4P) ; cut_a1 = 2_I4P ; cut_a2 = 3_I4P
    case (2_I4P) ; cut_a1 = 1_I4P ; cut_a2 = 3_I4P
@@ -502,9 +591,13 @@ contains
             nb_x = size(vol%bow_dev, 1, kind=I4P)
             nb_y = size(vol%bow_dev, 2, kind=I4P)
             nb_z = size(vol%bow_dev, 3, kind=I4P)
-            call raycast_volume_composite_dev(nx, ny, nz, nbx, nby, nbz, nb_x, nb_y, nb_z, w, h, &
-                                              vol%u8_dev, vol%brick_max_dev, vol%bow_dev, &
+            nu_x = size(vol%u8_dev, 1, kind=I4P) ; nu_y = size(vol%u8_dev, 2, kind=I4P) ; nu_z = size(vol%u8_dev, 3, kind=I4P)
+            nv_x = size(vol%v32_dev, 1, kind=I4P) ; nv_y = size(vol%v32_dev, 2, kind=I4P) ; nv_z = size(vol%v32_dev, 3, kind=I4P)
+            call raycast_volume_composite_dev(nx, ny, nz, nu_x, nu_y, nu_z, nv_x, nv_y, nv_z, &
+                                              nbx, nby, nbz, nb_x, nb_y, nb_z, w, h, &
+                                              vol%u8_dev, vol%v32_dev, vol%brick_max_dev, vol%bow_dev, &
                                               vol%lut_rgb_dev, vol%lut_sigma_dev, vol%rgb_dev, vol%zbuf_dev, &
+                                              merge(1_I4P, 0_I4P, is_fp32), v_min, v_inv_sp, &
                                               vlo(1), vlo(2), vlo(3), vhi(1), vhi(2), vhi(3), &
                                               vsp(1), vsp(2), vsp(3), inv_sp(1), inv_sp(2), inv_sp(3), &
                                               bsize_w(1), bsize_w(2), bsize_w(3), min_vis, step_w, &
@@ -525,11 +618,11 @@ contains
    !$omp parallel do default(none) &
    !$omp shared(w, h, rgb, zbuf, vol, nx, ny, nz, nbx, nby, nbz, vlo, vhi, vsp, inv_sp, bsize_w, min_vis, step_w, &
    !$omp        cpos, cr, cu, cf, zn, hw, hh, inv_fy, inv_so, is_ortho, lkey_w, do_shade, do_jit, do_cut, cut_bow, &
-   !$omp        cut_a1, cut_a2, cam_az, cos_cut, c_axis_c) &
+   !$omp        cut_a1, cut_a2, cam_az, cos_cut, c_axis_c, is_fp32, v_min, v_inv_sp) &
    !$omp private(px, py, sx, sy, ro, rd, inv_rd, cos_th, t_op, t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, &
    !$omp         t_en, t_ex, t_st, t_ed, acc_r, acc_g, acc_b, acc_a, one_ma, hval, h64, jit_f, t, t_next, dt, p, &
    !$omp         fx, fy, fz, bx, by, bz, blo_w, bhi_w, b_ex_x, b_ex_y, b_ex_z, t_skip, i0, j0, k0, i1, j1, k1, &
-   !$omp         tx, ty, tz, s000, s100, s010, s110, s001, s101, s011, s111, sval, lut_i, sig, alpha_s, c_s, &
+   !$omp         tx, ty, tz, s000, s100, s010, s110, s001, s101, s011, s111, sval, u_lut, tf_w, lut_i, lut_i1, sig, alpha_s, c_s, &
    !$omp         ic, jc, kc, im, ip, jm, jp, km, kp, gx, gy, gz, g2, inv_g, ndl, hvec, ndh, shade_f, spec_f, &
    !$omp         u_c, v_c, r_uv, nsteps, st) &
    !$omp schedule(dynamic, 1)
@@ -672,24 +765,46 @@ contains
             k1 = min(k0 + 1_I4P, nz)
             tz = min(max(fz - real(k0, R4P), 0.0_R4P), 1.0_R4P)
 
-            s000 = real(iand(int(vol%u8(i0, j0, k0), I4P), 255_I4P), R4P)
-            s100 = real(iand(int(vol%u8(i1, j0, k0), I4P), 255_I4P), R4P)
-            s010 = real(iand(int(vol%u8(i0, j1, k0), I4P), 255_I4P), R4P)
-            s110 = real(iand(int(vol%u8(i1, j1, k0), I4P), 255_I4P), R4P)
-            s001 = real(iand(int(vol%u8(i0, j0, k1), I4P), 255_I4P), R4P)
-            s101 = real(iand(int(vol%u8(i1, j0, k1), I4P), 255_I4P), R4P)
-            s011 = real(iand(int(vol%u8(i0, j1, k1), I4P), 255_I4P), R4P)
-            s111 = real(iand(int(vol%u8(i1, j1, k1), I4P), 255_I4P), R4P)
-            sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
-                                     ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
-                   tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
-                                     ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+            if (is_fp32) then
+               s000 = vol%v32(i0, j0, k0) ; s100 = vol%v32(i1, j0, k0)
+               s010 = vol%v32(i0, j1, k0) ; s110 = vol%v32(i1, j1, k0)
+               s001 = vol%v32(i0, j0, k1) ; s101 = vol%v32(i1, j0, k1)
+               s011 = vol%v32(i0, j1, k1) ; s111 = vol%v32(i1, j1, k1)
+               sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
+                                        ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
+                      tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
+                                        ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+               u_lut = min(1.0_R4P, max(0.0_R4P, (sval - v_min) * v_inv_sp)) * 255.0_R4P
+               lut_i = min(254_I4P, max(0_I4P, int(floor(u_lut), I4P)))
+               lut_i1 = lut_i + 1_I4P
+               tf_w = u_lut - real(lut_i, R4P)
+               sig = (1.0_R4P - tf_w) * vol%tf%lut_sigma(lut_i) + tf_w * vol%tf%lut_sigma(lut_i1)
+            else
+               s000 = real(iand(int(vol%u8(i0, j0, k0), I4P), 255_I4P), R4P)
+               s100 = real(iand(int(vol%u8(i1, j0, k0), I4P), 255_I4P), R4P)
+               s010 = real(iand(int(vol%u8(i0, j1, k0), I4P), 255_I4P), R4P)
+               s110 = real(iand(int(vol%u8(i1, j1, k0), I4P), 255_I4P), R4P)
+               s001 = real(iand(int(vol%u8(i0, j0, k1), I4P), 255_I4P), R4P)
+               s101 = real(iand(int(vol%u8(i1, j0, k1), I4P), 255_I4P), R4P)
+               s011 = real(iand(int(vol%u8(i0, j1, k1), I4P), 255_I4P), R4P)
+               s111 = real(iand(int(vol%u8(i1, j1, k1), I4P), 255_I4P), R4P)
+               sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
+                                        ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
+                      tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
+                                        ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+               lut_i = min(255_I4P, max(0_I4P, nint(sval, I4P)))
+               lut_i1 = lut_i
+               tf_w = 0.0_R4P
+               sig = vol%tf%lut_sigma(lut_i)
+            endif
 
-            lut_i = min(255_I4P, max(0_I4P, nint(sval, I4P)))
-            sig = vol%tf%lut_sigma(lut_i)
             if (sig > 1.0e-6_R4P) then
                alpha_s = 1.0_R4P - exp(-sig * dt)
-               c_s = vol%tf%lut_rgb(:, lut_i)
+               if (is_fp32) then
+                  c_s = (1.0_R4P - tf_w) * vol%tf%lut_rgb(:, lut_i) + tf_w * vol%tf%lut_rgb(:, lut_i1)
+               else
+                  c_s = vol%tf%lut_rgb(:, lut_i)
+               endif
 
                if (do_shade) then
                   ic = min(max(nint(fx, I4P), 1_I4P), nx)
@@ -698,11 +813,17 @@ contains
                   im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
                   jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
                   km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
-                  gx = real(iand(int(vol%u8(ip, jc, kc), I4P), 255_I4P) - iand(int(vol%u8(im, jc, kc), I4P), 255_I4P), R4P)
-                  gy = real(iand(int(vol%u8(ic, jp, kc), I4P), 255_I4P) - iand(int(vol%u8(ic, jm, kc), I4P), 255_I4P), R4P)
-                  gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
+                  if (is_fp32) then
+                     gx = (vol%v32(ip, jc, kc) - vol%v32(im, jc, kc)) * inv_sp(1) / real(max(ip - im, 1_I4P), R4P)
+                     gy = (vol%v32(ic, jp, kc) - vol%v32(ic, jm, kc)) * inv_sp(2) / real(max(jp - jm, 1_I4P), R4P)
+                     gz = (vol%v32(ic, jc, kp) - vol%v32(ic, jc, km)) * inv_sp(3) / real(max(kp - km, 1_I4P), R4P)
+                  else
+                     gx = real(iand(int(vol%u8(ip, jc, kc), I4P), 255_I4P) - iand(int(vol%u8(im, jc, kc), I4P), 255_I4P), R4P)
+                     gy = real(iand(int(vol%u8(ic, jp, kc), I4P), 255_I4P) - iand(int(vol%u8(ic, jm, kc), I4P), 255_I4P), R4P)
+                     gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
+                  endif
                   g2 = gx * gx + gy * gy + gz * gz
-                  if (g2 > 1.0_R4P) then
+                  if ((is_fp32 .and. g2 > 1.0e-12_R4P) .or. (.not. is_fp32 .and. g2 > 1.0_R4P)) then
                      inv_g = 1.0_R4P / sqrt(g2)
                      gx = gx * inv_g ; gy = gy * inv_g ; gz = gz * inv_g
                      ! Two-sided gradient shading (flip normal toward viewer -rd)
@@ -756,13 +877,13 @@ contains
    real(R4P)                               :: vlo(3), vhi(3), vsp(3), inv_sp(3), bsize_w(3), step_w
    real(R4P)                               :: jit_f, t, t_next, dt, p(3), fx, fy, fz, blo_w(3), bhi_w(3)
    real(R4P)                               :: b_ex_x, b_ex_y, b_ex_z, t_skip, tx, ty, tz
-   real(R4P)                               :: s000, s100, s010, s110, s001, s101, s011, s111, sval, sig, alpha_s
+   real(R4P)                               :: s000, s100, s010, s110, s001, s101, s011, s111, sval, u_lut, tf_w, sig, alpha_s
    real(R4P)                               :: c_s(3), gx, gy, gz, g2, inv_g, ndl, hvec(3), ndh, shade_f, spec_f
    real(R4P)                               :: u_c, v_c, r_uv, one_ma
    integer(I4P)                            :: nx, ny, nz, nbx, nby, nbz, min_vis, nsteps, st, bx, by, bz
-   integer(I4P)                            :: i0, j0, k0, i1, j1, k1, lut_i, ic, jc, kc, im, ip, jm, jp, km, kp, hval
+   integer(I4P)                            :: i0, j0, k0, i1, j1, k1, lut_i, lut_i1, ic, jc, kc, im, ip, jm, jp, km, kp, hval
    integer(I8P)                            :: h64
-   logical                                 :: do_cut, cut_bow
+   logical                                 :: do_cut, cut_bow, is_fp32
 
    if (.not. vol%active .or. vol%tf%min_visible_u8 > 255_I4P .or. acc_a >= 0.995_R4P) return
    if (t_to <= t_from + 1.0e-6_R4P) return
@@ -775,6 +896,7 @@ contains
    step_w = vol%sample_step * minval(vsp)
    do_cut = vol%cutaway .and. vol%cutaway_angle > 0.0_R4P
    cut_bow = vol%cutaway_bow_only .and. vol%has_bow
+   is_fp32 = vol%use_fp32
 
    if (abs(rd(1)) > 1.0e-12_R4P) then
       inv_rd(1) = 1.0_R4P / rd(1)
@@ -878,24 +1000,46 @@ contains
       k0 = min(max(int(floor(fz), I4P), 1_I4P), nz) ; k1 = min(k0 + 1_I4P, nz)
       tz = min(max(fz - real(k0, R4P), 0.0_R4P), 1.0_R4P)
 
-      s000 = real(iand(int(vol%u8(i0, j0, k0), I4P), 255_I4P), R4P)
-      s100 = real(iand(int(vol%u8(i1, j0, k0), I4P), 255_I4P), R4P)
-      s010 = real(iand(int(vol%u8(i0, j1, k0), I4P), 255_I4P), R4P)
-      s110 = real(iand(int(vol%u8(i1, j1, k0), I4P), 255_I4P), R4P)
-      s001 = real(iand(int(vol%u8(i0, j0, k1), I4P), 255_I4P), R4P)
-      s101 = real(iand(int(vol%u8(i1, j0, k1), I4P), 255_I4P), R4P)
-      s011 = real(iand(int(vol%u8(i0, j1, k1), I4P), 255_I4P), R4P)
-      s111 = real(iand(int(vol%u8(i1, j1, k1), I4P), 255_I4P), R4P)
-      sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
-                               ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
-             tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
-                               ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+      if (is_fp32) then
+         s000 = vol%v32(i0, j0, k0) ; s100 = vol%v32(i1, j0, k0)
+         s010 = vol%v32(i0, j1, k0) ; s110 = vol%v32(i1, j1, k0)
+         s001 = vol%v32(i0, j0, k1) ; s101 = vol%v32(i1, j0, k1)
+         s011 = vol%v32(i0, j1, k1) ; s111 = vol%v32(i1, j1, k1)
+         sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
+                                  ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
+                tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
+                                  ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+         u_lut = min(1.0_R4P, max(0.0_R4P, (sval - vol%v_min) * vol%v_inv_span)) * 255.0_R4P
+         lut_i = min(254_I4P, max(0_I4P, int(floor(u_lut), I4P)))
+         lut_i1 = lut_i + 1_I4P
+         tf_w = u_lut - real(lut_i, R4P)
+         sig = (1.0_R4P - tf_w) * vol%tf%lut_sigma(lut_i) + tf_w * vol%tf%lut_sigma(lut_i1)
+      else
+         s000 = real(iand(int(vol%u8(i0, j0, k0), I4P), 255_I4P), R4P)
+         s100 = real(iand(int(vol%u8(i1, j0, k0), I4P), 255_I4P), R4P)
+         s010 = real(iand(int(vol%u8(i0, j1, k0), I4P), 255_I4P), R4P)
+         s110 = real(iand(int(vol%u8(i1, j1, k0), I4P), 255_I4P), R4P)
+         s001 = real(iand(int(vol%u8(i0, j0, k1), I4P), 255_I4P), R4P)
+         s101 = real(iand(int(vol%u8(i1, j0, k1), I4P), 255_I4P), R4P)
+         s011 = real(iand(int(vol%u8(i0, j1, k1), I4P), 255_I4P), R4P)
+         s111 = real(iand(int(vol%u8(i1, j1, k1), I4P), 255_I4P), R4P)
+         sval = (1.0_R4P - tz) * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s000 + tx * s100) + &
+                                  ty             * ((1.0_R4P - tx) * s010 + tx * s110)) + &
+                tz             * ((1.0_R4P - ty) * ((1.0_R4P - tx) * s001 + tx * s101) + &
+                                  ty             * ((1.0_R4P - tx) * s011 + tx * s111))
+         lut_i = min(255_I4P, max(0_I4P, nint(sval, I4P)))
+         lut_i1 = lut_i
+         tf_w = 0.0_R4P
+         sig = vol%tf%lut_sigma(lut_i)
+      endif
 
-      lut_i = min(255_I4P, max(0_I4P, nint(sval, I4P)))
-      sig = vol%tf%lut_sigma(lut_i)
       if (sig > 1.0e-6_R4P) then
          alpha_s = 1.0_R4P - exp(-sig * dt)
-         c_s = vol%tf%lut_rgb(:, lut_i)
+         if (is_fp32) then
+            c_s = (1.0_R4P - tf_w) * vol%tf%lut_rgb(:, lut_i) + tf_w * vol%tf%lut_rgb(:, lut_i1)
+         else
+            c_s = vol%tf%lut_rgb(:, lut_i)
+         endif
          if (vol%shade) then
             ic = min(max(nint(fx, I4P), 1_I4P), nx)
             jc = min(max(nint(fy, I4P), 1_I4P), ny)
@@ -903,11 +1047,17 @@ contains
             im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
             jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
             km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
-            gx = real(iand(int(vol%u8(ip, jc, kc), I4P), 255_I4P) - iand(int(vol%u8(im, jc, kc), I4P), 255_I4P), R4P)
-            gy = real(iand(int(vol%u8(ic, jp, kc), I4P), 255_I4P) - iand(int(vol%u8(ic, jm, kc), I4P), 255_I4P), R4P)
-            gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
+            if (is_fp32) then
+               gx = (vol%v32(ip, jc, kc) - vol%v32(im, jc, kc)) * inv_sp(1) / real(max(ip - im, 1_I4P), R4P)
+               gy = (vol%v32(ic, jp, kc) - vol%v32(ic, jm, kc)) * inv_sp(2) / real(max(jp - jm, 1_I4P), R4P)
+               gz = (vol%v32(ic, jc, kp) - vol%v32(ic, jc, km)) * inv_sp(3) / real(max(kp - km, 1_I4P), R4P)
+            else
+               gx = real(iand(int(vol%u8(ip, jc, kc), I4P), 255_I4P) - iand(int(vol%u8(im, jc, kc), I4P), 255_I4P), R4P)
+               gy = real(iand(int(vol%u8(ic, jp, kc), I4P), 255_I4P) - iand(int(vol%u8(ic, jm, kc), I4P), 255_I4P), R4P)
+               gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
+            endif
             g2 = gx * gx + gy * gy + gz * gz
-            if (g2 > 1.0_R4P) then
+            if ((is_fp32 .and. g2 > 1.0e-12_R4P) .or. (.not. is_fp32 .and. g2 > 1.0_R4P)) then
                inv_g = 1.0_R4P / sqrt(g2)
                gx = gx * inv_g ; gy = gy * inv_g ; gz = gz * inv_g
                if (-(gx * rd(1) + gy * rd(2) + gz * rd(3)) < 0.0_R4P) then
