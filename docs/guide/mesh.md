@@ -333,6 +333,10 @@ interpolation (falling back to bilinear near boundaries and solid masks):
 - **Dense 2D Fast-LIC & Color-LIC**: for seed-free dense vector-field visualization on any structured or unstructured
   slice, call `lic_2d` / `lic_plane` / `color_lic` or use `plot 'FILE' mesh slice z 0 lic 'u' 'v' [length L] [color 'sqrt(u**2+v**2)'] [palette 'inferno']`
   (see [Optical Flow Visualization](/guide/optical#_2d-fast-lic-and-color-lic)).
+- **3D Wall $C_p$/$C_f$, Loads & Surface Oil-Flow**: on triangulated body surfaces (`surface_object` / `isosurface_object`),
+  use `surface_to_indexed`, `surface_cp_cf`, `integrate_surface_loads`, and `trace_surface_streamlines` for Dunavant
+  force/moment integration and manifold-constrained 3D oil-flow ribbons
+  (see [3D CFD & Rendering](/guide/cfd-3d#aerodynamic-wall-cp-cf-loads-and-surface-oil-flow)).
 
 <Plot name="cb_streamlines" svg :width="640" :height="380" />
 

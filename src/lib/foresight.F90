@@ -13,7 +13,8 @@ use foresight_insitu_device_kernels, only : INSITU_OP_GRAD, INSITU_OP_LAPL, INSI
 use foresight_io_vtk, only : is_unstructured_vtk, is_vtk_file, read_vtk, read_vtk_unstructured, write_pvd, &
                              write_pvtu_unstructured, write_vtk, write_vtk_unstructured, write_vtk_unstructured_series
 use foresight_isosurface, only : isosurface_object
-use foresight_lic, only : color_lic, lic_2d, lic_plane, lic_white_noise
+use foresight_lic, only : color_lic, integrate_surface_loads, lic_2d, lic_plane, lic_white_noise, &
+                          surface_aero_loads_t, surface_cp_cf, surface_to_indexed, trace_surface_streamlines
 use foresight_mesh, only : mesh_block, mesh_field, mesh_object
 use foresight_mesh_fields, only : line_field, los_field, ortho_slices, slice_field, slice_oblique_field
 use foresight_mesh_slice, only : mesh_line, mesh_oblique_plane, mesh_plane
@@ -101,9 +102,14 @@ public :: write_vtk_unstructured_series
 public :: isosurface_object
 ! expose 2D Fast-LIC and Color-LIC
 public :: color_lic
+public :: integrate_surface_loads
 public :: lic_2d
 public :: lic_plane
 public :: lic_white_noise
+public :: surface_aero_loads_t
+public :: surface_cp_cf
+public :: surface_to_indexed
+public :: trace_surface_streamlines
 ! expose STL and 2D .loop surface geometry with BVH distance and body masks
 public :: surface_object
 ! expose unstructured CFD/FEM mesh container, VTK cell types, and flat AABB BVH

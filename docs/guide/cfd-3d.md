@@ -222,4 +222,17 @@ Measured scaling on an 8-core / 16-thread CPU (`i9-13900KF`, 64-block $20^3$ 3D 
 | Volume pool + blur + `to_u8` + `1280×720` raycast | 874.0 ms | 226.0 ms | 127.0 ms | 94.0 ms | **9.3×** | 0 diffs |
 | Combined 4-stage CFD/3D pipeline | 908.0 ms | 235.0 ms | 137.0 ms | 150.0 ms | **6.7×** | 0 diffs |
 
+## Aerodynamic Wall Cp/Cf, Loads and Surface Oil-Flow
+
+`foresight_lic` (re-exported by `foresight`) also provides 3D aerodynamic wall post-processing matching FOSSIL's outward-normal sign convention ($\mathbf{F} = \int (-p\,\mathbf{n} + \boldsymbol{\tau}_w)\,dA$, $\mathbf{M} = \int (\mathbf{x} - \mathbf{x}_{\text{ref}}) \times d\mathbf{F}$):
+
+- **`surface_to_indexed(surf, vertices, triangles [, tol])`**: welds raw STL triangles from a `surface_object` into an indexed mesh `(vertices, triangles)` via spatial hashing.
+- **`surface_cp_cf(vertices, triangles, p_vert, u_off, delta_n, p_inf, q_inf, mu, loads [, order, ref_point, s_ref, l_ref, iso_cp, iso_cf])`**: evaluates wall pressure coefficient $C_p = (p - p_\infty)/q_\infty$, viscous wall shear $\boldsymbol{\tau}_w = (\mu/\delta_n)\,\mathbf{u}_t$, skin-friction coefficient $C_f = |\boldsymbol{\tau}_w|/q_\infty$, Dunavant order 1–3 triangle quadrature force/moment integrals (`loads%force`, `loads%moment`, `loads%cf_force`, `loads%cf_moment`, `loads%wetted_area`) with Neumaier compensated summation, Neumaier area-weighted vertex projection (`loads%cp_vert`, `loads%cf_vert`, `loads%tau_vert`), and optional `isosurface_object` wall meshes ready for `scene3d_object%add_isosurface`.
+- **`integrate_surface_loads(vertices, triangles, p_face, tau_face, force, moment, wetted_area [, order, ref_point])`**: direct per-facet Dunavant order 1–3 load integrator with Neumaier compensation.
+- **`trace_surface_streamlines(vertices, triangles, vec_vert, seeds, lines [, ribbons, step, max_steps, max_length, direction, ribbon_width, normal_offset])`**: integrates tangent-projected 3D oil-flow streamlines strictly constrained to the triangulated surface manifold via half-edge triangle adjacency traversal, returning a `streamline3d_set` and an optional surface-conforming `isosurface_object` ribbon mesh lifted along local wall normals.
+
+![3D wall Cp distribution and manifold-constrained surface oil-flow ribbons](/examples/cb_3d_oilflow.png)
+
+<<< @/examples/snippets/cb_3d_oilflow-oilflow.f90{fortran}
+
 See also [Simulation Meshes](/guide/mesh) for `mesh_object` loading and derived field operators (`q_criterion`, `lambda2`, `omega_criterion`, `vorticity`, `helicity`), [Optical Flow Visualization](/guide/optical) for 2D/3D line-of-sight shadowgraph, schlieren, and interferogram rendering, and [Animations & Batch](/guide/animations) for 360° orbits and transient sequences.
