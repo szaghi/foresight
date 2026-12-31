@@ -19,7 +19,7 @@ type(xh5f_object)             :: checkpoint      !< The same files.
 type(mesh_object)             :: mesh            !< Their mesh.
 integer(I4P)                  :: iostat          !< Status.
 character(len=:), allocatable :: iomsg           !< Message.
-logical                       :: test_passed(28) !< Per-check outcome.
+logical                       :: test_passed(31) !< Per-check outcome.
 integer(I4P)                  :: ghosts(2, 3)    !< Ghosts.
 logical, allocatable          :: wanted(:)       !< Every block.
 real(R8P)                     :: v(5)            !< Values.
@@ -123,6 +123,14 @@ test_passed(11) = refused("mesh field 'f' slice z 0.3", 'how many ghost layers')
    test_passed(28) = iostat == 0_I4P .and. nint(value('STATS_records')) == 512
    call run('stats "'//FILE//'" mesh ghosts 2 field "f" los z mirror y odd')
    test_passed(28) = test_passed(28) .and. iostat == 0_I4P .and. abs(value('STATS_min') + value('STATS_max')) < 1.0e-12_R8P
+   ! 2D Fast-LIC and Color-LIC in mesh scripts
+   call run('plot "'//FILE//'" mesh ghosts 2 slice z 0.3 lic "f" "h" length 8 seed 42')
+   test_passed(29) = iostat == 0_I4P .and. value('MESH_min') >= 0.0_R8P .and. value('MESH_max') <= 1.0_R8P .and. &
+                     value('MESH_max') > value('MESH_min')
+   call run('plot "'//FILE//'" mesh ghosts 2 field "f,h" slice z 0.3 lic length 8 color "sqrt(f**2+h**2)" palette "inferno"')
+   test_passed(30) = iostat == 0_I4P .and. size(s%figure%panels(1)%series) == 1
+   test_passed(31) = refused("mesh ghosts 2 field 'f' slice z 0.3 lic length 8", 'two velocity expressions') .and. &
+                     refused("mesh ghosts 2 slice z 0.3 lic 'f' 'h' length 0", 'positive integer')
 
 do i = 1_I4P, size(test_passed, kind=I4P)
    if (.not. test_passed(i)) write(output_unit, '(A,I0,A)') 'check ', i, ' failed'

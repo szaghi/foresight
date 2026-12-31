@@ -330,6 +330,9 @@ interpolation (falling back to bilinear near boundaries and solid masks):
   streamline points enter a solid body.
 - **Library and script**: `fig%mesh_streamlines(mesh, 'u', 'v', ...)` (or `mesh_streamlines` returning a NaN-separated
   `streamline_set`) and `plot 'FILE' mesh field 'u,v' streamlines [n N] [cluster C] [spacing S] [dir forward|backward|both]`.
+- **Dense 2D Fast-LIC & Color-LIC**: for seed-free dense vector-field visualization on any structured or unstructured
+  slice, call `lic_2d` / `lic_plane` / `color_lic` or use `plot 'FILE' mesh slice z 0 lic 'u' 'v' [length L] [color 'sqrt(u**2+v**2)'] [palette 'inferno']`
+  (see [Optical Flow Visualization](/guide/optical#_2d-fast-lic-and-color-lic)).
 
 <Plot name="cb_streamlines" svg :width="640" :height="380" />
 

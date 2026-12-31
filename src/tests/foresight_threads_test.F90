@@ -13,8 +13,8 @@ program foresight_threads_test
 !< Run from the repository root.
 !$ use omp_lib, only : omp_get_max_threads, omp_get_num_procs, omp_set_num_threads
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
-use foresight, only : bos_background_pattern, bos_render, figure_object, gaussian_blur, interferogram_finite, &
-                      isosurface_object, los_field, mesh_object, mesh_plane, optical_ray_result, optical_ray_spec, &
+use foresight, only : bos_background_pattern, bos_render, color_lic, figure_object, gaussian_blur, interferogram_finite, &
+                      isosurface_object, lic_2d, los_field, mesh_object, mesh_plane, optical_ray_result, optical_ray_spec, &
                       optical_raytrace_volume, scene3d_object, schlieren_directional, schlieren_rainbow, &
                       shadowgraph_filter, slice_field, transfer_function_object, volume_object, I4P, I8P, R8P, &
                       script_object
@@ -277,6 +277,7 @@ contains
    real(R8P),    allocatable :: bg_1(:,:), bg_p(:,:), bf_1(:,:), bf_p(:,:), gb_1(:,:), gb_p(:,:)
    real(R8P),    allocatable :: sh_1(:,:), sh_p(:,:), sc_d1(:,:), sc_dp(:,:), if_1(:,:), if_p(:,:)
    real(R8P),    allocatable :: rb_r1(:,:), rb_g1(:,:), rb_b1(:,:), rb_rp(:,:), rb_gp(:,:), rb_bp(:,:)
+   real(R8P),    allocatable :: lic_1(:,:), lic_p(:,:), lrgb_1(:,:,:), lrgb_p(:,:,:)
    real(R8P)               :: oax(96)
    real(R8P)               :: dx, bx0, by0, bz0, x, y, z, t_sl1, t_slp, t_los1, t_losp
    real(R8P)               :: t_iso1, t_isop, t_vol1, t_volp, t_tot1, t_totp, spd_tot, gmax
@@ -286,7 +287,7 @@ contains
    character(len=32)       :: env_spd
    character(len=16)       :: bname
    real(R8P)               :: min_spd
-   logical                 :: eq_sl, eq_los, eq_iso, eq_vol, eq_opt
+   logical                 :: eq_sl, eq_los, eq_iso, eq_vol, eq_opt, eq_lic
 
    nprocs = 1_I4P
    !$ nprocs = omp_get_num_procs()
@@ -378,6 +379,8 @@ contains
    call schlieren_directional(or_1%eps_u, or_1%eps_v, sc_d1, knife_angle=35.0_R8P, mode='knife')
    call schlieren_rainbow(or_1%eps_u, or_1%eps_v, rb_r1, rb_g1, rb_b1)
    call interferogram_finite(or_1%opl, oax, oax, 0.02_R8P, 0.0_R8P, 0.4_R8P, if_1)
+   call lic_2d(or_1%eps_u, or_1%eps_v, lic_1, length=10_I4P)
+   call color_lic(lic_1, hypot(or_1%eps_u, or_1%eps_v), lrgb_1, palette='inferno')
 
    ! --- N-thread OpenMP run (warm up thread team before timing) ---
    !$ call omp_set_num_threads(nthr)
@@ -419,6 +422,8 @@ contains
    call schlieren_directional(or_p%eps_u, or_p%eps_v, sc_dp, knife_angle=35.0_R8P, mode='knife')
    call schlieren_rainbow(or_p%eps_u, or_p%eps_v, rb_rp, rb_gp, rb_bp)
    call interferogram_finite(or_p%opl, oax, oax, 0.02_R8P, 0.0_R8P, 0.4_R8P, if_p)
+   call lic_2d(or_p%eps_u, or_p%eps_v, lic_p, length=10_I4P)
+   call color_lic(lic_p, hypot(or_p%eps_u, or_p%eps_v), lrgb_p, palette='inferno')
 
    ! Exact bit-for-bit equality checks
    eq_sl  = same_r8_2d(sl_1%values, sl_p%values)
@@ -438,12 +443,27 @@ contains
             same_r8_2d(gb_1, gb_p)             .and. same_r8_2d(sh_1, sh_p) .and. &
             same_r8_2d(sc_d1, sc_dp)           .and. same_r8_2d(if_1, if_p) .and. &
             same_r8_2d(rb_r1, rb_rp) .and. same_r8_2d(rb_g1, rb_gp) .and. same_r8_2d(rb_b1, rb_bp)
+   eq_lic = same_r8_2d(lic_1, lic_p) .and. same_r8_2d(lrgb_1(1, :, :), lrgb_p(1, :, :)) .and. &
+            same_r8_2d(lrgb_1(2, :, :), lrgb_p(2, :, :)) .and. same_r8_2d(lrgb_1(3, :, :), lrgb_p(3, :, :))
 
    t_tot1 = t_sl1 + t_los1 + t_iso1 + t_vol1
    t_totp = max(t_slp + t_losp + t_isop + t_volp, 1.0e-6_R8P)
    spd_tot = t_tot1 / t_totp
-   write(output_unit, '(A,I0,A,5(1X,L1))') 'cfd-omp(', nthr, 'T) bit-exact [slice los iso vol opt]:', &
-                                           eq_sl, eq_los, eq_iso, eq_vol, eq_opt
+   write(output_unit, '(A,I0,A,6(1X,L1))') 'cfd-omp(', nthr, 'T) bit-exact [slice los iso vol opt lic]:', &
+                                           eq_sl, eq_los, eq_iso, eq_vol, eq_opt, eq_lic
+   if (.not. eq_opt) then
+      write(error_unit, '(A,13(1X,L1))') '  opt detail [eu ev opl irr bg bf gb sh sc if rr rg rb]:', &
+         same_r8_2d(or_1%eps_u, or_p%eps_u), same_r8_2d(or_1%eps_v, or_p%eps_v), &
+         same_r8_2d(or_1%opl, or_p%opl), same_r8_2d(or_1%irradiance, or_p%irradiance), &
+         same_r8_2d(bg_1, bg_p), same_r8_2d(bf_1, bf_p), same_r8_2d(gb_1, gb_p), &
+         same_r8_2d(sh_1, sh_p), same_r8_2d(sc_d1, sc_dp), same_r8_2d(if_1, if_p), &
+         same_r8_2d(rb_r1, rb_rp), same_r8_2d(rb_g1, rb_gp), same_r8_2d(rb_b1, rb_bp)
+   endif
+   if (.not. eq_lic) then
+      write(error_unit, '(A,4(1X,L1))') '  lic detail [lic r g b]:', same_r8_2d(lic_1, lic_p), &
+         same_r8_2d(lrgb_1(1, :, :), lrgb_p(1, :, :)), same_r8_2d(lrgb_1(2, :, :), lrgb_p(2, :, :)), &
+         same_r8_2d(lrgb_1(3, :, :), lrgb_p(3, :, :))
+   endif
    write(output_unit, '(A,F6.3,A,F6.3,A,F5.2,A)') '  slice:  1T=', t_sl1,  's  NT=', t_slp,  's  speedup=', &
                                                   t_sl1  / max(t_slp,  1.0e-6_R8P), 'x'
    write(output_unit, '(A,F6.3,A,F6.3,A,F5.2,A)') '  los:    1T=', t_los1, 's  NT=', t_losp, 's  speedup=', &
@@ -454,7 +474,7 @@ contains
                                                   t_vol1 / max(t_volp, 1.0e-6_R8P), 'x'
    write(output_unit, '(A,F6.3,A,F6.3,A,F5.2,A)') '  total:  1T=', t_tot1, 's  NT=', t_totp, 's  speedup=', spd_tot, 'x'
 
-   if (.not. (eq_sl .and. eq_los .and. eq_iso .and. eq_vol .and. eq_opt)) then
+   if (.not. (eq_sl .and. eq_los .and. eq_iso .and. eq_vol .and. eq_opt .and. eq_lic)) then
       write(error_unit, '(A)') 'cfd-omp: bit-identity mismatch between 1T and NT'
       differ = differ + 1
    endif

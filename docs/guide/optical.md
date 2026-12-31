@@ -272,6 +272,26 @@ plot 'run.h5' mesh field 'r' los z optical bos standoff 0.8 gd 0.02 mode flow
 | `seed S` | Deterministic SplitMix64 background seed | `2718281828` |
 | `mode flow\|ref\|diff\|disp` | Output plate (`flow`, reference `ref`, `|flow-ref|` `diff`, shift `|du,dv|` `disp`) | `flow` |
 
+### 2D Fast-LIC & Color-LIC tokens (`lic`)
+
+```gnuplot
+# Grayscale Fast-LIC with inline velocity expressions:
+plot 'run.h5' mesh ghosts 2 slice z 0 lic 'u' 'v' length 16 step 0.5 contrast 1.15
+
+# Color-LIC modulated by velocity magnitude on the inferno palette (auto-selects rgbimage):
+plot 'run.h5' mesh ghosts 2 field 'u,v' slice z 0 lic length 16 color 'sqrt(u**2+v**2)' palette 'inferno'
+```
+
+| Token | Meaning | Default |
+|---|---|---|
+| `lic U_EXPR V_EXPR` | Inline 2D velocity expressions (or supply `field 'u,v' lic ...`) | required |
+| `length L` | Half-kernel convolution length in pixels (`>= 1`) | `12` |
+| `step S` | Pixel arc-length RK2 step (`> 0`) | `0.5` |
+| `seed K` | Deterministic SplitMix64 white-noise PRNG seed | `20261231` |
+| `contrast C` | Variance contrast stretch weight (`>= 0`; `0` disables stretch) | `1.0` |
+| `color EXPR` | Scalar expression modulating Color-LIC (auto-selects `using 1:2:3:4:5 with rgbimage`) | off (grayscale) |
+| `palette P` | Named foresight palette for Color-LIC (`inferno`, `viridis`, `magma`, `plasma`, ...) | `'inferno'` |
+
 ---
 
 ## Symmetry-Mirroring Parity Rules
@@ -355,6 +375,22 @@ call bos_from_deflections(res%eps_u, res%eps_v, standoff=1.1_R8P, &
 - `bos_background_pattern(nu, nv, bg_ref [, dot_radius, density, seed])`: per-tile SplitMix64 high-contrast Gaussian speckle board in `[0, 1]` (bit-identical across compilers and OpenMP thread counts).
 - `bos_render(bg_ref, du, dv, img_flow)`: OpenMP sub-pixel bilinear warp $I_{\text{flow}}(i, j) = I_{\text{ref}}(i - \Delta u, j - \Delta v)$ with reflect boundaries (`0.0` error at zero deflection).
 - `bos_from_deflections(eps_u, eps_v, standoff, spacing_u, spacing_v, bg_ref, img_flow [, du, dv])`: converts exit deflection angles $\boldsymbol{\varepsilon}$ [rad] to apparent pixel shifts $\Delta u = Z_D \varepsilon_u / \Delta x_u$ and warps `bg_ref`.
+
+### 2D Fast-LIC and Color-LIC
+
+`foresight_lic` (re-exported by `foresight`) implements dense, seed-free 2D Line Integral Convolution (`lic_2d`, `lic_plane`, `color_lic`, `lic_white_noise`) using per-pixel SplitMix64 white noise, normalized pixel-space RK2 midpoint advection with a symmetric Hann kernel, and sequential contrast normalization (`0` bit diffs across 1..N OpenMP threads and compilers):
+
+<Plot name="cb_optical_lic" png dark :width="1040" :height="440" />
+
+```fortran
+call lic_2d(u, v, lic, length=16_I4P, step=0.5_R8P, contrast=1.15_R8P, dx=dx, dy=dy)
+call color_lic(lic, hypot(u, v), rgb, palette='inferno', clim=[0.0_R8P, 2.2_R8P], blend=0.72_R8P)
+```
+
+- `lic_white_noise(nx, ny, noise [, seed])`: deterministic `[0, 1]` SplitMix64 white-noise texture.
+- `lic_2d(u, v, lic [, length, step, seed, contrast, dx, dy])`: OpenMP-parallel 2D Fast-LIC in `[0, 1]`, automatically respecting non-square physical cell aspect ratios `(dx, dy)` and stopping cleanly at stagnation/NaN cells.
+- `lic_plane(pu, pv, out_plane [, length, step, seed, contrast])`: runs `lic_2d` directly on two co-located `mesh_plane` velocity slices.
+- `color_lic(lic, scalar, rgb [, palette, clim, blend])`: combines normalized LIC filaments with any named foresight colormap into `rgb(3, nx, ny)` (`[0, 1]`).
 
 ## Parameter Tuning Guide
 

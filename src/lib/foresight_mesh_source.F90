@@ -22,6 +22,7 @@ use foresight_contour, only : contour_object, LEVELS_AUTO, LEVELS_DISCRETE
 use foresight_expression, only : expression_host, symbols_object, value_object
 use foresight_format, only : int_str
 use foresight_io_vtk, only : is_unstructured_vtk, is_vtk_file, read_vtk, read_vtk_unstructured
+use foresight_lic, only : color_lic, lic_2d
 use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : accumulate_plane_los, field_expression, paint_plane, sample_line
 use foresight_mesh_slice, only : mesh_line, mesh_plane, plane_contours
@@ -44,6 +45,7 @@ integer(I4P), parameter :: SHOW_SLICE   = 1_I4P !< The item is a slice.
 integer(I4P), parameter :: SHOW_LINE    = 2_I4P !< The item is a line.
 integer(I4P), parameter :: SHOW_CONTOUR = 3_I4P !< The item is the contours of a slice.
 integer(I4P), parameter :: SHOW_STREAM  = 4_I4P !< The item is 2D streamlines from a `(u,v)` vector field.
+integer(I4P), parameter :: SHOW_LIC     = 5_I4P !< The item is 2D Fast-LIC / Color-LIC from a `(u,v)` vector field.
 integer(I4P), parameter :: OPT_NONE     = 0_I4P !< No optical post-filter.
 integer(I4P), parameter :: OPT_SHADOW   = 1_I4P !< Shadowgraph filter.
 integer(I4P), parameter :: OPT_SCHLIER  = 2_I4P !< Schlieren filter.
@@ -93,6 +95,14 @@ type :: mesh_item
    real(R8P)                     :: stream_cluster = 1.0_R8P !< Inflow rake clustering exponent.
    real(R8P)                     :: stream_spacing = 0.0_R8P !< Jobard-Lefer even spacing (>0 enables even seeding).
    character(len=8)              :: stream_dir = 'forward'   !< Streamline integration direction.
+   character(len=:), allocatable :: lic_u                    !< Optional inline LIC u-velocity expression.
+   character(len=:), allocatable :: lic_v                    !< Optional inline LIC v-velocity expression.
+   character(len=:), allocatable :: lic_color                !< Optional Color-LIC scalar expression.
+   character(len=32)             :: lic_palette = 'inferno'  !< Color-LIC named palette.
+   integer(I4P)                  :: lic_length = 12_I4P      !< LIC half-kernel length [px].
+   real(R8P)                     :: lic_step = 0.5_R8P       !< LIC pixel integration step.
+   integer(I8P)                  :: lic_seed = 20261231_I8P  !< LIC white-noise PRNG seed.
+   real(R8P)                     :: lic_contrast = 1.0_R8P   !< LIC contrast stretch weight.
    real(R8P), allocatable        :: rows(:,:)             !< Numbers (column, row); a row of NaN alone ends a block.
    integer(I4P)                  :: block = 0_I4P         !< Rows of each block, 0 where the rows of NaN tell.
    real(R8P)                     :: time = 0.0_R8P        !< Time of the checkpoint, NaN if unknown.
@@ -159,6 +169,14 @@ contains
    self%stream_cluster = 1.0_R8P
    self%stream_spacing = 0.0_R8P
    self%stream_dir = 'forward'
+   self%lic_u = ''
+   self%lic_v = ''
+   self%lic_color = ''
+   self%lic_palette = 'inferno'
+   self%lic_length = 12_I4P
+   self%lic_step = 0.5_R8P
+   self%lic_seed = 20261231_I8P
+   self%lic_contrast = 1.0_R8P
    n = size(tokens, kind=I4P)
    i = i + 1_I4P
    do while (i <= n)
@@ -166,10 +184,107 @@ contains
       word = tokens(i)%text
       select case (word)
       case ('step', 'ghosts', 'null', 'field', 'slice', 'los', 'mirror', 'optical', 'line', 'contour', 'streamlines', &
-            'points')
+            'lic', 'points')
       case default
          exit
       endselect
+      if (word == 'lic') then
+         self%show = SHOW_LIC
+         if (len_trim(self%field) == 0 .and. i + 2_I4P <= n) then
+            if (tokens(i + 1_I4P)%kind /= TOKEN_COMMA .and. tokens(i + 2_I4P)%kind /= TOKEN_COMMA) then
+               if (tokens(i + 1_I4P)%kind == TOKEN_STRING .or. &
+                   (tokens(i + 1_I4P)%text /= 'length'   .and. tokens(i + 1_I4P)%text /= 'step'    .and. &
+                    tokens(i + 1_I4P)%text /= 'seed'     .and. tokens(i + 1_I4P)%text /= 'contrast' .and. &
+                    tokens(i + 1_I4P)%text /= 'color'    .and. tokens(i + 1_I4P)%text /= 'palette' .and. &
+                    tokens(i + 1_I4P)%text /= 'ghosts'   .and. tokens(i + 1_I4P)%text /= 'null'    .and. &
+                    tokens(i + 1_I4P)%text /= 'field'    .and. tokens(i + 1_I4P)%text /= 'slice'   .and. &
+                    tokens(i + 1_I4P)%text /= 'mirror'   .and. tokens(i + 1_I4P)%text /= 'points')) then
+                  self%lic_u = tokens(i + 1_I4P)%text
+                  if (tokens(i + 1_I4P)%kind /= TOKEN_STRING) then
+                     call symbols%string_of(self%lic_u, word, found)
+                     if (found) self%lic_u = word
+                  endif
+                  self%lic_v = tokens(i + 2_I4P)%text
+                  if (tokens(i + 2_I4P)%kind /= TOKEN_STRING) then
+                     call symbols%string_of(self%lic_v, word, found)
+                     if (found) self%lic_v = word
+                  endif
+                  self%field = trim(self%lic_u)//','//trim(self%lic_v)
+                  i = i + 2_I4P
+               endif
+            endif
+         endif
+         do while (i < n)
+            if (tokens(i + 1_I4P)%kind == TOKEN_COMMA .or. tokens(i + 1_I4P)%kind == TOKEN_STRING) exit
+            select case (tokens(i + 1_I4P)%text)
+            case ('length')
+               if (i + 2_I4P > n) then
+                  call fail('mesh: lic length needs a positive integer', iostat, iomsg) ; return
+               endif
+               i = i + 2_I4P
+               call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+               if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 1.0_R8P) then
+                  call fail('mesh: lic length needs a positive integer', iostat, iomsg) ; return
+               endif
+               self%lic_length = nint(v(1), I4P)
+            case ('step')
+               if (i + 2_I4P > n) then
+                  call fail('mesh: lic step needs a positive number', iostat, iomsg) ; return
+               endif
+               i = i + 2_I4P
+               call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+               if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) <= 0.0_R8P) then
+                  call fail('mesh: lic step needs a positive number', iostat, iomsg) ; return
+               endif
+               self%lic_step = v(1)
+            case ('seed')
+               if (i + 2_I4P > n) then
+                  call fail('mesh: lic seed needs an integer', iostat, iomsg) ; return
+               endif
+               i = i + 2_I4P
+               call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+               if (iostat /= 0_I4P .or. size(v) /= 1) then
+                  call fail('mesh: lic seed needs an integer', iostat, iomsg) ; return
+               endif
+               self%lic_seed = nint(v(1), I8P)
+            case ('contrast')
+               if (i + 2_I4P > n) then
+                  call fail('mesh: lic contrast needs a number >= 0', iostat, iomsg) ; return
+               endif
+               i = i + 2_I4P
+               call numbers(tokens(i)%text, v, listed, symbols, host, iostat, iomsg)
+               if (iostat /= 0_I4P .or. size(v) /= 1 .or. v(1) < 0.0_R8P) then
+                  call fail('mesh: lic contrast needs a number >= 0', iostat, iomsg) ; return
+               endif
+               self%lic_contrast = v(1)
+            case ('color')
+               if (i + 2_I4P > n) then
+                  call fail('mesh: lic color needs a scalar expression', iostat, iomsg) ; return
+               endif
+               i = i + 2_I4P
+               self%lic_color = tokens(i)%text
+               if (tokens(i)%kind /= TOKEN_STRING) then
+                  call symbols%string_of(self%lic_color, word, found)
+                  if (found) self%lic_color = word
+               endif
+            case ('palette')
+               if (i + 2_I4P > n) then
+                  call fail('mesh: lic palette needs a palette name', iostat, iomsg) ; return
+               endif
+               i = i + 2_I4P
+               value = tokens(i)%text
+               if (tokens(i)%kind /= TOKEN_STRING) then
+                  call symbols%string_of(value, word, found)
+                  if (found) value = word
+               endif
+               self%lic_palette = trim(value)
+            case default
+               exit
+            endselect
+         enddo
+         i = i + 1_I4P
+         cycle
+      endif
       if (word == 'streamlines') then
          self%show = SHOW_STREAM
          do while (i < n)
@@ -847,6 +962,11 @@ contains
       if (iostat /= 0_I4P) iomsg = self%file//': '//iomsg
       return
    endif
+   if (self%show == SHOW_LIC) then
+      call read_lic(self, mesh, symbols, host, degrees, vtk_source, iostat, iomsg)
+      if (iostat /= 0_I4P) iomsg = self%file//': '//iomsg
+      return
+   endif
    call expression%compile(self%field, mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
    if (iostat /= 0_I4P) then
       iomsg = self%file//': field '//self%field//': '//iomsg
@@ -925,6 +1045,12 @@ contains
       spec = '4:5'
    case (SHOW_CONTOUR, SHOW_STREAM)
       spec = '1:2'
+   case (SHOW_LIC)
+      if (len_trim(self%lic_color) > 0) then
+         spec = '1:2:3:4:5'
+      else
+         spec = '1:2:3'
+      endif
    case default
       if (self%optical == OPT_SCHLIER .and. trim(self%opt_mode) == 'rainbow') then
          spec = '1:2:3:4:5'
@@ -942,6 +1068,12 @@ contains
    style = 'lines'
    if (self%show == SHOW_SLICE) then
       if (self%optical == OPT_SCHLIER .and. trim(self%opt_mode) == 'rainbow') then
+         style = 'rgbimage'
+      else
+         style = 'image'
+      endif
+   elseif (self%show == SHOW_LIC) then
+      if (len_trim(self%lic_color) > 0) then
          style = 'rgbimage'
       else
          style = 'image'
@@ -1320,6 +1452,98 @@ contains
    self%one_sided = ex_u%one_sided .or. ex_v%one_sided
    endsubroutine read_streamlines
 
+   subroutine read_lic(self, mesh, symbols, host, degrees, vtk_source, iostat, iomsg)
+   !< Slice a 2-component velocity expression `(u, v)` and compute grayscale Fast-LIC or RGB Color-LIC rows.
+   class(mesh_item),              intent(inout) :: self
+   type(mesh_object),             intent(inout) :: mesh
+   type(symbols_object),          intent(in)    :: symbols
+   class(expression_host),        intent(inout) :: host
+   logical,                       intent(in)    :: degrees
+   logical,                       intent(in)    :: vtk_source
+   integer(I4P),                  intent(out)   :: iostat
+   character(len=:), allocatable, intent(out)   :: iomsg
+   type(field_expression)                       :: ex_u, ex_v, ex_c
+   type(mesh_plane)                             :: pu, pv, pc
+   real(R8P), allocatable                       :: lic_img(:,:), rgb(:,:,:)
+   integer(I4P)                                 :: sep, lvl, k, pts
+   logical                                      :: has_color
+   character(len=:), allocatable                :: u_str, v_str
+
+   iostat = 0_I4P ; iomsg = ''
+   if (len_trim(self%lic_u) > 0 .and. len_trim(self%lic_v) > 0) then
+      u_str = trim(self%lic_u) ; v_str = trim(self%lic_v)
+   else
+      sep = 0_I4P ; lvl = 0_I4P
+      do k = 1_I4P, len(self%field, kind=I4P)
+         if (self%field(k:k) == '(') lvl = lvl + 1_I4P
+         if (self%field(k:k) == ')') lvl = lvl - 1_I4P
+         if (self%field(k:k) == ',' .and. lvl == 0_I4P) then
+            sep = k ; exit
+         endif
+      enddo
+      if (sep <= 1_I4P .or. sep >= len(self%field, kind=I4P)) then
+         call fail('mesh: lic requires two velocity expressions: lic "u" "v" or field "u,v" lic', iostat, iomsg)
+         return
+      endif
+      u_str = trim(adjustl(self%field(1:sep - 1_I4P)))
+      v_str = trim(adjustl(self%field(sep + 1_I4P:)))
+   endif
+   has_color = (len_trim(self%lic_color) > 0)
+   call ex_u%compile(u_str, mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
+   if (iostat /= 0_I4P) return
+   call ex_v%compile(v_str, mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
+   if (iostat /= 0_I4P) return
+   if (has_color) then
+      call ex_c%compile(trim(self%lic_color), mesh, iostat, iomsg, symbols=symbols, degrees=degrees)
+      if (iostat /= 0_I4P) return
+   endif
+
+   pts = self%points ; if (pts == 0_I4P) pts = 512_I4P
+   if (pts > MOST_PLANE) then
+      call fail('mesh: points: at most '//int_str(int(MOST_PLANE, I8P))//' along an axis of a plane', iostat, iomsg)
+      return
+   endif
+   if (self%normal > 0_I4P) then
+      call pu%plan(mesh, self%normal, self%position, pts, iostat, iomsg)
+      if (iostat == 0_I4P) call pv%plan(mesh, self%normal, self%position, pts, iostat, iomsg)
+      if (iostat == 0_I4P .and. has_color) call pc%plan(mesh, self%normal, self%position, pts, iostat, iomsg)
+   else
+      call pu%plan(mesh, points=pts, iostat=iostat, iomsg=iomsg)
+      if (iostat == 0_I4P) call pv%plan(mesh, points=pts, iostat=iostat, iomsg=iomsg)
+      if (iostat == 0_I4P .and. has_color) call pc%plan(mesh, points=pts, iostat=iostat, iomsg=iomsg)
+   endif
+   if (iostat /= 0_I4P) return
+   if (.not. vtk_source) then
+      call self%checkpoint%load(mesh, ex_u%needs(), pu%cut, iostat, iomsg)
+      if (iostat == 0_I4P) call self%checkpoint%load(mesh, ex_v%needs(), pv%cut, iostat, iomsg)
+      if (iostat == 0_I4P .and. has_color) call self%checkpoint%load(mesh, ex_c%needs(), pc%cut, iostat, iomsg)
+   endif
+   if (iostat == 0_I4P) call paint_plane(mesh, ex_u, pu, iostat, iomsg, host)
+   if (iostat == 0_I4P) call paint_plane(mesh, ex_v, pv, iostat, iomsg, host)
+   if (iostat == 0_I4P .and. has_color) call paint_plane(mesh, ex_c, pc, iostat, iomsg, host)
+   if (iostat /= 0_I4P) return
+
+   do k = 1_I4P, self%nmirrors
+      call pu%mirror(self%mirror_axes(k), self%mirror_odd(k), iostat, iomsg)
+      if (iostat == 0_I4P) call pv%mirror(self%mirror_axes(k), self%mirror_odd(k), iostat, iomsg)
+      if (iostat == 0_I4P .and. has_color) call pc%mirror(self%mirror_axes(k), self%mirror_odd(k), iostat, iomsg)
+      if (iostat /= 0_I4P) return
+   enddo
+
+   call lic_2d(pu%values, pv%values, lic_img, length=self%lic_length, step=self%lic_step, &
+               seed=self%lic_seed, contrast=self%lic_contrast, dx=pu%spacing(1), dy=pu%spacing(2))
+   if (has_color) then
+      call color_lic(lic_img, pc%values, rgb, palette=trim(self%lic_palette))
+      call plane_rgb_rows(pu, rgb(1, :, :), rgb(2, :, :), rgb(3, :, :), self%rows)
+   else
+      call move_alloc(lic_img, pu%values)
+      call plane_rows(pu, self%rows)
+   endif
+   self%block = pu%n(1)
+   self%one_sided = ex_u%one_sided .or. ex_v%one_sided
+   if (has_color) self%one_sided = self%one_sided .or. ex_c%one_sided
+   endsubroutine read_lic
+
    subroutine read_unstructured(self, symbols, degrees, iostat, iomsg)
    !< Read an unstructured VTK (`.vtu`, `.pvtu`, `.vtkhdf` UnstructuredGrid, `.vtm`, `.pvd`) file and build rows.
    class(mesh_item),              intent(inout) :: self    !< Mesh plot item.
@@ -1407,6 +1631,65 @@ contains
          endif
       enddo
       self%block = 0_I4P
+      return
+   endif
+
+   if (self%show == SHOW_LIC) then
+      block
+         type(mesh_plane)       :: pc
+         real(R8P), allocatable :: lic_img(:,:), rgb(:,:,:)
+         logical                :: has_color
+         if (len_trim(self%lic_u) > 0 .and. len_trim(self%lic_v) > 0) then
+            u_str = trim(self%lic_u) ; v_str = trim(self%lic_v)
+         else
+            sep = 0_I4P ; lvl = 0_I4P
+            do k = 1_I4P, len(self%field, kind=I4P)
+               if (self%field(k:k) == '(') lvl = lvl + 1_I4P
+               if (self%field(k:k) == ')') lvl = lvl - 1_I4P
+               if (self%field(k:k) == ',' .and. lvl == 0_I4P) then
+                  sep = k ; exit
+               endif
+            enddo
+            if (sep <= 1_I4P .or. sep >= len(self%field, kind=I4P)) then
+               call fail('mesh: lic requires two velocity expressions: lic "u" "v" or field "u,v" lic', iostat, iomsg)
+               return
+            endif
+            u_str = trim(adjustl(self%field(1:sep - 1_I4P)))
+            v_str = trim(adjustl(self%field(sep + 1_I4P:)))
+         endif
+         has_color = (len_trim(self%lic_color) > 0)
+         points = self%points ; if (points <= 0_I4P) points = 256_I4P
+         if (self%normal > 0_I4P) then
+            call slice_unstructured(umesh, u_str, pu, normal=self%normal, position=self%position, points=points, &
+                                    iostat=iostat, iomsg=iomsg, symbols=symbols, degrees=degrees)
+            if (iostat == 0_I4P) call slice_unstructured(umesh, v_str, pv, normal=self%normal, position=self%position, &
+                                                         points=points, iostat=iostat, iomsg=iomsg, symbols=symbols, &
+                                                         degrees=degrees)
+            if (iostat == 0_I4P .and. has_color) call slice_unstructured(umesh, trim(self%lic_color), pc, &
+                                                                         normal=self%normal, position=self%position, &
+                                                                         points=points, iostat=iostat, iomsg=iomsg, &
+                                                                         symbols=symbols, degrees=degrees)
+         else
+            call slice_unstructured(umesh, u_str, pu, points=points, iostat=iostat, iomsg=iomsg, symbols=symbols, &
+                                    degrees=degrees)
+            if (iostat == 0_I4P) call slice_unstructured(umesh, v_str, pv, points=points, iostat=iostat, iomsg=iomsg, &
+                                                         symbols=symbols, degrees=degrees)
+            if (iostat == 0_I4P .and. has_color) call slice_unstructured(umesh, trim(self%lic_color), pc, &
+                                                                         points=points, iostat=iostat, iomsg=iomsg, &
+                                                                         symbols=symbols, degrees=degrees)
+         endif
+         if (iostat /= 0_I4P) return
+         call lic_2d(pu%values, pv%values, lic_img, length=self%lic_length, step=self%lic_step, &
+                     seed=self%lic_seed, contrast=self%lic_contrast, dx=pu%spacing(1), dy=pu%spacing(2))
+         if (has_color) then
+            call color_lic(lic_img, pc%values, rgb, palette=trim(self%lic_palette))
+            call plane_rgb_rows(pu, rgb(1, :, :), rgb(2, :, :), rgb(3, :, :), self%rows)
+         else
+            call move_alloc(lic_img, pu%values)
+            call plane_rows(pu, self%rows)
+         endif
+         self%block = pu%n(1)
+      endblock
       return
    endif
 
