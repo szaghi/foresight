@@ -560,7 +560,7 @@ contains
 
    subroutine add_volume(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
                          cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only, use_fp32, v_range, &
-                         vol_shadows, vol_shadow_strength, scattering_g)
+                         vol_shadows, vol_shadow_strength, scattering_g, amr_level)
    !< Attach a 3D translucent `volume_object` (8-bit `u8` or direct FP32 `v` via `use_fp32=.true.`) for raycasting.
    !< Multiple calls append up to `MAX_VOLUMES` simultaneous overlapping volumes with additive Beer-Lambert mixing.
    class(scene3d_object),          intent(inout)        :: self
@@ -579,6 +579,7 @@ contains
    logical,                        intent(in), optional :: vol_shadows
    real(R8P),                      intent(in), optional :: vol_shadow_strength
    real(R8P),                      intent(in), optional :: scattering_g
+   integer(I4P),                   intent(in), optional :: amr_level
    integer(I4P)                                         :: slot
 
    if (.not. allocated(self%volumes)) allocate(self%volumes(MAX_VOLUMES))
@@ -592,7 +593,7 @@ contains
                                  specular=specular, shininess=shininess, jitter=jitter, cutaway=cutaway, &
                                  cutaway_axis=cutaway_axis, cutaway_angle=cutaway_angle, cutaway_bow_only=cutaway_bow_only, &
                                  use_fp32=use_fp32, v_range=v_range, vol_shadows=vol_shadows, &
-                                 vol_shadow_strength=vol_shadow_strength, scattering_g=scattering_g)
+                                 vol_shadow_strength=vol_shadow_strength, scattering_g=scattering_g, amr_level=amr_level)
    endsubroutine add_volume
 
    subroutine upload_volumes_device(self)

@@ -79,7 +79,20 @@ call viz%free()
 | `mpi_insitu_oblique` | Arbitrary oblique 2D plane | `O(W·H)` `MPI_Reduce` | `<= 1e-12` |
 | `mpi_insitu_optical` | 3D line-of-sight integral + shadowgraph/schlieren/interferogram | `O(W·H)` `MPI_SUM` | `<= 1e-12` |
 | `mpi_insitu_slice_adam_device` | Direct GPU/CPU slice on ADAM `q_gpu(nb, ...)` (`VAR`, `GRAD`, `LAPL`, `VMAG`) | `O(W·H)` `MPI_Reduce` (zero 3D D2H) | Exact FP32 |
-| `mpi_insitu_render3d` | Sort-last 3D opaque Z-buffer + visibility-ordered volume Porter-Duff merge | `O(log P)` tree, `O(W·H)` per rank | `0` byte diff (opaque), `<= 1/255` (volume) |
+| `mpi_insitu_render3d` | Sort-last 3D opaque Z-buffer + disjoint tree or overlapping/nested-AMR slab Beer–Lambert volume compositing | `O(log P)` tree (disjoint) or `O(W·H)` slab `MPI_SUM` (overlapping/AMR) | `0` byte diff (opaque), `100% <= 1/255` (disjoint, overlapping & AMR) |
+
+### Overlapping Sub-Volumes and Nested AMR (`amr_level`)
+
+When MPI ranks own overlapping 3D domains (interleaved oblique partitions, multi-field plumes) or nested fine-in-coarse
+AMR hierarchies, tag refined blocks with `amr_level` in `add_volume(..., amr_level=L)` (`0` = coarsest):
+
+- `mpi_insitu_render3d` exchanges every rank's volume AABB, view-depth span $[z_{\min}, z_{\max}]$, and `amr_level` via `MPI_Allgather`.
+- **Disjoint fast path:** when rank depth intervals do not overlap and `max(amr_level) == 0`, it runs the single-pass $O(\log P)$ binary-tree Porter–Duff merge with zero overhead.
+- **Overlapping & nested-AMR path:** when depth intervals overlap or `amr_level > 0`, it partitions the view-depth span into slabs, excludes higher-`amr_level` bounding boxes from coarser ranks (eliminating double-counted optical depth), and sums Beer–Lambert optical depth and emission weight ($\tau_{\text{tot}} = \sum_r \tau_r$) across ranks per slab.
+
+<<< @/examples/snippets/cb_insitu_amr_composite-amr.f90{fortran}
+
+<Plot name="cb_insitu_amr_composite" png :width="800" :height="560" caption="2-level nested AMR volume (coarse level-0 outer shock with automatic fine-box masking + fine level-1 core) combined with an overlapping Beer-Lambert plume" />
 
 ### GPU-Aware MPI Environment Toggle
 

@@ -84,6 +84,7 @@ type :: volume_render_item
    logical                         :: vol_shadows         = .false.  !< Enable 3D key-light transmittance grid `t_light`.
    real(R4P)                       :: vol_shadow_strength = 0.75_R4P !< Volumetric shadow attenuation strength (`0..1`).
    real(R4P)                       :: scattering_g        = 0.0_R4P  !< Henyey-Greenstein asymmetry `g` in `(-0.95, 0.95)`.
+   integer(I4P)                    :: amr_level           = 0_I4P    !< AMR refinement level (`0`=coarsest; finer masks coarser).
    integer(I4P)                    :: tlx = 0_I4P, tly = 0_I4P, tlz = 0_I4P
    real(R4P),          allocatable :: t_light(:,:,:)        !< Precomputed 3D key-light transmittance `(tlx, tly, tlz)`.
    logical                         :: has_t_light = .false. !< True when `t_light` (or `t_light_dev`) is up-to-date.
@@ -367,7 +368,7 @@ contains
 
    subroutine setup(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
                     cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only, use_fp32, v_range, &
-                    vol_shadows, vol_shadow_strength, scattering_g)
+                    vol_shadows, vol_shadow_strength, scattering_g, amr_level)
    !< Load `vol` (`v32` in continuous FP32 when `use_fp32=.true.` or `v_range` is present; else `u8` or linearly
    !< quantized `v`), attach `tf`, and build 8x8x8 brick min/max acceleration grids.
    class(volume_render_item),      intent(inout)        :: self
@@ -386,6 +387,7 @@ contains
    logical,                        intent(in), optional :: vol_shadows
    real(R8P),                      intent(in), optional :: vol_shadow_strength
    real(R8P),                      intent(in), optional :: scattering_g
+   integer(I4P),                   intent(in), optional :: amr_level
    integer(I4P)                                         :: nx, ny, nz, bx, by, bz, i0, i1, j0, j1, k0, k1, i, j, k, mx, v8
    real(R4P)                                            :: vmin, vmax, inv_v, mn_f, mx_f, fv
    logical                                              :: want_fp32
@@ -476,6 +478,8 @@ contains
    if (present(vol_shadow_strength)) self%vol_shadow_strength = real(min(max(vol_shadow_strength, 0.0_R8P), 1.0_R8P), R4P)
    self%scattering_g = 0.0_R4P
    if (present(scattering_g)) self%scattering_g = real(min(max(scattering_g, -0.95_R8P), 0.95_R8P), R4P)
+   self%amr_level = 0_I4P
+   if (present(amr_level)) self%amr_level = max(amr_level, 0_I4P)
    if (self%vol_shadows) then
       self%tlx = min(nx, TLIGHT_MAX) ; self%tly = min(ny, TLIGHT_MAX) ; self%tlz = min(nz, TLIGHT_MAX)
    else
@@ -1275,28 +1279,35 @@ contains
    endsubroutine raycast_volume_composite
 
    pure subroutine raycast_volume_ray(vol, ro, rd, px, py, t_from, t_to, lkey_w, cam_az, cos_cut, cut_a1, cut_a2, &
-                                      acc_r, acc_g, acc_b, acc_a)
+                                      acc_r, acc_g, acc_b, acc_a, exclude_lo, exclude_hi)
    !< March one ray `(ro, rd)` across the volume interval `[t_from, t_to]`, accumulating front-to-back into `(acc_r,g,b,a)`.
-   !< Used by `foresight_render3d` to depth-interleave direct volume raycasting with translucent triangle shells.
-   type(volume_render_item), intent(in)    :: vol
-   real(R4P),                intent(in)    :: ro(3), rd(3), t_from, t_to, lkey_w(3), cam_az(2), cos_cut
-   integer(I4P),             intent(in)    :: px, py, cut_a1, cut_a2
-   real(R4P),                intent(inout) :: acc_r, acc_g, acc_b, acc_a
-   real(R4P)                               :: inv_rd(3), t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, t_st, t_ed
-   real(R4P)                               :: vlo(3), vhi(3), vsp(3), inv_sp(3), bsize_w(3), step_w
-   real(R4P)                               :: jit_f, t, t_next, dt, p(3), fx, fy, fz, blo_w(3), bhi_w(3)
-   real(R4P)                               :: b_ex_x, b_ex_y, b_ex_z, t_skip, tx, ty, tz
-   real(R4P)                               :: s000, s100, s010, s110, s001, s101, s011, s111, sval, u_lut, tf_w, sig, alpha_s
-   real(R4P)                               :: c_s(3), gx, gy, gz, g2, inv_g, ndl, hvec(3), ndh, shade_f, spec_f
-   real(R4P)                               :: u_c, v_c, r_uv, one_ma
-   integer(I4P)                            :: nx, ny, nz, nbx, nby, nbz, min_vis, nsteps, st, bx, by, bz
-   integer(I4P)                            :: i0, j0, k0, i1, j1, k1, lut_i, lut_i1, ic, jc, kc, im, ip, jm, jp, km, kp, hval
-   integer(I8P)                            :: h64
-   logical                                 :: do_cut, cut_bow, is_fp32, do_vshad, use_hg, did_sh
-   real(R4P)                               :: t_l, hg_w, cos_sc, denom_hg, sh_str, scat_g, lit_vis, lit_dir
+   !< Optional `exclude_lo(3, ne), exclude_hi(3, ne)` masks out finer-level AMR sub-volumes so coarse ranks do not double-count.
+   type(volume_render_item), intent(in)           :: vol
+   real(R4P),                intent(in)           :: ro(3), rd(3), t_from, t_to, lkey_w(3), cam_az(2), cos_cut
+   integer(I4P),             intent(in)           :: px, py, cut_a1, cut_a2
+   real(R4P),                intent(inout)        :: acc_r, acc_g, acc_b, acc_a
+   real(R4P),                intent(in), optional :: exclude_lo(:,:), exclude_hi(:,:)
+   real(R4P)                                      :: inv_rd(3), t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, t_st, t_ed
+   real(R4P)                                      :: vlo(3), vhi(3), vsp(3), inv_sp(3), bsize_w(3), step_w
+   real(R4P)                                      :: jit_f, t, t_next, dt, p(3), fx, fy, fz, blo_w(3), bhi_w(3)
+   real(R4P)                                      :: b_ex_x, b_ex_y, b_ex_z, t_skip, tx, ty, tz
+   real(R4P)                                      :: s000, s100, s010, s110, s001, s101, s011, s111, sval, u_lut, tf_w, sig, alpha_s
+   real(R4P)                                      :: c_s(3), gx, gy, gz, g2, inv_g, ndl, hvec(3), ndh, shade_f, spec_f
+   real(R4P)                                      :: u_c, v_c, r_uv, one_ma
+   real(R4P)                                      :: e0x, e1x, e0y, e1y, e0z, e1z, te_in, te_out
+   integer(I4P)                                   :: nx, ny, nz, nbx, nby, nbz, min_vis, nsteps, st, bx, by, bz
+   integer(I4P)                                   :: i0, j0, k0, i1, j1, k1, lut_i, lut_i1, ic, jc, kc, im, ip, jm, jp, km, kp, hval
+   integer(I4P)                                   :: n_excl, ie
+   integer(I8P)                                   :: h64
+   logical                                        :: do_cut, cut_bow, is_fp32, do_vshad, use_hg, did_sh, masked
+   real(R4P)                                      :: t_l, hg_w, cos_sc, denom_hg, sh_str, scat_g, lit_vis, lit_dir
 
    if (.not. vol%active .or. vol%tf%min_visible_u8 > 255_I4P .or. acc_a >= 0.995_R4P) return
    if (t_to <= t_from + 1.0e-6_R4P) return
+   n_excl = 0_I4P
+   if (present(exclude_lo) .and. present(exclude_hi)) then
+      n_excl = min(size(exclude_lo, 2, kind=I4P), size(exclude_hi, 2, kind=I4P))
+   endif
 
    nx = vol%nx ; ny = vol%ny ; nz = vol%nz
    nbx = vol%nbx ; nby = vol%nby ; nbz = vol%nbz
@@ -1368,6 +1379,42 @@ contains
          t_next = min(t + jit_f * step_w, t_ed)
       else
          t_next = min(t + step_w, t_ed)
+      endif
+      if (n_excl > 0_I4P) then
+         masked = .false.
+         do ie = 1_I4P, n_excl
+            if (abs(rd(1)) > 1.0e-12_R4P) then
+               e0x = (exclude_lo(1, ie) - ro(1)) * inv_rd(1) ; e1x = (exclude_hi(1, ie) - ro(1)) * inv_rd(1)
+            elseif (ro(1) < exclude_lo(1, ie) .or. ro(1) > exclude_hi(1, ie)) then
+               cycle
+            else
+               e0x = -Z_INF ; e1x = Z_INF
+            endif
+            if (abs(rd(2)) > 1.0e-12_R4P) then
+               e0y = (exclude_lo(2, ie) - ro(2)) * inv_rd(2) ; e1y = (exclude_hi(2, ie) - ro(2)) * inv_rd(2)
+            elseif (ro(2) < exclude_lo(2, ie) .or. ro(2) > exclude_hi(2, ie)) then
+               cycle
+            else
+               e0y = -Z_INF ; e1y = Z_INF
+            endif
+            if (abs(rd(3)) > 1.0e-12_R4P) then
+               e0z = (exclude_lo(3, ie) - ro(3)) * inv_rd(3) ; e1z = (exclude_hi(3, ie) - ro(3)) * inv_rd(3)
+            elseif (ro(3) < exclude_lo(3, ie) .or. ro(3) > exclude_hi(3, ie)) then
+               cycle
+            else
+               e0z = -Z_INF ; e1z = Z_INF
+            endif
+            te_in  = max(min(e0x, e1x), max(min(e0y, e1y), min(e0z, e1z)))
+            te_out = min(max(e0x, e1x), min(max(e0y, e1y), max(e0z, e1z)))
+            if (te_out <= te_in + 1.0e-6_R4P) cycle
+            if (t >= te_in - 1.0e-6_R4P .and. t < te_out - 1.0e-6_R4P) then
+               t = min(te_out, t_ed)
+               masked = .true. ; exit
+            elseif (t < te_in .and. t_next > te_in) then
+               t_next = te_in
+            endif
+         enddo
+         if (masked) cycle
       endif
       dt = t_next - t
       if (dt <= 1.0e-7_R4P) exit
@@ -1614,6 +1661,9 @@ contains
                                                    use_gpu=run_gpu, sync_host=.true.)
       endif
    enddo
+   do m = 1_I4P, n_act
+      if (vols(act_idx(m))%amr_level > 0_I4P) run_gpu = .false.
+   enddo
 
    if (run_gpu) then
       call gpu_init()
@@ -1844,16 +1894,17 @@ contains
    endsubroutine raycast_multivolume_composite
 
    subroutine raycast_multivolume_ray(vols, n_vols, ro, rd, px, py, t_from, t_to, lkey_w, cpos, &
-                                      acc_r, acc_g, acc_b, acc_a)
+                                      acc_r, acc_g, acc_b, acc_a, exclude_lo, exclude_hi)
    !< Integrate `n_vols` simultaneous volumes along a single ray over `[t_from, t_to]` with additive Beer-Lambert
-   !< extinction (`sigma_tot = sum_m sigma_m`) and extinction-weighted color mixing.
-   type(volume_render_item), intent(in)    :: vols(:)
-   integer(I4P),             intent(in)    :: n_vols
-   real(R4P),                intent(in)    :: ro(3), rd(3), t_from, t_to, lkey_w(3), cpos(3)
-   integer(I4P),             intent(in)    :: px, py
-   real(R4P),                intent(inout) :: acc_r, acc_g, acc_b, acc_a
+   !< extinction (`sigma_tot = sum_m sigma_m`), extinction-weighted color mixing, and optional AMR coarse-masking.
+   type(volume_render_item), intent(in)           :: vols(:)
+   integer(I4P),             intent(in)           :: n_vols
+   real(R4P),                intent(in)           :: ro(3), rd(3), t_from, t_to, lkey_w(3), cpos(3)
+   integer(I4P),             intent(in)           :: px, py
+   real(R4P),                intent(inout)        :: acc_r, acc_g, acc_b, acc_a
+   real(R4P),                intent(in), optional :: exclude_lo(:,:), exclude_hi(:,:)
 
-   integer(I4P) :: act_idx(MAX_VOLUMES), ca1_a(MAX_VOLUMES), ca2_a(MAX_VOLUMES), n_act, iv, m
+   integer(I4P) :: act_idx(MAX_VOLUMES), ca1_a(MAX_VOLUMES), ca2_a(MAX_VOLUMES), n_act, iv, m, m2, jv, n_excl, ie
    real(R4P)    :: cam_az_a(2, MAX_VOLUMES), cos_cut_a(MAX_VOLUMES), bsw_a(3, MAX_VOLUMES)
    real(R4P)    :: ulo(3), uhi(3), inv_rd(3), step_w, r_uv, jit_f
    real(R4P)    :: t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, t_st, t_ed, t, t_next, dt, t_skip_min, t_skip_m
@@ -1865,10 +1916,14 @@ contains
    integer(I4P) :: nx, ny, nz, nbx, nby, nbz, min_vis, nsteps, st, bx, by, bz
    integer(I4P) :: i0, j0, k0, i1, j1, k1, lut_i, lut_i1, ic, jc, kc, im, ip, jm, jp, km, kp, hval
    integer(I8P) :: h64
-   logical      :: any_jit, any_active, is_fp32, do_cut, cut_bow, do_vshad, use_hg, did_sh
+   logical      :: any_jit, any_active, is_fp32, do_cut, cut_bow, do_vshad, use_hg, did_sh, masked
    real(R4P)    :: t_l, sh_str, sg_m, cos_sc, denom_hg, hg_w, lit_vis, lit_dir
 
    if (acc_a >= 0.995_R4P .or. t_to <= t_from + 1.0e-6_R4P) return
+   n_excl = 0_I4P
+   if (present(exclude_lo) .and. present(exclude_hi)) then
+      n_excl = min(size(exclude_lo, 2, kind=I4P), size(exclude_hi, 2, kind=I4P))
+   endif
 
    n_act = 0_I4P
    ulo = huge(1.0_R4P) ; uhi = -huge(1.0_R4P)
@@ -1981,6 +2036,28 @@ contains
             if (tm_out > tm_in .and. tm_in > t) t_skip_min = min(t_skip_min, tm_in)
             cycle
          endif
+
+         masked = .false.
+         do ie = 1_I4P, n_excl
+            if (p(1) >= exclude_lo(1, ie) .and. p(1) <= exclude_hi(1, ie) .and. &
+                p(2) >= exclude_lo(2, ie) .and. p(2) <= exclude_hi(2, ie) .and. &
+                p(3) >= exclude_lo(3, ie) .and. p(3) <= exclude_hi(3, ie)) then
+               masked = .true. ; exit
+            endif
+         enddo
+         if (.not. masked) then
+            do m2 = 1_I4P, n_act
+               jv = act_idx(m2)
+               if (vols(jv)%amr_level > vols(iv)%amr_level) then
+                  if (p(1) >= vols(jv)%lo(1) .and. p(1) <= vols(jv)%hi(1) .and. &
+                      p(2) >= vols(jv)%lo(2) .and. p(2) <= vols(jv)%hi(2) .and. &
+                      p(3) >= vols(jv)%lo(3) .and. p(3) <= vols(jv)%hi(3)) then
+                     masked = .true. ; exit
+                  endif
+               endif
+            enddo
+         endif
+         if (masked) cycle
 
          fx = (p(1) - vols(iv)%lo(1)) * vols(iv)%inv_sp(1)
          fy = (p(2) - vols(iv)%lo(2)) * vols(iv)%inv_sp(2)

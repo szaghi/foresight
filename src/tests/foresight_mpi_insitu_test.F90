@@ -42,6 +42,9 @@ call check_mpi_slice_and_optical(bridge, nfail)
 call check_mpi_adam_device_slice(bridge, nfail)
 call check_mpi_sort_last_opaque(bridge, nfail)
 call check_mpi_sort_last_volume_and_cadence(bridge, nfail)
+call check_mpi_disjoint_custom_light(bridge, nfail)
+call check_mpi_overlapping_volumes(bridge, nfail)
+call check_mpi_nested_amr(bridge, nfail)
 
 call bridge%free()
 call MPI_Allreduce(nfail, gfail, 1, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
@@ -49,7 +52,7 @@ if (me == 0) then
    if (gfail /= 0_I4P) then
       print '(A,I0,A)', 'foresight_mpi_insitu_test: FAILED (', gfail, ' failures)'
    else
-      print '(A,I0,A)', 'foresight_mpi_insitu_test (np=', nprocs, '): all 6 checks passed.'
+      print '(A,I0,A)', 'foresight_mpi_insitu_test (np=', nprocs, '): all 9 checks passed.'
    endif
 endif
 call MPI_Finalize(ierr)
@@ -453,6 +456,239 @@ contains
    endif
    call sc_loc%free()
    endsubroutine check_mpi_sort_last_volume_and_cadence
+
+   subroutine check_mpi_disjoint_custom_light(bridge, nfail)
+   !< Verify depth-separable disjoint fast path with custom key-light matches serial `<= 1/255`.
+   type(insitu_bridge_object), intent(in)    :: bridge
+   integer(I4P),               intent(inout) :: nfail
+   integer(I4P), parameter :: N = 20_I4P, W = 96_I4P, H = 72_I4P
+   type(volume_object)            :: v_a, v_b
+   type(transfer_function_object) :: tf
+   type(scene3d_object)           :: sc_loc, sc_ser
+   integer(I4P), allocatable      :: rgba_mpi(:,:,:), rgba_ser(:,:,:)
+   real(R8P)                      :: dx, x, y, z, r2
+   integer(I4P)                   :: i, j, k, ios, max_err
+   character(len=:), allocatable  :: msg
+
+   dx = 0.8_R8P / real(N, R8P)
+   call v_a%init(N, N, N, [-0.4_R8P, -0.4_R8P, -1.2_R8P], [dx, dx, dx])
+   call v_b%init(N, N, N, [-0.4_R8P, -0.4_R8P,  0.4_R8P], [dx, dx, dx])
+   do k = 1_I4P, N
+      z = -0.4_R8P + (real(k, R8P) - 0.5_R8P) * dx
+      do j = 1_I4P, N
+         y = -0.4_R8P + (real(j, R8P) - 0.5_R8P) * dx
+         do i = 1_I4P, N
+            x = -0.4_R8P + (real(i, R8P) - 0.5_R8P) * dx
+            r2 = x * x + y * y + z * z
+            v_a%v(i, j, k) = real(exp(-8.0_R8P * r2), R4P)
+            v_b%v(i, j, k) = real(exp(-10.0_R8P * r2), R4P)
+         enddo
+      enddo
+   enddo
+   call tf%init(palette='inferno', unit_distance=0.25_R8P)
+   call tf%set_piecewise([0.0_R8P, 0.1_R8P, 1.0_R8P], [0.0_R8P, 0.0_R8P, 0.45_R8P])
+
+   call sc_loc%init(width=W, height=H, background='#0d1117', ssao=.false., shadows=.false.)
+   call sc_loc%set_camera([0.0_R8P, 0.0_R8P, 3.8_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], &
+                          up=[0.0_R8P, 1.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+   call sc_loc%set_key_light([0.5_R8P, 0.5_R8P, 0.7_R8P])
+   if (bridge%nprocs == 1) then
+      call sc_loc%add_volume(v_a, tf, sample_step=0.5_R8P, shade=.true., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+      call sc_loc%add_volume(v_b, tf, sample_step=0.5_R8P, shade=.true., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+   else
+      if (bridge%rank == 0) call sc_loc%add_volume(v_a, tf, sample_step=0.5_R8P, shade=.true., jitter=.false., &
+                                                   use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+      if (bridge%rank == 1) call sc_loc%add_volume(v_b, tf, sample_step=0.5_R8P, shade=.true., jitter=.false., &
+                                                   use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+   endif
+
+   call mpi_insitu_render3d(bridge, sc_loc, rgba_mpi, ios, msg)
+   if (bridge%is_root()) then
+      call sc_ser%init(width=W, height=H, background='#0d1117', ssao=.false., shadows=.false.)
+      call sc_ser%set_camera([0.0_R8P, 0.0_R8P, 3.8_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], &
+                             up=[0.0_R8P, 1.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+      call sc_ser%set_key_light([0.5_R8P, 0.5_R8P, 0.7_R8P])
+      call sc_ser%add_volume(v_a, tf, sample_step=0.5_R8P, shade=.true., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+      call sc_ser%add_volume(v_b, tf, sample_step=0.5_R8P, shade=.true., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+      call sc_ser%render(rgba_ser, ios, msg)
+      max_err = maxval(abs(rgba_mpi(1:3, :, :) - rgba_ser(1:3, :, :)))
+      if (ios /= 0_I4P .or. max_err > 1_I4P) then
+         print '(A,2I6)', 'FAIL check_mpi_disjoint_custom_light:', ios, max_err
+         nfail = nfail + 1_I4P
+      else
+         print '(A,I0)', '  ok MPI disjoint fast-path + custom light: 100.000% <=1/255 max_err=', max_err
+      endif
+      call sc_ser%free()
+   endif
+   call sc_loc%free()
+   endsubroutine check_mpi_disjoint_custom_light
+
+   subroutine check_mpi_overlapping_volumes(bridge, nfail)
+   !< Verify interleaved overlapping rank volume AABBs at oblique camera angle match serial multi-volume `100% <= 1/255`.
+   type(insitu_bridge_object), intent(in)    :: bridge
+   integer(I4P),               intent(inout) :: nfail
+   integer(I4P), parameter :: N = 24_I4P, W = 96_I4P, H = 72_I4P
+   type(volume_object)            :: v_warm, v_cool
+   type(transfer_function_object) :: tf_warm, tf_cool
+   type(scene3d_object)           :: sc_loc, sc_ser
+   integer(I4P), allocatable      :: rgba_mpi(:,:,:), rgba_ser(:,:,:)
+   real(R8P)                      :: dx, x, y, z, r1, r2
+   integer(I4P)                   :: i, j, k, ios, max_err, n_ok
+   character(len=:), allocatable  :: msg
+
+   dx = 2.0_R8P / real(N, R8P)
+   call v_warm%init(N, N, N, [-1.0_R8P, -1.0_R8P, -1.0_R8P], [dx, dx, dx])
+   call v_cool%init(N, N, N, [-1.0_R8P, -1.0_R8P, -1.0_R8P], [dx, dx, dx])
+   do k = 1_I4P, N
+      z = -1.0_R8P + (real(k, R8P) - 0.5_R8P) * dx
+      do j = 1_I4P, N
+         y = -1.0_R8P + (real(j, R8P) - 0.5_R8P) * dx
+         do i = 1_I4P, N
+            x = -1.0_R8P + (real(i, R8P) - 0.5_R8P) * dx
+            r1 = (x + 0.22_R8P)**2 + y * y + z * z
+            r2 = (x - 0.22_R8P)**2 + y * y + z * z
+            v_warm%v(i, j, k) = real(exp(-3.5_R8P * r1), R4P)
+            v_cool%v(i, j, k) = real(exp(-3.5_R8P * r2), R4P)
+         enddo
+      enddo
+   enddo
+   call tf_warm%init(palette='inferno', unit_distance=0.35_R8P)
+   call tf_warm%set_piecewise([0.0_R8P, 0.10_R8P, 1.0_R8P], [0.0_R8P, 0.0_R8P, 0.45_R8P])
+   call tf_cool%init(palette='viridis', unit_distance=0.35_R8P)
+   call tf_cool%set_piecewise([0.0_R8P, 0.10_R8P, 1.0_R8P], [0.0_R8P, 0.0_R8P, 0.45_R8P])
+
+   call sc_loc%init(width=W, height=H, background='#0d1117', ssao=.false., shadows=.false.)
+   call sc_loc%set_camera([2.8_R8P, -2.4_R8P, 1.9_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+   if (bridge%nprocs == 1) then
+      call sc_loc%add_volume(v_warm, tf_warm, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+      call sc_loc%add_volume(v_cool, tf_cool, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+   else
+      ! Place overlapping volumes on distinct ranks (even in reverse rank order at np=4)
+      if (bridge%rank == 0) call sc_loc%add_volume(v_warm, tf_warm, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                                                   use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+      if (bridge%rank == bridge%nprocs - 1) call sc_loc%add_volume(v_cool, tf_cool, sample_step=0.5_R8P, shade=.false., &
+                                                                   jitter=.false., use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+   endif
+
+   call mpi_insitu_render3d(bridge, sc_loc, rgba_mpi, ios, msg)
+   if (bridge%is_root()) then
+      call sc_ser%init(width=W, height=H, background='#0d1117', ssao=.false., shadows=.false.)
+      call sc_ser%set_camera([2.8_R8P, -2.4_R8P, 1.9_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+      call sc_ser%add_volume(v_warm, tf_warm, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+      call sc_ser%add_volume(v_cool, tf_cool, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+      call sc_ser%render(rgba_ser, ios, msg)
+      max_err = maxval(abs(rgba_mpi(1:3, :, :) - rgba_ser(1:3, :, :)))
+      n_ok = count(maxval(abs(rgba_mpi(1:3, :, :) - rgba_ser(1:3, :, :)), dim=1) <= 1_I4P)
+      if (ios /= 0_I4P .or. max_err > 1_I4P) then
+         print '(A,3I6)', 'FAIL check_mpi_overlapping_volumes:', ios, max_err, n_ok
+         nfail = nfail + 1_I4P
+      else
+         print '(A,F7.3,A,I0)', '  ok MPI overlapping rank AABBs (slab Beer-Lambert): <=1/255=', &
+               100.0_R8P * real(n_ok, R8P) / real(W * H, R8P), '% max_err=', max_err
+      endif
+      call sc_ser%free()
+   endif
+   call sc_loc%free()
+   endsubroutine check_mpi_overlapping_volumes
+
+   subroutine check_mpi_nested_amr(bridge, nfail)
+   !< Verify 2-level nested fine-in-coarse AMR (`amr_level=0` coarse + `amr_level=1` fine) masks coarse sub-volume
+   !< without double-counting and matches serial AMR ground truth `100% <= 1/255`.
+   type(insitu_bridge_object), intent(in)    :: bridge
+   integer(I4P),               intent(inout) :: nfail
+   integer(I4P), parameter :: NC = 24_I4P, NF = 24_I4P, W = 96_I4P, H = 72_I4P
+   type(volume_object)            :: v_coarse, v_fine
+   type(transfer_function_object) :: tf
+   type(scene3d_object)           :: sc_loc, sc_ser, sc_nomask
+   integer(I4P), allocatable      :: rgba_mpi(:,:,:), rgba_ser(:,:,:), rgba_dbl(:,:,:)
+   real(R8P)                      :: dxc, dxf, x, y, z, r2
+   integer(I4P)                   :: i, j, k, ios, max_err, dbl_diff, n_ok
+   character(len=:), allocatable  :: msg
+
+   dxc = 2.0_R8P / real(NC, R8P)
+   dxf = 0.9_R8P / real(NF, R8P)
+   call v_coarse%init(NC, NC, NC, [-1.0_R8P, -1.0_R8P, -1.0_R8P], [dxc, dxc, dxc])
+   call v_fine%init(NF, NF, NF, [-0.45_R8P, -0.45_R8P, -0.45_R8P], [dxf, dxf, dxf])
+   do k = 1_I4P, NC
+      z = -1.0_R8P + (real(k, R8P) - 0.5_R8P) * dxc
+      do j = 1_I4P, NC
+         y = -1.0_R8P + (real(j, R8P) - 0.5_R8P) * dxc
+         do i = 1_I4P, NC
+            x = -1.0_R8P + (real(i, R8P) - 0.5_R8P) * dxc
+            r2 = x * x + y * y + z * z
+            v_coarse%v(i, j, k) = real(exp(-2.8_R8P * r2), R4P)
+         enddo
+      enddo
+   enddo
+   do k = 1_I4P, NF
+      z = -0.45_R8P + (real(k, R8P) - 0.5_R8P) * dxf
+      do j = 1_I4P, NF
+         y = -0.45_R8P + (real(j, R8P) - 0.5_R8P) * dxf
+         do i = 1_I4P, NF
+            x = -0.45_R8P + (real(i, R8P) - 0.5_R8P) * dxf
+            r2 = x * x + y * y + z * z
+            v_fine%v(i, j, k) = real(exp(-2.8_R8P * r2), R4P)
+         enddo
+      enddo
+   enddo
+   call tf%init(palette='plasma', unit_distance=0.30_R8P)
+   call tf%set_piecewise([0.0_R8P, 0.12_R8P, 1.0_R8P], [0.0_R8P, 0.0_R8P, 0.55_R8P])
+
+   call sc_loc%init(width=W, height=H, background='#0d1117', ssao=.false., shadows=.false.)
+   call sc_loc%set_camera([2.6_R8P, -2.2_R8P, 1.8_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+   if (bridge%nprocs == 1) then
+      call sc_loc%add_volume(v_coarse, tf, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], amr_level=0_I4P)
+      call sc_loc%add_volume(v_fine,   tf, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], amr_level=1_I4P)
+   else
+      if (bridge%rank == 0) call sc_loc%add_volume(v_coarse, tf, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                                                   use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], amr_level=0_I4P)
+      if (bridge%rank == 1) call sc_loc%add_volume(v_fine,   tf, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                                                   use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], amr_level=1_I4P)
+   endif
+
+   call mpi_insitu_render3d(bridge, sc_loc, rgba_mpi, ios, msg)
+   if (bridge%is_root()) then
+      call sc_ser%init(width=W, height=H, background='#0d1117', ssao=.false., shadows=.false.)
+      call sc_ser%set_camera([2.6_R8P, -2.2_R8P, 1.8_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+      call sc_ser%add_volume(v_coarse, tf, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], amr_level=0_I4P)
+      call sc_ser%add_volume(v_fine,   tf, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                             use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], amr_level=1_I4P)
+      call sc_ser%render(rgba_ser, ios, msg)
+
+      ! Non-vacuous check: verify unmasked double-counting would differ by > 10/255
+      call sc_nomask%init(width=W, height=H, background='#0d1117', ssao=.false., shadows=.false.)
+      call sc_nomask%set_camera([2.6_R8P, -2.2_R8P, 1.8_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+      call sc_nomask%add_volume(v_coarse, tf, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                                use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], amr_level=0_I4P)
+      call sc_nomask%add_volume(v_fine,   tf, sample_step=0.5_R8P, shade=.false., jitter=.false., &
+                                use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], amr_level=0_I4P)
+      call sc_nomask%render(rgba_dbl, ios, msg)
+
+      max_err = maxval(abs(rgba_mpi(1:3, :, :) - rgba_ser(1:3, :, :)))
+      n_ok = count(maxval(abs(rgba_mpi(1:3, :, :) - rgba_ser(1:3, :, :)), dim=1) <= 1_I4P)
+      dbl_diff = maxval(abs(rgba_dbl(1:3, :, :) - rgba_ser(1:3, :, :)))
+      if (ios /= 0_I4P .or. max_err > 1_I4P .or. dbl_diff < 10_I4P) then
+         print '(A,4I6)', 'FAIL check_mpi_nested_amr:', ios, max_err, n_ok, dbl_diff
+         nfail = nfail + 1_I4P
+      else
+         print '(A,F7.3,A,I0,A,I0)', '  ok MPI nested 2-level AMR coarse-masking: <=1/255=', &
+               100.0_R8P * real(n_ok, R8P) / real(W * H, R8P), '% max_err=', max_err, ' unmasked_err=', dbl_diff
+      endif
+      call sc_ser%free() ; call sc_nomask%free()
+   endif
+   call sc_loc%free()
+   endsubroutine check_mpi_nested_amr
 
    pure subroutine fill_analytic_rho(lo, dx, nc, ng, fld)
    real(R8P),    intent(in)  :: lo(3), dx

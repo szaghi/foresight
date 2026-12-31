@@ -565,17 +565,21 @@ contains
 
    real(R4P), parameter :: Z_INF = 1.0e30_R4P
    real(R8P), parameter :: PI_R8 = acos(-1.0_R8P)
+   integer(I4P), parameter :: N_OVERLAP_SUB = 24_I4P
    integer(I4P) :: w, h, rw, rh, px, py, qx, qy, m, iv, cut_a1, cut_a2
-   integer      :: mpi_err, step_p, peer, has_vol, any_vol, r, k, tmp_i, my_pos, front_rank
+   integer(I4P) :: my_level, max_level, n_excl, ie, n_planes, ip, n_slabs, is, n_sub, jsub, n_ov_ranks
+   integer      :: mpi_err, step_p, peer, has_vol, any_vol, r, r2, k, tmp_i, my_pos, front_rank, ci, cj, ck
    real(R4P), allocatable :: lrgb(:,:,:), lzbuf(:,:), rrgb(:,:,:), rzbuf(:,:)
-   real(R4P), allocatable :: vrgba(:,:,:), rvrgba(:,:,:)
-   real(R8P), allocatable :: depths(:)
+   real(R4P), allocatable :: vrgba(:,:,:), rvrgba(:,:,:), slab_loc(:,:,:), slab_sum(:,:,:)
+   real(R4P), allocatable :: excl_lo(:,:), excl_hi(:,:)
+   real(R8P), allocatable :: depths(:), all_meta(:,:), raw_planes(:), planes(:), slab_z0(:), slab_z1(:)
    integer,   allocatable :: order(:)
-   real(R8P) :: lbmin(3), lbmax(3), gbmin(3), gbmax(3), my_depth, vctr(3)
+   real(R8P) :: lbmin(3), lbmax(3), gbmin(3), gbmax(3), my_depth, vctr(3), my_meta(10)
+   real(R8P) :: z_min_r, z_max_r, z_cor, cor(3), z_diag, z_eps, za, zb, z_mid, tmp_r
    real(R4P) :: cpos(3), cr(3), cu(3), cf(3), zn, hw, hh, inv_fy, inv_so
-   real(R4P) :: lkey_w(3), cam_az(2), cos_cut, r_uv, sx, sy, ro(3), rd(3), cos_th, t_op
-   real(R4P) :: acc_r, acc_g, acc_b, acc_a, one_ma, r_a, g_a, b_a
-   logical   :: is_ortho, has_local_bnds
+   real(R4P) :: lkey_w(3), cam_az(2), cos_cut, r_uv, sx, sy, ro(3), rd(3), cos_th, t_op, t_a, t_b
+   real(R4P) :: acc_r, acc_g, acc_b, acc_a, one_ma, r_a, g_a, b_a, tau_r, w_scale, tau_tot, a_slab, c_scale
+   logical   :: is_ortho, has_local_bnds, has_overlap, ov_boxes
    integer   :: has_bnds_i, any_bnds_i
 
    iostat = 0_I4P ; iomsg = ''
@@ -627,7 +631,7 @@ contains
       deallocate(rzbuf, rrgb)
    endif
 
-   ! 3. Optional visibility-ordered sort-last 3D volume raycasting + Porter-Duff binary-tree compositing
+   ! 3. General sort-last 3D volume raycasting: fast disjoint binary-tree merge OR overlapping/AMR Beer-Lambert slabs
    has_vol = 0
    if (allocated(local_scene%volumes)) then
       do iv = 1_I4P, local_scene%n_volumes
@@ -639,147 +643,410 @@ contains
       ! Broadcast global opaque Z-buffer so every rank clips its volume rays against all ranks' opaque geometry
       call MPI_Bcast(lzbuf, int(rw * rh), MPI_REAL, 0, bridge%comm, mpi_err)
 
-      allocate(vrgba(4, rw, rh))
-      vrgba = 0.0_R4P
+      cpos = real(local_scene%camera%position, R4P)
+      cr = real(local_scene%camera%right, R4P)
+      cu = real(local_scene%camera%cam_up, R4P)
+      cf = real(local_scene%camera%forward, R4P)
+      zn = real(local_scene%camera%eff_near, R4P)
+      is_ortho = local_scene%camera%orthographic
+      hw = 0.5_R4P * real(rw, R4P) ; hh = 0.5_R4P * real(rh, R4P)
+      inv_fy = real(tan(0.5_R8P * min(max(local_scene%camera%fov_deg, 1.0_R8P), 170.0_R8P) * PI_R8 / 180.0_R8P) / &
+                    (0.5_R8P * real(rh, R8P)), R4P)
+      inv_so = real(max(local_scene%camera%eff_ortho, 1.0e-12_R8P) / (0.5_R8P * real(rh, R8P)), R4P)
+      if (local_scene%custom_light) then
+         lkey_w = local_scene%custom_light_dir / &
+                  max(sqrt(sum(local_scene%custom_light_dir * local_scene%custom_light_dir)), 1.0e-20_R4P)
+      else
+         lkey_w = 0.42_R4P * cr + 0.55_R4P * cu - 0.72_R4P * cf
+         lkey_w = lkey_w / max(sqrt(sum(lkey_w * lkey_w)), 1.0e-20_R4P)
+      endif
+      cut_a1 = 2_I4P ; cut_a2 = 3_I4P ; cam_az = [1.0_R4P, 0.0_R4P] ; cos_cut = 1.0_R4P
+      if (has_vol > 0 .and. local_scene%n_volumes == 1_I4P) then
+         select case (local_scene%volumes(1)%cutaway_axis)
+         case (1_I4P) ; cut_a1 = 2_I4P ; cut_a2 = 3_I4P
+         case (2_I4P) ; cut_a1 = 1_I4P ; cut_a2 = 3_I4P
+         case default ; cut_a1 = 1_I4P ; cut_a2 = 2_I4P
+         endselect
+         cam_az = [cpos(cut_a1), cpos(cut_a2)]
+         r_uv = sqrt(cam_az(1) * cam_az(1) + cam_az(2) * cam_az(2))
+         if (r_uv > 1.0e-12_R4P) then ; cam_az = cam_az / r_uv ; else ; cam_az = [1.0_R4P, 0.0_R4P] ; endif
+         cos_cut = real(cos(0.5_R8P * real(local_scene%volumes(1)%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
+      endif
+
+      ! Compute local volume AABB, view-depth span [z_min_r, z_max_r], and AMR level
+      my_level = 0_I4P
       if (has_vol > 0) then
          lbmin = huge(1.0_R8P) ; lbmax = -huge(1.0_R8P)
          do iv = 1_I4P, local_scene%n_volumes
             if (local_scene%volumes(iv)%active) then
                lbmin = min(lbmin, real(local_scene%volumes(iv)%lo, R8P))
                lbmax = max(lbmax, real(local_scene%volumes(iv)%hi, R8P))
+               my_level = max(my_level, local_scene%volumes(iv)%amr_level)
             endif
          enddo
          vctr = 0.5_R8P * (lbmin + lbmax)
          my_depth = dot_product(vctr - local_scene%camera%position, local_scene%camera%forward)
-
-         cpos = real(local_scene%camera%position, R4P)
-         cr = real(local_scene%camera%right, R4P)
-         cu = real(local_scene%camera%cam_up, R4P)
-         cf = real(local_scene%camera%forward, R4P)
-         zn = real(local_scene%camera%eff_near, R4P)
-         is_ortho = local_scene%camera%orthographic
-         hw = 0.5_R4P * real(rw, R4P) ; hh = 0.5_R4P * real(rh, R4P)
-         inv_fy = real(tan(0.5_R8P * min(max(local_scene%camera%fov_deg, 1.0_R8P), 170.0_R8P) * PI_R8 / 180.0_R8P) / &
-                       (0.5_R8P * real(rh, R8P)), R4P)
-         inv_so = real(max(local_scene%camera%eff_ortho, 1.0e-12_R8P) / (0.5_R8P * real(rh, R8P)), R4P)
-         lkey_w = 0.42_R4P * cr + 0.55_R4P * cu - 0.72_R4P * cf
-         lkey_w = lkey_w / max(sqrt(sum(lkey_w * lkey_w)), 1.0e-20_R4P)
-         cut_a1 = 2_I4P ; cut_a2 = 3_I4P ; cam_az = [1.0_R4P, 0.0_R4P] ; cos_cut = 1.0_R4P
-         if (local_scene%n_volumes == 1_I4P) then
-            select case (local_scene%volumes(1)%cutaway_axis)
-            case (1_I4P) ; cut_a1 = 2_I4P ; cut_a2 = 3_I4P
-            case (2_I4P) ; cut_a1 = 1_I4P ; cut_a2 = 3_I4P
-            case default ; cut_a1 = 1_I4P ; cut_a2 = 2_I4P
-            endselect
-            cam_az = [cpos(cut_a1), cpos(cut_a2)]
-            r_uv = sqrt(cam_az(1) * cam_az(1) + cam_az(2) * cam_az(2))
-            if (r_uv > 1.0e-12_R4P) then ; cam_az = cam_az / r_uv ; else ; cam_az = [1.0_R4P, 0.0_R4P] ; endif
-            cos_cut = real(cos(0.5_R8P * real(local_scene%volumes(1)%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
-         endif
-
-         !$omp parallel do default(none) &
-         !$omp shared(rw, rh, local_scene, lzbuf, vrgba, cpos, cr, cu, cf, zn, hw, hh, inv_fy, inv_so, is_ortho, &
-         !$omp        lkey_w, cam_az, cos_cut, cut_a1, cut_a2) &
-         !$omp private(px, py, sx, sy, ro, rd, cos_th, t_op, acc_r, acc_g, acc_b, acc_a) schedule(dynamic, 1)
-         do py = 1_I4P, rh
-            sy = hh - (real(py, R4P) - 0.5_R4P)
-            do px = 1_I4P, rw
-               sx = (real(px, R4P) - 0.5_R4P) - hw
-               if (is_ortho) then
-                  ro = cpos + (sx * inv_so) * cr + (sy * inv_so) * cu
-                  rd = cf ; cos_th = 1.0_R4P
-               else
-                  ro = cpos
-                  rd = (sx * inv_fy) * cr + (sy * inv_fy) * cu + cf
-                  cos_th = 1.0_R4P / sqrt(rd(1) * rd(1) + rd(2) * rd(2) + rd(3) * rd(3))
-                  rd = rd * cos_th
-               endif
-               if (lzbuf(px, py) < Z_INF * 0.5_R4P) then
-                  t_op = lzbuf(px, py) / cos_th
-               else
-                  t_op = Z_INF
-               endif
-               acc_r = 0.0_R4P ; acc_g = 0.0_R4P ; acc_b = 0.0_R4P ; acc_a = 0.0_R4P
-               if (local_scene%n_volumes == 1_I4P) then
-                  call raycast_volume_ray(local_scene%volumes(1), ro, rd, px, py, zn, t_op, lkey_w, cam_az, cos_cut, &
-                                          cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
-               else
-                  call raycast_multivolume_ray(local_scene%volumes, local_scene%n_volumes, ro, rd, px, py, zn, t_op, &
-                                               lkey_w, cpos, acc_r, acc_g, acc_b, acc_a)
-               endif
-               vrgba(1, px, py) = acc_r ; vrgba(2, px, py) = acc_g
-               vrgba(3, px, py) = acc_b ; vrgba(4, px, py) = acc_a
+         z_min_r = huge(1.0_R8P) ; z_max_r = -huge(1.0_R8P)
+         do ck = 0, 1
+            do cj = 0, 1
+               do ci = 0, 1
+                  cor(1) = merge(lbmax(1), lbmin(1), ci == 1)
+                  cor(2) = merge(lbmax(2), lbmin(2), cj == 1)
+                  cor(3) = merge(lbmax(3), lbmin(3), ck == 1)
+                  z_cor = dot_product(cor - local_scene%camera%position, local_scene%camera%forward)
+                  z_min_r = min(z_min_r, z_cor)
+                  z_max_r = max(z_max_r, z_cor)
+               enddo
             enddo
          enddo
-         !$omp end parallel do
+         z_min_r = max(z_min_r, real(zn, R8P))
       else
+         lbmin = 0.0_R8P ; lbmax = 0.0_R8P
          my_depth = huge(1.0_R8P)
+         z_min_r = huge(1.0_R8P) ; z_max_r = -huge(1.0_R8P)
       endif
 
-      ! Determine front-to-back visibility order of ranks by sub-volume centroid depth
-      allocate(depths(0:bridge%nprocs - 1), order(0:bridge%nprocs - 1))
-      call MPI_Allgather(my_depth, 1, MPI_DOUBLE_PRECISION, depths, 1, MPI_DOUBLE_PRECISION, bridge%comm, mpi_err)
+      my_meta(1:3) = lbmin ; my_meta(4:6) = lbmax
+      my_meta(7)   = z_min_r ; my_meta(8) = z_max_r
+      my_meta(9)   = real(my_level, R8P) ; my_meta(10) = real(has_vol, R8P)
+      allocate(all_meta(10, 0:bridge%nprocs - 1))
+      call MPI_Allgather(my_meta, 10, MPI_DOUBLE_PRECISION, all_meta, 10, MPI_DOUBLE_PRECISION, bridge%comm, mpi_err)
+
+      ! Build AMR fine-box exclusion list (higher-level intersecting ranks mask coarser ranks)
+      n_excl = 0_I4P
+      max_level = 0_I4P
       do r = 0, bridge%nprocs - 1
-         order(r) = r
+         if (all_meta(10, r) > 0.5_R8P) max_level = max(max_level, nint(all_meta(9, r), I4P))
       enddo
-      ! Insertion sort by ascending depth (tie-break by ascending rank)
-      do r = 1, bridge%nprocs - 1
-         tmp_i = order(r)
-         k = r - 1
-         do while (k >= 0)
-            if (depths(order(k)) > depths(tmp_i) .or. &
-                (depths(order(k)) == depths(tmp_i) .and. order(k) > tmp_i)) then
-               order(k + 1) = order(k)
-               k = k - 1
-            else
-               exit
+      if (has_vol > 0 .and. max_level > my_level) then
+         do r = 0, bridge%nprocs - 1
+            if (r == bridge%rank .or. all_meta(10, r) < 0.5_R8P) cycle
+            if (nint(all_meta(9, r), I4P) > my_level) then
+               ov_boxes = (all_meta(1, r) < lbmax(1) .and. all_meta(4, r) > lbmin(1)) .and. &
+                          (all_meta(2, r) < lbmax(2) .and. all_meta(5, r) > lbmin(2)) .and. &
+                          (all_meta(3, r) < lbmax(3) .and. all_meta(6, r) > lbmin(3))
+               if (ov_boxes) n_excl = n_excl + 1_I4P
             endif
          enddo
-         order(k + 1) = tmp_i
-      enddo
-      my_pos = 0
-      do r = 0, bridge%nprocs - 1
-         if (order(r) == bridge%rank) then ; my_pos = r ; exit ; endif
-      enddo
+         if (n_excl > 0_I4P) then
+            allocate(excl_lo(3, n_excl), excl_hi(3, n_excl))
+            ie = 0_I4P
+            do r = 0, bridge%nprocs - 1
+               if (r == bridge%rank .or. all_meta(10, r) < 0.5_R8P) cycle
+               if (nint(all_meta(9, r), I4P) > my_level) then
+                  ov_boxes = (all_meta(1, r) < lbmax(1) .and. all_meta(4, r) > lbmin(1)) .and. &
+                             (all_meta(2, r) < lbmax(2) .and. all_meta(5, r) > lbmin(2)) .and. &
+                             (all_meta(3, r) < lbmax(3) .and. all_meta(6, r) > lbmin(3))
+                  if (ov_boxes) then
+                     ie = ie + 1_I4P
+                     excl_lo(:, ie) = real(all_meta(1:3, r), R4P)
+                     excl_hi(:, ie) = real(all_meta(4:6, r), R4P)
+                  endif
+               endif
+            enddo
+         endif
+      endif
 
-      ! O(log P) binary-tree front-to-back Porter-Duff OVER compositing in visibility order
+      ! Detect view-depth interval overlap across active ranks
+      za = huge(1.0_R8P) ; zb = -huge(1.0_R8P)
+      do r = 0, bridge%nprocs - 1
+         if (all_meta(10, r) > 0.5_R8P .and. all_meta(8, r) > all_meta(7, r)) then
+            za = min(za, all_meta(7, r)) ; zb = max(zb, all_meta(8, r))
+         endif
+      enddo
+      z_diag = max(zb - za, 1.0e-6_R8P)
+      z_eps = 1.0e-5_R8P * z_diag
+      has_overlap = .false.
       if (bridge%nprocs > 1) then
-         allocate(rvrgba(4, rw, rh))
-         step_p = 1
-         do while (step_p < bridge%nprocs)
-            if (mod(my_pos, 2 * step_p) == 0) then
-               if (my_pos + step_p < bridge%nprocs) then
-                  peer = order(my_pos + step_p)
-                  call MPI_Recv(rvrgba, int(4 * rw * rh), MPI_REAL, peer, 201, bridge%comm, MPI_STATUS_IGNORE, mpi_err)
-                  !$omp parallel do default(none) shared(rw, rh, vrgba, rvrgba) private(px, py, one_ma) schedule(static)
+         do r = 0, bridge%nprocs - 2
+            if (all_meta(10, r) < 0.5_R8P) cycle
+            do r2 = r + 1, bridge%nprocs - 1
+               if (all_meta(10, r2) < 0.5_R8P) cycle
+               if (min(all_meta(8, r), all_meta(8, r2)) > max(all_meta(7, r), all_meta(7, r2)) + z_eps) then
+                  has_overlap = .true. ; exit
+               endif
+            enddo
+            if (has_overlap) exit
+         enddo
+      endif
+
+      allocate(vrgba(4, rw, rh))
+      vrgba = 0.0_R4P
+
+      if (.not. has_overlap .and. max_level == 0_I4P) then
+         ! Fast path: depth-separable rank sub-volumes -> single-pass raycast + O(log P) binary-tree Porter-Duff merge
+         if (has_vol > 0) then
+            !$omp parallel do default(none) &
+            !$omp shared(rw, rh, local_scene, lzbuf, vrgba, cpos, cr, cu, cf, zn, hw, hh, inv_fy, inv_so, is_ortho, &
+            !$omp        lkey_w, cam_az, cos_cut, cut_a1, cut_a2) &
+            !$omp private(px, py, sx, sy, ro, rd, cos_th, t_op, acc_r, acc_g, acc_b, acc_a) schedule(dynamic, 1)
+            do py = 1_I4P, rh
+               sy = hh - (real(py, R4P) - 0.5_R4P)
+               do px = 1_I4P, rw
+                  sx = (real(px, R4P) - 0.5_R4P) - hw
+                  if (is_ortho) then
+                     ro = cpos + (sx * inv_so) * cr + (sy * inv_so) * cu
+                     rd = cf ; cos_th = 1.0_R4P
+                  else
+                     ro = cpos
+                     rd = (sx * inv_fy) * cr + (sy * inv_fy) * cu + cf
+                     cos_th = 1.0_R4P / sqrt(rd(1) * rd(1) + rd(2) * rd(2) + rd(3) * rd(3))
+                     rd = rd * cos_th
+                  endif
+                  if (lzbuf(px, py) < Z_INF * 0.5_R4P) then
+                     t_op = lzbuf(px, py) / cos_th
+                  else
+                     t_op = Z_INF
+                  endif
+                  acc_r = 0.0_R4P ; acc_g = 0.0_R4P ; acc_b = 0.0_R4P ; acc_a = 0.0_R4P
+                  if (local_scene%n_volumes == 1_I4P) then
+                     call raycast_volume_ray(local_scene%volumes(1), ro, rd, px, py, zn, t_op, lkey_w, cam_az, cos_cut, &
+                                             cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+                  else
+                     call raycast_multivolume_ray(local_scene%volumes, local_scene%n_volumes, ro, rd, px, py, zn, t_op, &
+                                                  lkey_w, cpos, acc_r, acc_g, acc_b, acc_a)
+                  endif
+                  vrgba(1, px, py) = acc_r ; vrgba(2, px, py) = acc_g
+                  vrgba(3, px, py) = acc_b ; vrgba(4, px, py) = acc_a
+               enddo
+            enddo
+            !$omp end parallel do
+         endif
+
+         allocate(depths(0:bridge%nprocs - 1), order(0:bridge%nprocs - 1))
+         call MPI_Allgather(my_depth, 1, MPI_DOUBLE_PRECISION, depths, 1, MPI_DOUBLE_PRECISION, bridge%comm, mpi_err)
+         do r = 0, bridge%nprocs - 1
+            order(r) = r
+         enddo
+         do r = 1, bridge%nprocs - 1
+            tmp_i = order(r)
+            k = r - 1
+            do while (k >= 0)
+               if (depths(order(k)) > depths(tmp_i) .or. &
+                   (depths(order(k)) == depths(tmp_i) .and. order(k) > tmp_i)) then
+                  order(k + 1) = order(k)
+                  k = k - 1
+               else
+                  exit
+               endif
+            enddo
+            order(k + 1) = tmp_i
+         enddo
+         my_pos = 0
+         do r = 0, bridge%nprocs - 1
+            if (order(r) == bridge%rank) then ; my_pos = r ; exit ; endif
+         enddo
+
+         if (bridge%nprocs > 1) then
+            allocate(rvrgba(4, rw, rh))
+            step_p = 1
+            do while (step_p < bridge%nprocs)
+               if (mod(my_pos, 2 * step_p) == 0) then
+                  if (my_pos + step_p < bridge%nprocs) then
+                     peer = order(my_pos + step_p)
+                     call MPI_Recv(rvrgba, int(4 * rw * rh), MPI_REAL, peer, 201, bridge%comm, MPI_STATUS_IGNORE, mpi_err)
+                     !$omp parallel do default(none) shared(rw, rh, vrgba, rvrgba) private(px, py, one_ma) schedule(static)
+                     do py = 1_I4P, rh
+                        do px = 1_I4P, rw
+                           one_ma = 1.0_R4P - vrgba(4, px, py)
+                           vrgba(1, px, py) = vrgba(1, px, py) + one_ma * rvrgba(1, px, py)
+                           vrgba(2, px, py) = vrgba(2, px, py) + one_ma * rvrgba(2, px, py)
+                           vrgba(3, px, py) = vrgba(3, px, py) + one_ma * rvrgba(3, px, py)
+                           vrgba(4, px, py) = vrgba(4, px, py) + one_ma * rvrgba(4, px, py)
+                        enddo
+                     enddo
+                     !$omp end parallel do
+                  endif
+               else
+                  peer = order(my_pos - step_p)
+                  call MPI_Send(vrgba, int(4 * rw * rh), MPI_REAL, peer, 201, bridge%comm, mpi_err)
+                  exit
+               endif
+               step_p = step_p * 2
+            enddo
+            deallocate(rvrgba)
+
+            front_rank = order(0)
+            if (front_rank /= 0) then
+               if (bridge%rank == front_rank) then
+                  call MPI_Send(vrgba, int(4 * rw * rh), MPI_REAL, 0, 202, bridge%comm, mpi_err)
+               elseif (bridge%is_root()) then
+                  call MPI_Recv(vrgba, int(4 * rw * rh), MPI_REAL, front_rank, 202, bridge%comm, MPI_STATUS_IGNORE, mpi_err)
+               endif
+            endif
+         endif
+         deallocate(depths, order)
+      else
+         ! General overlapping / nested-AMR path: partition global view-depth span into slabs and combine overlapping
+         ! ranks per slab via order-invariant additive Beer-Lambert optical-depth mixing (tau_tot = sum_r tau_r)
+         allocate(raw_planes(2_I4P * bridge%nprocs))
+         n_planes = 0_I4P
+         do r = 0, bridge%nprocs - 1
+            if (all_meta(10, r) > 0.5_R8P .and. all_meta(8, r) > all_meta(7, r) + z_eps) then
+               n_planes = n_planes + 1_I4P ; raw_planes(n_planes) = all_meta(7, r)
+               n_planes = n_planes + 1_I4P ; raw_planes(n_planes) = all_meta(8, r)
+            endif
+         enddo
+         ! Insertion sort planes ascending
+         do ip = 2_I4P, n_planes
+            tmp_r = raw_planes(ip)
+            k = int(ip) - 1
+            do while (k >= 1)
+               if (raw_planes(k) > tmp_r) then
+                  raw_planes(k + 1) = raw_planes(k) ; k = k - 1
+               else
+                  exit
+               endif
+            enddo
+            raw_planes(k + 1) = tmp_r
+         enddo
+         ! Deduplicate within z_eps
+         allocate(planes(max(n_planes, 1_I4P)))
+         k = 0
+         do ip = 1_I4P, n_planes
+            if (k == 0) then
+               k = 1 ; planes(1) = raw_planes(ip)
+            elseif (raw_planes(ip) > planes(k) + z_eps) then
+               k = k + 1 ; planes(k) = raw_planes(ip)
+            endif
+         enddo
+         n_planes = int(k, I4P)
+
+         ! Count & build final slabs (subdivide intervals where >= 2 ranks overlap in depth)
+         n_slabs = 0_I4P
+         do ip = 1_I4P, n_planes - 1_I4P
+            z_mid = 0.5_R8P * (planes(ip) + planes(ip + 1_I4P))
+            n_ov_ranks = 0_I4P
+            do r = 0, bridge%nprocs - 1
+               if (all_meta(10, r) > 0.5_R8P .and. z_mid > all_meta(7, r) .and. z_mid < all_meta(8, r)) then
+                  n_ov_ranks = n_ov_ranks + 1_I4P
+               endif
+            enddo
+            if (n_ov_ranks == 0_I4P) cycle
+            n_sub = merge(N_OVERLAP_SUB, 1_I4P, n_ov_ranks >= 2_I4P)
+            n_slabs = n_slabs + n_sub
+         enddo
+
+         if (n_slabs > 0_I4P) then
+            allocate(slab_z0(n_slabs), slab_z1(n_slabs))
+            is = 0_I4P
+            do ip = 1_I4P, n_planes - 1_I4P
+               za = planes(ip) ; zb = planes(ip + 1_I4P)
+               z_mid = 0.5_R8P * (za + zb)
+               n_ov_ranks = 0_I4P
+               do r = 0, bridge%nprocs - 1
+                  if (all_meta(10, r) > 0.5_R8P .and. z_mid > all_meta(7, r) .and. z_mid < all_meta(8, r)) then
+                     n_ov_ranks = n_ov_ranks + 1_I4P
+                  endif
+               enddo
+               if (n_ov_ranks == 0_I4P) cycle
+               n_sub = merge(N_OVERLAP_SUB, 1_I4P, n_ov_ranks >= 2_I4P)
+               do jsub = 1_I4P, n_sub
+                  is = is + 1_I4P
+                  slab_z0(is) = za + (zb - za) * real(jsub - 1_I4P, R8P) / real(n_sub, R8P)
+                  slab_z1(is) = za + (zb - za) * real(jsub, R8P) / real(n_sub, R8P)
+               enddo
+            enddo
+
+            allocate(slab_loc(4, rw, rh))
+            if (bridge%is_root()) then
+               allocate(slab_sum(4, rw, rh))
+            else
+               allocate(slab_sum(1, 1, 1))
+            endif
+
+            do is = 1_I4P, n_slabs
+               za = slab_z0(is) ; zb = slab_z1(is)
+               slab_loc = 0.0_R4P
+               if (has_vol > 0 .and. z_max_r > za + z_eps .and. z_min_r < zb - z_eps) then
+                  !$omp parallel do default(none) &
+                  !$omp shared(rw, rh, local_scene, lzbuf, slab_loc, cpos, cr, cu, cf, zn, hw, hh, inv_fy, inv_so, &
+                  !$omp        is_ortho, lkey_w, cam_az, cos_cut, cut_a1, cut_a2, za, zb, n_excl, excl_lo, excl_hi) &
+                  !$omp private(px, py, sx, sy, ro, rd, cos_th, t_op, t_a, t_b, acc_r, acc_g, acc_b, acc_a, tau_r, w_scale) &
+                  !$omp schedule(dynamic, 1)
                   do py = 1_I4P, rh
+                     sy = hh - (real(py, R4P) - 0.5_R4P)
                      do px = 1_I4P, rw
-                        one_ma = 1.0_R4P - vrgba(4, px, py)
-                        vrgba(1, px, py) = vrgba(1, px, py) + one_ma * rvrgba(1, px, py)
-                        vrgba(2, px, py) = vrgba(2, px, py) + one_ma * rvrgba(2, px, py)
-                        vrgba(3, px, py) = vrgba(3, px, py) + one_ma * rvrgba(3, px, py)
-                        vrgba(4, px, py) = vrgba(4, px, py) + one_ma * rvrgba(4, px, py)
+                        sx = (real(px, R4P) - 0.5_R4P) - hw
+                        if (is_ortho) then
+                           ro = cpos + (sx * inv_so) * cr + (sy * inv_so) * cu
+                           rd = cf ; cos_th = 1.0_R4P
+                        else
+                           ro = cpos
+                           rd = (sx * inv_fy) * cr + (sy * inv_fy) * cu + cf
+                           cos_th = 1.0_R4P / sqrt(rd(1) * rd(1) + rd(2) * rd(2) + rd(3) * rd(3))
+                           rd = rd * cos_th
+                        endif
+                        if (lzbuf(px, py) < Z_INF * 0.5_R4P) then
+                           t_op = lzbuf(px, py) / cos_th
+                        else
+                           t_op = Z_INF
+                        endif
+                        t_a = max(real(za, R4P), zn) / cos_th
+                        t_b = min(real(zb, R4P) / cos_th, t_op)
+                        if (t_b <= t_a + 1.0e-6_R4P) cycle
+                        acc_r = 0.0_R4P ; acc_g = 0.0_R4P ; acc_b = 0.0_R4P ; acc_a = 0.0_R4P
+                        if (local_scene%n_volumes == 1_I4P) then
+                           if (n_excl > 0_I4P) then
+                              call raycast_volume_ray(local_scene%volumes(1), ro, rd, px, py, t_a, t_b, lkey_w, &
+                                                      cam_az, cos_cut, cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a, &
+                                                      exclude_lo=excl_lo, exclude_hi=excl_hi)
+                           else
+                              call raycast_volume_ray(local_scene%volumes(1), ro, rd, px, py, t_a, t_b, lkey_w, &
+                                                      cam_az, cos_cut, cut_a1, cut_a2, acc_r, acc_g, acc_b, acc_a)
+                           endif
+                        else
+                           if (n_excl > 0_I4P) then
+                              call raycast_multivolume_ray(local_scene%volumes, local_scene%n_volumes, ro, rd, px, py, &
+                                                           t_a, t_b, lkey_w, cpos, acc_r, acc_g, acc_b, acc_a, &
+                                                           exclude_lo=excl_lo, exclude_hi=excl_hi)
+                           else
+                              call raycast_multivolume_ray(local_scene%volumes, local_scene%n_volumes, ro, rd, px, py, &
+                                                           t_a, t_b, lkey_w, cpos, acc_r, acc_g, acc_b, acc_a)
+                           endif
+                        endif
+                        if (acc_a > 1.0e-7_R4P) then
+                           tau_r = -log(max(1.0_R4P - acc_a, 1.0e-6_R4P))
+                           w_scale = tau_r / acc_a
+                           slab_loc(1, px, py) = acc_r * w_scale
+                           slab_loc(2, px, py) = acc_g * w_scale
+                           slab_loc(3, px, py) = acc_b * w_scale
+                           slab_loc(4, px, py) = tau_r
+                        endif
                      enddo
                   enddo
                   !$omp end parallel do
                endif
-            else
-               peer = order(my_pos - step_p)
-               call MPI_Send(vrgba, int(4 * rw * rh), MPI_REAL, peer, 201, bridge%comm, mpi_err)
-               exit
-            endif
-            step_p = step_p * 2
-         enddo
-         deallocate(rvrgba)
 
-         front_rank = order(0)
-         if (front_rank /= 0) then
-            if (bridge%rank == front_rank) then
-               call MPI_Send(vrgba, int(4 * rw * rh), MPI_REAL, 0, 202, bridge%comm, mpi_err)
-            elseif (bridge%is_root()) then
-               call MPI_Recv(vrgba, int(4 * rw * rh), MPI_REAL, front_rank, 202, bridge%comm, MPI_STATUS_IGNORE, mpi_err)
-            endif
+               if (bridge%nprocs > 1) then
+                  call MPI_Reduce(slab_loc, slab_sum, int(4 * rw * rh), MPI_REAL, MPI_SUM, 0, bridge%comm, mpi_err)
+               else
+                  slab_sum = slab_loc
+               endif
+
+               if (bridge%is_root()) then
+                  !$omp parallel do default(none) shared(rw, rh, vrgba, slab_sum) &
+                  !$omp private(px, py, tau_tot, a_slab, c_scale, one_ma) schedule(static)
+                  do py = 1_I4P, rh
+                     do px = 1_I4P, rw
+                        tau_tot = slab_sum(4, px, py)
+                        if (tau_tot > 1.0e-7_R4P .and. vrgba(4, px, py) < 0.995_R4P) then
+                           a_slab = 1.0_R4P - exp(-tau_tot)
+                           c_scale = a_slab / tau_tot
+                           one_ma = 1.0_R4P - vrgba(4, px, py)
+                           vrgba(1, px, py) = vrgba(1, px, py) + one_ma * slab_sum(1, px, py) * c_scale
+                           vrgba(2, px, py) = vrgba(2, px, py) + one_ma * slab_sum(2, px, py) * c_scale
+                           vrgba(3, px, py) = vrgba(3, px, py) + one_ma * slab_sum(3, px, py) * c_scale
+                           vrgba(4, px, py) = vrgba(4, px, py) + one_ma * a_slab
+                        endif
+                     enddo
+                  enddo
+                  !$omp end parallel do
+               endif
+            enddo
+            deallocate(slab_z0, slab_z1, slab_loc, slab_sum)
          endif
+         deallocate(raw_planes, planes)
       endif
 
       ! Composite global volume over global opaque image on rank 0
@@ -797,7 +1064,8 @@ contains
          enddo
          !$omp end parallel do
       endif
-      deallocate(vrgba, depths, order)
+      if (allocated(excl_lo)) deallocate(excl_lo, excl_hi)
+      deallocate(vrgba, all_meta)
    endif
 
    ! 4. Global geometry bounds reduction for 3D annotations (if any enabled)

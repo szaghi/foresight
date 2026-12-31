@@ -94,7 +94,7 @@ flowchart LR
     I --> D{"Scene mode"}
     D -->|"Opaque + Volume"| GPU["raycast_volume_composite<br/>FUNDAL GPU (FP32) or OpenMP CPU"]
     D -->|"Translucent K=8 + Volume"| CPU["render_translucent_kbuf_dev<br/>FUNDAL GPU (FP32) or OpenMP CPU"]
-    D -->|"MPI In-Situ"| MPI["mpi_insitu_render3d<br/>O(log P) Z-buf + depth-sorted Porter–Duff"]
+    D -->|"MPI In-Situ"| MPI["mpi_insitu_render3d<br/>O(log P) Z-buf + disjoint tree / slab Beer–Lambert AMR"]
     GPU --> OUT["RGBA + 3D annotations → PNG"]
     CPU --> OUT
     MPI --> OUT
@@ -137,14 +137,16 @@ flowchart LR
 
 - **Opaque meshes + volume (CPU or FUNDAL GPU)**: dispatches to `raycast_volume_composite` (single volume, zero overhead) or `raycast_multivolume_composite` (`2..MAX_VOLUMES` simultaneous overlapping volumes) — running FP32 `*_dev` kernels on GPU (`DEV_OAC` / `DEV_OMP`, with persistent `upload_volumes_device()` buffers reused across orbit frames and freed automatically by Fortran `final :: volume_render_item_finalize`) or OpenMP CPU (`default(none)`, `schedule(dynamic, 1)`). When multiple volumes overlap at a ray sample, extinctions add physically ($\sigma_{\text{tot}} = \sum_m \sigma_m$) and colors mix by extinction weight ($\mathbf{c}_{\text{eff}} = (\sum_m \sigma_m \mathbf{c}_m)/\sigma_{\text{tot}}$), making compositing strictly order-invariant.
 - **Translucent meshes (`opacity < 1`) + volume (CPU or FUNDAL GPU)**: dispatches to `render_translucent_gpu` (`render_translucent_kbuf_dev`, `DEV_OAC` / `DEV_OMP`, zero GPU atomics) when GPU is available (single active volume or translucent-only meshes) or OpenMP CPU otherwise, collecting up to `K_TRANS = 8` depth-sorted mesh fragments per pixel directly over device-resident `(rgb_dev, zbuf_dev)` and interleaving front-to-back FP32/`u8` volume ray-marching across every depth interval $[t_{\text{prev}}, t_{\text{frag}}]$ between translucent shells.
-- **Distributed MPI sort-last (`mpi_insitu_render3d`)**: reduces opaque Z-buffers in $O(\log P)$ stages, broadcasts the global `zbuf` to every rank, raycasts each rank's sub-volume(s) via `raycast_volume_ray` / `raycast_multivolume_ray`, sorts ranks front-to-back by sub-volume centroid depth, and merges via $O(\log P)$ binary-tree Porter–Duff `OVER` ($O(W\cdot H)$ memory/communication per rank).
+- **Distributed MPI sort-last (`mpi_insitu_render3d`)**: reduces opaque Z-buffers in $O(\log P)$ stages, broadcasts the global `zbuf` and each rank's volume AABB + `amr_level` (`MPI_Allgather`). When rank boxes are depth-separable along the view axis, runs the fast single-pass $O(\log P)$ binary-tree Porter–Duff `OVER` merge; when rank boxes overlap along the view axis or carry nested `amr_level` refinement, partitions the global view-depth span into slabs combining overlapping ranks via order-invariant additive Beer–Lambert optical-depth mixing ($\tau_{\text{tot}} = \sum_r \tau_r$) while masking coarser ranks (`amr_level` lower) inside finer ranks' AABBs ($O(W\cdot H)$ per slab, zero full-volume gather).
 
 **Current engine boundaries:**
 1. **Up to `MAX_VOLUMES = 4` simultaneous overlapping volumes per `scene3d_object`**: calling `sc%add_volume(...)` multiple times registers independent grids and transfer functions (each `u8` or continuous FP32) composited simultaneously with order-invariant additive Beer–Lambert extinction.
 2. **8-bit `u8` or continuous FP32 `v32` storage**: `u8` stays compact for large shock volumes (`to_u8`), while `use_fp32=.true.` (optionally with explicit `v_range=[vmin, vmax]`) raycasts continuous FP32 scalars with linear LUT interpolation and exact physical central-difference gradients (eliminating 8-bit gradient banding on smooth fields).
 3. **Volumetric self-shadowing & Henyey–Greenstein single scattering**: enabling `vol_shadows=.true.` precomputes a 3D key-light transmittance grid $T_{\text{light}}(x, y, z) = V_{\text{opaque}}\,\exp(-\int_0^\infty \sigma(\mathbf{x} + s\,\mathbf{l}_{\text{key}})\,ds)$ on CPU OpenMP or FUNDAL GPU (combining volume extinction with 3×3 PCF opaque shadow-map visibility so solid bodies cast shadow shafts into surrounding clouds) and pairs with the normalized Henyey–Greenstein phase function `hg_phase(cos_th, g)` ($\int_{4\pi} p\,d\Omega = 1$, default isotropic $g = 0$). Multiple scattering remains out of scope.
 4. **Mixed K-buffer (`K = 8`) translucent meshes + single FP32/`u8` volume runs on both CPU OpenMP and FUNDAL GPU** (`render_translucent_kbuf_dev`); scenes combining translucent meshes with `2..4` simultaneous volumes fall back automatically to CPU OpenMP.
-5. **MPI sort-last volume compositing assumes convex, non-overlapping rank sub-volumes** whose visibility order is well-defined by centroid depth.
+5. **General overlapping & nested-AMR MPI sort-last volume compositing (`amr_level`)**: `mpi_insitu_render3d` automatically detects depth-interval overlap and higher-level AMR nesting across MPI ranks, combining overlapping slabs via additive Beer–Lambert optical-depth reduction and masking coarse sub-volumes inside finer boxes with `100% <= 1/255` parity against serial rendering.
+
+![Nested 2-level AMR volume with coarse-masking and overlapping additive Beer-Lambert plume compositing](/examples/cb_insitu_amr_composite.png)
 
 ![Nested translucent isosurface shells, opaque core, and embedded FP32 volume rendered via GPU/CPU K-buffer compositing](/examples/cb_3d_kbuf_volume.png)
 
