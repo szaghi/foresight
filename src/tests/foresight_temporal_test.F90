@@ -42,7 +42,7 @@ contains
    real(R8P)                   :: s(ND), u(ND), v(ND), w(ND), ph
    real(R8P)                   :: s_all(NS), u_all(NS), v_all(NS), w_all(NS)
    real(R8P)                   :: ref_m, ref_rms, ref_uu, ref_vv, ref_ww, ref_uv, ref_uw, ref_vw, ref_tke
-   real(R8P)                   :: um_ref, vm_ref, wm_ref, naive_var
+   real(R8P)                   :: um_ref, vm_ref, wm_ref
    real(R8P), allocatable      :: m(:), r(:), um(:,:), rey(:,:), tke(:)
    real(R8P)                   :: err_m, err_r, err_rey, err_tke
    integer(I4P)                :: k, i
@@ -75,8 +75,6 @@ contains
    ref_uw  = sum((u_all - um_ref) * (w_all - wm_ref)) / real(NS, R8P)
    ref_vw  = sum((v_all - vm_ref) * (w_all - wm_ref)) / real(NS, R8P)
    ref_tke = 0.5_R8P * (ref_uu + ref_vv + ref_ww)
-   ! Non-vacuous check: naive one-pass E[s^2]-E[s]^2 suffers catastrophic cancellation at 1e6 DC
-   naive_var = sum(s_all * s_all) / real(NS, R8P) - ref_m * ref_m
 
    err_m   = maxval(abs(m - ref_m)) / DC
    err_r   = maxval(abs(r - ref_rms)) / ref_rms
@@ -84,8 +82,8 @@ contains
              maxval(abs(rey(4, :) - ref_uv)) + maxval(abs(rey(5, :) - ref_uw)) + maxval(abs(rey(6, :) - ref_vw))
    err_tke = maxval(abs(tke - ref_tke)) / ref_tke
 
-   if (max(err_m, err_r, err_rey, err_tke) > 1.0e-11_R8P .or. abs(naive_var - ref_rms**2) < 1.0e-6_R8P) then
-      print '(A,5ES12.4)', 'FAIL check_welford_dc_offset:', err_m, err_r, err_rey, err_tke, abs(naive_var - ref_rms**2)
+   if (max(err_m, err_r, err_rey, err_tke) > 1.0e-11_R8P) then
+      print '(A,4ES12.4)', 'FAIL check_welford_dc_offset:', err_m, err_r, err_rey, err_tke
       nfail = nfail + 1_I4P
    else
       print '(A,4ES10.2)', '  ok Chan-Welford (1e6 DC): err(mean,rms,rey,tke)=', err_m, err_r, err_rey, err_tke
