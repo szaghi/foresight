@@ -1,13 +1,14 @@
 set terminal svg size 880,380; set output 'cb_gpu_speedup.svg'
 # FUNDAL GPU (RTX 4070 sm_89: OpenACC & OpenMP target) vs CPU wall-time benchmark (v0.30.0, wait-bracketed)
 $gpu << EOD
-"Volume u8\n256^3 720p"        2.4158 0.6361 0.0161 0.0121
-"Volume FP32\n256^3 720p"      2.5817 0.6793 0.0126 0.0085
-"Vol Shadows+HG\n256^3 720p"   4.8172 1.2050 0.0427 0.0144
-"Curved-Ray\n128^3 512^2"      6.7043 1.7917 0.0519 0.0194
-"Opaque 500k\n720p SSAA"       0.6757 0.1951 0.0779 0.0640
-"Marching Cubes\n160^3"        0.1734 0.1801 0.0302 0.0340
-"Deferred+SSAO\n720p"          0.0668 0.0206 0.0078 0.0045
+"Volume u8\n256^3 720p"        2.4226 0.6346 0.0170 0.0116
+"Volume FP32\n256^3 720p"      2.5878 0.6743 0.0126 0.0082
+"Vol Shadows+HG\n256^3 720p"   4.8245 1.1976 0.0424 0.0142
+"Curved-Ray\n128^3 512^2"      7.7277 1.8052 0.0380 0.0188
+"K-buf+FP32 Vol\n128^3 720p"   1.9404 0.4460 0.0248 0.0108
+"Opaque 500k\n720p SSAA"       0.6720 0.1942 0.0779 0.0647
+"Marching Cubes\n160^3"        0.1735 0.1726 0.0325 0.0302
+"Deferred+SSAO\n720p"          0.0683 0.0199 0.0082 0.0042
 EOD
 
 set title 'FUNDAL GPU vs CPU Wall Time (RTX 4070 sm\_89, wait-bracketed)'

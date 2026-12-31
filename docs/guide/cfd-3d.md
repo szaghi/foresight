@@ -93,7 +93,7 @@ flowchart LR
     V --> I["volume_render_item<br/>u8(nx,ny,nz) + 8×8×8 brick_max<br/>256-entry TF (lut_rgb, lut_sigma)"]
     I --> D{"Scene mode"}
     D -->|"Opaque + Volume"| GPU["raycast_volume_composite<br/>FUNDAL GPU (FP32) or OpenMP CPU"]
-    D -->|"Translucent K=8 + Volume"| CPU["render_translucent<br/>CPU OpenMP per-interval raycast_volume_ray"]
+    D -->|"Translucent K=8 + Volume"| CPU["render_translucent_kbuf_dev<br/>FUNDAL GPU (FP32) or OpenMP CPU"]
     D -->|"MPI In-Situ"| MPI["mpi_insitu_render3d<br/>O(log P) Z-buf + depth-sorted Porter–Duff"]
     GPU --> OUT["RGBA + 3D annotations → PNG"]
     CPU --> OUT
@@ -136,15 +136,17 @@ flowchart LR
 ### Execution Paths & Current Engine Boundaries
 
 - **Opaque meshes + volume (CPU or FUNDAL GPU)**: dispatches to `raycast_volume_composite` (single volume, zero overhead) or `raycast_multivolume_composite` (`2..MAX_VOLUMES` simultaneous overlapping volumes) — running FP32 `*_dev` kernels on GPU (`DEV_OAC` / `DEV_OMP`, with persistent `upload_volumes_device()` buffers reused across orbit frames and freed automatically by Fortran `final :: volume_render_item_finalize`) or OpenMP CPU (`default(none)`, `schedule(dynamic, 1)`). When multiple volumes overlap at a ray sample, extinctions add physically ($\sigma_{\text{tot}} = \sum_m \sigma_m$) and colors mix by extinction weight ($\mathbf{c}_{\text{eff}} = (\sum_m \sigma_m \mathbf{c}_m)/\sigma_{\text{tot}}$), making compositing strictly order-invariant.
-- **Translucent meshes (`opacity < 1`) + volume**: dispatches to `render_translucent` on CPU OpenMP, collecting up to `K_TRANS = 8` depth-sorted mesh fragments per pixel and invoking `raycast_volume_ray` / `raycast_multivolume_ray` across every depth interval $[t_{\text{prev}}, t_{\text{frag}}]$ between translucent shells.
+- **Translucent meshes (`opacity < 1`) + volume (CPU or FUNDAL GPU)**: dispatches to `render_translucent_gpu` (`render_translucent_kbuf_dev`, `DEV_OAC` / `DEV_OMP`, zero GPU atomics) when GPU is available (single active volume or translucent-only meshes) or OpenMP CPU otherwise, collecting up to `K_TRANS = 8` depth-sorted mesh fragments per pixel directly over device-resident `(rgb_dev, zbuf_dev)` and interleaving front-to-back FP32/`u8` volume ray-marching across every depth interval $[t_{\text{prev}}, t_{\text{frag}}]$ between translucent shells.
 - **Distributed MPI sort-last (`mpi_insitu_render3d`)**: reduces opaque Z-buffers in $O(\log P)$ stages, broadcasts the global `zbuf` to every rank, raycasts each rank's sub-volume(s) via `raycast_volume_ray` / `raycast_multivolume_ray`, sorts ranks front-to-back by sub-volume centroid depth, and merges via $O(\log P)$ binary-tree Porter–Duff `OVER` ($O(W\cdot H)$ memory/communication per rank).
 
 **Current engine boundaries:**
 1. **Up to `MAX_VOLUMES = 4` simultaneous overlapping volumes per `scene3d_object`**: calling `sc%add_volume(...)` multiple times registers independent grids and transfer functions (each `u8` or continuous FP32) composited simultaneously with order-invariant additive Beer–Lambert extinction.
 2. **8-bit `u8` or continuous FP32 `v32` storage**: `u8` stays compact for large shock volumes (`to_u8`), while `use_fp32=.true.` (optionally with explicit `v_range=[vmin, vmax]`) raycasts continuous FP32 scalars with linear LUT interpolation and exact physical central-difference gradients (eliminating 8-bit gradient banding on smooth fields).
 3. **Volumetric self-shadowing & Henyey–Greenstein single scattering**: enabling `vol_shadows=.true.` precomputes a 3D key-light transmittance grid $T_{\text{light}}(x, y, z) = V_{\text{opaque}}\,\exp(-\int_0^\infty \sigma(\mathbf{x} + s\,\mathbf{l}_{\text{key}})\,ds)$ on CPU OpenMP or FUNDAL GPU (combining volume extinction with 3×3 PCF opaque shadow-map visibility so solid bodies cast shadow shafts into surrounding clouds) and pairs with the normalized Henyey–Greenstein phase function `hg_phase(cos_th, g)` ($\int_{4\pi} p\,d\Omega = 1$, default isotropic $g = 0$). Multiple scattering remains out of scope.
-4. **Mixed K-buffer translucent meshes + volume runs on CPU OpenMP** (GPU offload accelerates the opaque + volume and multi-volume paths).
+4. **Mixed K-buffer (`K = 8`) translucent meshes + single FP32/`u8` volume runs on both CPU OpenMP and FUNDAL GPU** (`render_translucent_kbuf_dev`); scenes combining translucent meshes with `2..4` simultaneous volumes fall back automatically to CPU OpenMP.
 5. **MPI sort-last volume compositing assumes convex, non-overlapping rank sub-volumes** whose visibility order is well-defined by centroid depth.
+
+![Nested translucent isosurface shells, opaque core, and embedded FP32 volume rendered via GPU/CPU K-buffer compositing](/examples/cb_3d_kbuf_volume.png)
 
 ![Headless 3D shock volume with 5-band magma transfer function, opaque body, and 90-degree wedge cutaway](/examples/cb_volume_shock.png)
 
@@ -188,23 +190,24 @@ Build modes in `fobos`:
 3D GPU acceleration uses **[FUNDAL](https://github.com/szaghi/FUNDAL)** (`#include "fundal.H"`) with paired OpenACC (`DEV_OAC`) and OpenMP target (`DEV_OMP`) directives in module-level FP32 `*_dev` kernels (`foresight_volume_render_kernels.F90`, `foresight_render3d_kernels.F90`, `foresight_isosurface_kernels.F90`, managed by `foresight_gpu.F90`):
 
 - **Zero GPU overhead in serial builds**: when neither `DEV_OAC` nor `DEV_OMP` is defined (`foresight-gnu`, `foresight-intel`, `fpm`), FUNDAL compiles in CPU fallback mode with zero CUDA/OpenACC/OpenMP-offload runtime libraries linked.
-- **Zero-atomic GPU tile & shadow-map rasterization**: `render_opaque_gpu` bins projected triangles on CPU into deterministic `16×16` screen-space tiles in ascending ID order and rasterizes the opaque FP32 G-buffer (`rasterize_tiles_dev`), directional shadow map (`rasterize_shadow_map_dev`), and deferred Blinn-Phong + 12-tap SSAO + 3×3 PCF shading (`shade_deferred_dev`) entirely on device — eliminating `W×H` host-to-device G-buffer/shadow-map PCIe uploads.
+- **Zero-atomic GPU tile, shadow-map & K-buffer rasterization**: `render_opaque_gpu` and `render_translucent_gpu` bin projected triangles on CPU into deterministic `16×16` screen-space tiles in ascending ID order and rasterize the opaque FP32 G-buffer (`rasterize_tiles_dev`), directional shadow map (`rasterize_shadow_map_dev`), deferred Blinn-Phong + 12-tap SSAO + 3×3 PCF shading (`shade_deferred_dev`), and `K = 8` depth-sorted translucent shells with inline FP32/`u8` volume raycasting (`render_translucent_kbuf_dev`) directly on device — eliminating `W×H` host-to-device G-buffer/shadow-map PCIe uploads.
 - **Persistent GPU buffers across orbits**: `volume_render_item%upload_device()` and `render3d_gpu_cache` keep quantized volumes, 8×8×8 brick grids, transfer-function LUTs, projected triangle SoAs, and G-buffers resident on device across multi-frame `render_orbit` loops, releasing them automatically via Fortran `final`izers (`live_allocs = 0`).
 - **Two-pass atomic-free isosurfaces**: Marching Cubes (`extract_grid_gpu_mc`) and pure-tet Marching Tetrahedra (`extract_tets_gpu_mt`) count active cells/tets in Pass 1, prefix-sum a compact active list, and emit triangles in Pass 2 with zero GPU atomics — guaranteeing exact triangle counts, surface area parity ($\le 3.1 \times 10^{-8}$), and 0 bit differences across runs.
 - **Runtime toggle & synchronization**: set `FORESIGHT_NO_GPU=1` or call `gpu_set_enabled(.false.)` to force CPU execution for bit-level parity checks; call `gpu_sync()` before `system_clock` reads for wait-bracketed GPU timing.
 
-Measured wait-bracketed performance on **NVIDIA GeForce RTX 4070 (`sm_89`, Ada, NVHPC 26.9)** vs `i9-13900KF` CPU (`foresight_gpu_bench`, all 9 checks `<= 1/255` on `100.0000%` of pixels, `0` 2-run diffs, `live_allocs = 0`):
+Measured wait-bracketed performance on **NVIDIA GeForce RTX 4070 (`sm_89`, Ada, NVHPC 26.9)** vs `i9-13900KF` CPU (`foresight_gpu_bench`, all 10 checks `<= 1/255` on `100.0000%` of pixels, `0` 2-run diffs, `live_allocs = 0`):
 
 | Kernel (`foresight_gpu_bench`) | CPU 1T | CPU 4T | RTX 4070 OpenACC | RTX 4070 OpenMP-target | Peak speedup | Parity vs CPU |
 | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
-| Volume raycast `u8` (`256³`, `1280×720`, 5-band + cutaway) | 2.416 s | 0.636 s | **0.0161 s** | **0.0121 s** | **200× (52.6× vs 4T)** | `100.00% <= 1/255` |
-| Direct FP32 volume raycast (`256³`, `1280×720`) | 2.582 s | 0.679 s | **0.0126 s** | **0.0085 s** | **304× (80.4× vs 4T)** | `100.00% <= 1/255` |
-| Volumetric `T_light` shadows + HG scattering (`256³`, `1280×720`) | 4.817 s | 1.205 s | **0.0427 s** | **0.0144 s** | **335× (83.9× vs 4T)** | `100.00% <= 1/255` |
-| Curved-ray Gladstone–Dale optical (`128³`, `512×512` RK4) | 6.704 s | 1.792 s | **0.0519 s** | **0.0194 s** | **346× (92.4× vs 4T)** | **`0.00` bit-exact** |
-| Opaque tile raster + shadow map (`500k` tris, `720p` 2×2 SSAA) | 0.676 s | 0.195 s | **0.0779 s** | **0.0640 s** | **10.6× (3.05× vs 4T)** | `100.00% <= 1/255` |
-| Marching Cubes (`160³`, 77,828 tris + scalar) | 0.173 s | 0.180 s | **0.0302 s** | **0.0340 s** | **5.7×** | exact tris, `3.1e-8` area |
-| Deferred shading + SSAO + 3×3 PCF (`1280×720`, device G-buf) | 0.0668 s | 0.0206 s | **0.0078 s** | **0.0045 s** | **14.8× (4.57× vs 4T)** | `100.00% <= 1/255` |
-| Marching Tetrahedra (`135k` tets, 7,232 tris) | 0.0364 s | 0.0125 s | **0.0351 s** | **0.0119 s** | **3.1×** | exact tris, `3.3e-9` area |
+| Volume raycast `u8` (`256³`, `1280×720`, 5-band + cutaway) | 2.423 s | 0.635 s | **0.0170 s** | **0.0116 s** | **209× (54.9× vs 4T)** | `100.00% <= 1/255` |
+| Direct FP32 volume raycast (`256³`, `1280×720`) | 2.588 s | 0.674 s | **0.0126 s** | **0.0082 s** | **316× (82.3× vs 4T)** | `100.00% <= 1/255` |
+| Volumetric `T_light` shadows + HG scattering (`256³`, `1280×720`) | 4.825 s | 1.198 s | **0.0424 s** | **0.0142 s** | **340× (84.1× vs 4T)** | `100.00% <= 1/255` |
+| Curved-ray Gladstone–Dale optical (`128³`, `512×512` RK4) | 7.728 s | 1.805 s | **0.0380 s** | **0.0188 s** | **411× (95.9× vs 4T)** | **`0.00` bit-exact** |
+| K-buffer (`K = 8`) translucent + FP32 volume (`128³`, `720p`) | 1.940 s | 0.446 s | **0.0248 s** | **0.0108 s** | **180× (41.2× vs 4T)** | `100.00% <= 1/255` |
+| Opaque tile raster + shadow map (`500k` tris, `720p` 2×2 SSAA) | 0.672 s | 0.194 s | **0.0779 s** | **0.0647 s** | **10.4× (3.00× vs 4T)** | `100.00% <= 1/255` |
+| Marching Cubes (`160³`, 77,828 tris + scalar) | 0.174 s | 0.173 s | **0.0325 s** | **0.0302 s** | **5.7×** | exact tris, `3.1e-8` area |
+| Deferred shading + SSAO + 3×3 PCF (`1280×720`, device G-buf) | 0.0683 s | 0.0199 s | **0.0082 s** | **0.0042 s** | **16.3× (4.73× vs 4T)** | `100.00% <= 1/255` |
+| Marching Tetrahedra (`135k` tets, 7,232 tris) | 0.0372 s | 0.0124 s | **0.0358 s** | **0.0114 s** | **3.3×** | exact tris, `3.3e-9` area |
 
 <Plot name="cb_gpu_speedup" svg :width="880" :height="380" />
 

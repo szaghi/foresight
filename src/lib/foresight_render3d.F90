@@ -27,7 +27,7 @@ use foresight_optical_ray, only : optical_ray_result, optical_ray_spec, optical_
 use foresight_palette, only : gnuplot_color, palette_object, palette_words
 use foresight_png, only : png_write
 use foresight_render3d_annot, only : axes_box3d_object, draw_scene3d_annotations, scalebar3d_object, triad3d_object
-use foresight_render3d_kernels, only : render3d_gpu_cache, render_opaque_gpu, shade_deferred_gpu
+use foresight_render3d_kernels, only : render3d_gpu_cache, render_opaque_gpu, render_translucent_gpu, shade_deferred_gpu
 use foresight_surface, only : surface_object
 use foresight_unstructured, only : unstructured_mesh_object
 use foresight_unstructured_ops, only : slice_oblique_unstructured, slice_unstructured
@@ -784,7 +784,7 @@ contains
       enddo
       !$omp end parallel do
 
-      allocate(mat_props(5, self%n_meshes), mat_col(3, self%n_meshes), mat_clim(2, self%n_meshes), &
+      allocate(mat_props(6, self%n_meshes), mat_col(3, self%n_meshes), mat_clim(2, self%n_meshes), &
                mat_usesc(self%n_meshes), mat_lut(3, 256, self%n_meshes))
       do m = 1_I4P, self%n_meshes
          mat_props(1, m) = self%meshes(m)%mat%ambient
@@ -792,6 +792,7 @@ contains
          mat_props(3, m) = self%meshes(m)%mat%specular
          mat_props(4, m) = self%meshes(m)%mat%shininess
          mat_props(5, m) = merge(1.0_R4P, 0.0_R4P, self%meshes(m)%mat%two_sided)
+         mat_props(6, m) = self%meshes(m)%mat%opacity
          mat_col(:, m)   = self%meshes(m)%mat%color
          mat_clim(:, m)  = self%meshes(m)%mat%clim
          mat_usesc(m)    = merge(1_I4P, 0_I4P, self%meshes(m)%mat%use_scalar)
@@ -1315,12 +1316,15 @@ contains
    real(R4P),             intent(inout) :: rgb(3,w,h) !< Shaded RGB (`0..1`), updated in place.
    real(R4P),             intent(in)    :: zbuf(w,h)  !< Opaque linear view-space depth (`Z_INF` on bg).
    type(proj_tris_soa)                  :: pt         !< Projected translucent triangles SoA.
-   integer(I4P), allocatable            :: tile_cnt(:), tile_off(:), tile_cur(:), tile_tris(:)
+   integer(I4P), allocatable            :: tile_cnt(:), tile_off(:), tile_cur(:), tile_tris(:), mat_usesc(:)
    integer(I4P), allocatable            :: tcnt(:,:)
    real(R4P),    allocatable            :: tkz(:,:,:), tkrgb(:,:,:,:), tka(:,:,:)
-   integer(I4P)                         :: ntx, nty, ntiles, it, tx, ty, tid, k, m, n_est, t0, t1, t_idx
+   real(R4P),    allocatable            :: tri_xy(:,:), tri_attr(:,:), mat_props(:,:), mat_col(:,:), mat_clim(:,:), mat_lut(:,:,:)
+   integer(I4P)                         :: ntx, nty, ntiles, it, tx, ty, tid, k, m, n_est, t0, t1, t_idx, ts, n_ttris
    integer(I4P)                         :: x0, x1, y0, y1, bx0, bx1, by0, by1, px, py, lx, ly, mid, lut_i
    integer(I4P)                         :: cnt, fk, ins, sh, cut_a1, cut_a2
+   integer(I4P)                         :: v_nux, v_nuy, v_nuz, v_nvx, v_nvy, v_nvz, v_nbx, v_nby, v_nbz
+   integer(I4P)                         :: v_bwx, v_bwy, v_bwz, v_tlx, v_tly, v_tlz
    real(R4P)                            :: fy_p, sc_o, inv_fy, inv_so, ao_rad, hw, hh, zn
    real(R4P)                            :: sx0, sy0, sx1, sy1, sx2, sy2, inv_a, px_c, py_c, w0, w1, w2, iz, zv
    real(R4P)                            :: nxv, nyv, nzv, nrm, sc, fidx, alb(3), nvec(3), vdir(3), hvec(3)
@@ -1328,7 +1332,8 @@ contains
    real(R4P)                            :: r_c, g_c, b_c, a_f, acc_r, acc_g, acc_b, acc_a, one_ma
    real(R4P)                            :: cpos(3), cr(3), cu(3), cf(3), lkey_w(3), cam_az(2), cos_cut, r_uv
    real(R4P)                            :: ro(3), rd(3), cos_th, inv_cos, sx_r, sy_r, t_prev, t_cur, t_op
-   logical                              :: is_ortho, do_vol
+   real(R4P)                            :: v_bsw(3), v_step_w
+   logical                              :: is_ortho, do_vol, use_gpu, ran_gpu, v_do_cut, v_cut_bow, v_vshad
 
    n_est = 0_I4P
    do m = 1_I4P, self%n_meshes
@@ -1354,11 +1359,13 @@ contains
    hw = 0.5_R4P * real(w, R4P) ; hh = 0.5_R4P * real(h, R4P)
    zn = real(self%camera%eff_near, R4P)
 
-   ntx = (w + TILE_SIZE - 1_I4P) / TILE_SIZE
-   nty = (h + TILE_SIZE - 1_I4P) / TILE_SIZE
+   use_gpu = gpu_is_available() .and. ((.not. do_vol) .or. (self%n_volumes == 1_I4P))
+   ts = merge(GPU_TILE_SIZE, TILE_SIZE, use_gpu)
+   ntx = (w + ts - 1_I4P) / ts
+   nty = (h + ts - 1_I4P) / ts
    ntiles = ntx * nty
 
-   call project_scene_triangles(self, w, h, TILE_SIZE, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only=.true.)
+   call project_scene_triangles(self, w, h, ts, ntx, nty, fy_p, sc_o, pt, ao_rad, translucent_only=.true.)
    if (pt%n < 1_I4P) then
       if (do_vol) then
          if (self%n_volumes == 1_I4P) then
@@ -1391,7 +1398,8 @@ contains
       tile_off(tid + 1_I4P) = tile_off(tid) + tile_cnt(tid)
       tile_cur(tid) = tile_off(tid)
    enddo
-   allocate(tile_tris(max(tile_off(ntiles + 1_I4P) - 1_I4P, 1_I4P)))
+   n_ttris = tile_off(ntiles + 1_I4P) - 1_I4P
+   allocate(tile_tris(max(n_ttris, 1_I4P)))
    do it = 1_I4P, pt%n
       do ty = pt%ty0(it), pt%ty1(it)
          do tx = pt%tx0(it), pt%tx1(it)
@@ -1402,16 +1410,23 @@ contains
       enddo
    enddo
 
-   ! View-space studio lights (matches render_opaque)
-   lkey  = [ 0.42_R4P,  0.55_R4P, -0.72_R4P] ; lkey  = lkey  / sqrt(sum(lkey  * lkey))
+   ! View-space studio lights & world-space camera basis (matches render_opaque)
+   cpos = real(self%camera%position, R4P)
+   cr = real(self%camera%right, R4P) ; cu = real(self%camera%cam_up, R4P) ; cf = real(self%camera%forward, R4P)
+   if (self%custom_light) then
+      lkey = [dot_product(self%custom_light_dir, cr), dot_product(self%custom_light_dir, cu), &
+              dot_product(self%custom_light_dir, cf)]
+      lkey = lkey / max(sqrt(sum(lkey * lkey)), 1.0e-20_R4P)
+      lkey_w = self%custom_light_dir / max(sqrt(sum(self%custom_light_dir * self%custom_light_dir)), 1.0e-20_R4P)
+   else
+      lkey = [ 0.42_R4P,  0.55_R4P, -0.72_R4P] ; lkey = lkey / sqrt(sum(lkey * lkey))
+      lkey_w = 0.42_R4P * cr + 0.55_R4P * cu - 0.72_R4P * cf
+      lkey_w = lkey_w / max(sqrt(sum(lkey_w * lkey_w)), 1.0e-20_R4P)
+   endif
    lfill = [-0.65_R4P, -0.25_R4P, -0.72_R4P] ; lfill = lfill / sqrt(sum(lfill * lfill))
    lrim  = [ 0.00_R4P,  0.70_R4P,  0.71_R4P] ; lrim  = lrim  / sqrt(sum(lrim  * lrim))
 
-   ! World-space camera + cutaway parameters for depth-interleaved volume raycasting
-   cpos = real(self%camera%position, R4P)
-   cr = real(self%camera%right, R4P) ; cu = real(self%camera%cam_up, R4P) ; cf = real(self%camera%forward, R4P)
-   lkey_w = 0.42_R4P * cr + 0.55_R4P * cu - 0.72_R4P * cf
-   lkey_w = lkey_w / max(sqrt(sum(lkey_w * lkey_w)), 1.0e-20_R4P)
+   ! World-space cutaway & volumetric self-shadow preparation for depth-interleaved volume raycasting
    cut_a1 = 2_I4P ; cut_a2 = 3_I4P ; cam_az = [1.0_R4P, 0.0_R4P] ; cos_cut = 1.0_R4P
    if (do_vol .and. self%n_volumes == 1_I4P) then
       select case (self%volumes(1)%cutaway_axis)
@@ -1427,10 +1442,111 @@ contains
          cam_az = [1.0_R4P, 0.0_R4P]
       endif
       cos_cut = real(cos(0.5_R8P * real(self%volumes(1)%cutaway_angle, R8P) * PI_R8 / 180.0_R8P), R4P)
+      if (self%volumes(1)%vol_shadows) then
+         if (self%has_last_smap) then
+            call self%volumes(1)%compute_light_transmittance(lkey_w, smap=self%last_smap, sm_lr=self%last_sm_lr, &
+                                                             sm_lu=self%last_sm_lu, sm_lf=self%last_sm_lf, &
+                                                             sm_umin=self%last_sm_umin, sm_vmin=self%last_sm_vmin, &
+                                                             sm_inv_s=self%last_sm_inv_s, sm_bias=self%last_sm_bias)
+         else
+            call self%volumes(1)%compute_light_transmittance(lkey_w)
+         endif
+      endif
+   endif
+
+   ! GPU K-buffer (`K = 8`) + optional inline FP32/u8 volume raycasting path
+   if (use_gpu .and. self%n_meshes > 0_I4P) then
+      allocate(tri_xy(7, pt%n), tri_attr(15, pt%n))
+      !$omp parallel do default(none) shared(pt, tri_xy, tri_attr) private(it) schedule(static)
+      do it = 1_I4P, pt%n
+         tri_xy(1, it) = pt%sx0(it)      ; tri_xy(2, it) = pt%sy0(it)
+         tri_xy(3, it) = pt%sx1(it)      ; tri_xy(4, it) = pt%sy1(it)
+         tri_xy(5, it) = pt%sx2(it)      ; tri_xy(6, it) = pt%sy2(it)
+         tri_xy(7, it) = pt%inv_area(it)
+         tri_attr(1, it)  = pt%iz0(it) ; tri_attr(2, it)  = pt%iz1(it) ; tri_attr(3, it)  = pt%iz2(it)
+         tri_attr(4, it)  = pt%n0x(it) ; tri_attr(5, it)  = pt%n0y(it) ; tri_attr(6, it)  = pt%n0z(it)
+         tri_attr(7, it)  = pt%n1x(it) ; tri_attr(8, it)  = pt%n1y(it) ; tri_attr(9, it)  = pt%n1z(it)
+         tri_attr(10, it) = pt%n2x(it) ; tri_attr(11, it) = pt%n2y(it) ; tri_attr(12, it) = pt%n2z(it)
+         tri_attr(13, it) = pt%s0(it)  ; tri_attr(14, it) = pt%s1(it)  ; tri_attr(15, it) = pt%s2(it)
+      enddo
+      !$omp end parallel do
+
+      allocate(mat_props(6, self%n_meshes), mat_col(3, self%n_meshes), mat_clim(2, self%n_meshes), &
+               mat_usesc(self%n_meshes), mat_lut(3, 256, self%n_meshes))
+      do m = 1_I4P, self%n_meshes
+         mat_props(1, m) = self%meshes(m)%mat%ambient
+         mat_props(2, m) = self%meshes(m)%mat%diffuse
+         mat_props(3, m) = self%meshes(m)%mat%specular
+         mat_props(4, m) = self%meshes(m)%mat%shininess
+         mat_props(5, m) = merge(1.0_R4P, 0.0_R4P, self%meshes(m)%mat%two_sided)
+         mat_props(6, m) = self%meshes(m)%mat%opacity
+         mat_col(:, m)   = self%meshes(m)%mat%color
+         mat_clim(:, m)  = self%meshes(m)%mat%clim
+         mat_usesc(m)    = merge(1_I4P, 0_I4P, self%meshes(m)%mat%use_scalar)
+         mat_lut(:, 1:256, m) = self%meshes(m)%mat%lut(:, 0:255)
+      enddo
+
+      ran_gpu = .false.
+      if (do_vol) then
+         call self%volumes(1)%upload_device()
+         if (self%volumes(1)%on_device) then
+            v_nux = size(self%volumes(1)%u8_dev, 1) ; v_nuy = size(self%volumes(1)%u8_dev, 2)
+            v_nuz = size(self%volumes(1)%u8_dev, 3)
+            v_nvx = size(self%volumes(1)%v32_dev, 1) ; v_nvy = size(self%volumes(1)%v32_dev, 2)
+            v_nvz = size(self%volumes(1)%v32_dev, 3)
+            v_nbx = self%volumes(1)%nbx ; v_nby = self%volumes(1)%nby ; v_nbz = self%volumes(1)%nbz
+            v_bwx = size(self%volumes(1)%bow_dev, 1) ; v_bwy = size(self%volumes(1)%bow_dev, 2)
+            v_bwz = size(self%volumes(1)%bow_dev, 3)
+            v_tlx = size(self%volumes(1)%t_light_dev, 1) ; v_tly = size(self%volumes(1)%t_light_dev, 2)
+            v_tlz = size(self%volumes(1)%t_light_dev, 3)
+            v_bsw = 8.0_R4P * self%volumes(1)%spacing
+            v_step_w = self%volumes(1)%sample_step * minval(self%volumes(1)%spacing)
+            v_do_cut  = self%volumes(1)%cutaway .and. self%volumes(1)%cutaway_angle > 0.0_R4P
+            v_cut_bow = self%volumes(1)%cutaway_bow_only .and. self%volumes(1)%has_bow
+            v_vshad   = self%volumes(1)%vol_shadows .and. self%volumes(1)%has_t_light
+            call render_translucent_gpu(self%gpu_cache, w, h, ts, ntx, ntiles, pt%n, n_ttris, self%n_meshes, &
+                                        tri_xy, tri_attr, pt%mat_id(1:pt%n), tile_off, tile_tris, &
+                                        mat_props, mat_col, mat_clim, mat_usesc, mat_lut, &
+                                        is_ortho, inv_fy, inv_so, hw, hh, zn, lkey, lfill, lrim, &
+                                        cpos, cr, cu, cf, lkey_w, .true., &
+                                        self%volumes(1)%nx, self%volumes(1)%ny, self%volumes(1)%nz, &
+                                        v_nux, v_nuy, v_nuz, v_nvx, v_nvy, v_nvz, &
+                                        v_nbx, v_nby, v_nbz, v_bwx, v_bwy, v_bwz, v_tlx, v_tly, v_tlz, &
+                                        self%volumes(1)%u8_dev, self%volumes(1)%v32_dev, self%volumes(1)%brick_max_dev, &
+                                        self%volumes(1)%bow_dev, self%volumes(1)%t_light_dev, &
+                                        self%volumes(1)%lut_rgb_dev, self%volumes(1)%lut_sigma_dev, &
+                                        self%volumes(1)%use_fp32, self%volumes(1)%v_min, self%volumes(1)%v_inv_span, &
+                                        self%volumes(1)%lo, self%volumes(1)%hi, self%volumes(1)%spacing, &
+                                        self%volumes(1)%inv_sp, v_bsw, self%volumes(1)%tf%min_visible_u8, v_step_w, &
+                                        self%volumes(1)%shade, self%volumes(1)%jitter, v_do_cut, v_cut_bow, &
+                                        cut_a1, cut_a2, cam_az, cos_cut, &
+                                        self%volumes(1)%ambient, self%volumes(1)%diffuse, self%volumes(1)%specular, &
+                                        self%volumes(1)%shininess, v_vshad, self%volumes(1)%vol_shadow_strength, &
+                                        self%volumes(1)%scattering_g, rgb, zbuf, ran_gpu)
+         endif
+      else
+         call render_translucent_gpu(self%gpu_cache, w, h, ts, ntx, ntiles, pt%n, n_ttris, self%n_meshes, &
+                                     tri_xy, tri_attr, pt%mat_id(1:pt%n), tile_off, tile_tris, &
+                                     mat_props, mat_col, mat_clim, mat_usesc, mat_lut, &
+                                     is_ortho, inv_fy, inv_so, hw, hh, zn, lkey, lfill, lrim, &
+                                     cpos, cr, cu, cf, lkey_w, .false., &
+                                     1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, &
+                                     1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, 1_I4P, &
+                                     self%gpu_cache%dum_i1_dev, self%gpu_cache%dum_r4_dev, self%gpu_cache%dum_i4_dev, &
+                                     self%gpu_cache%dum_i1_dev, self%gpu_cache%dum_r4_dev, &
+                                     self%gpu_cache%dum_lrgb_dev, self%gpu_cache%dum_lsig_dev, &
+                                     .false., 0.0_R4P, 1.0_R4P, [0.0_R4P, 0.0_R4P, 0.0_R4P], [1.0_R4P, 1.0_R4P, 1.0_R4P], &
+                                     [1.0_R4P, 1.0_R4P, 1.0_R4P], [1.0_R4P, 1.0_R4P, 1.0_R4P], &
+                                     [8.0_R4P, 8.0_R4P, 8.0_R4P], 256_I4P, 0.5_R4P, &
+                                     .false., .false., .false., .false., 2_I4P, 3_I4P, [1.0_R4P, 0.0_R4P], 1.0_R4P, &
+                                     0.5_R4P, 0.5_R4P, 0.1_R4P, 20.0_R4P, .false., 0.0_R4P, 0.0_R4P, rgb, zbuf, ran_gpu)
+      endif
+      if (ran_gpu) return
+      deallocate(tri_xy, tri_attr, mat_props, mat_col, mat_clim, mat_usesc, mat_lut)
    endif
 
    !$omp parallel default(none) &
-   !$omp shared(ntiles, ntx, w, h, tile_off, tile_tris, pt, self, is_ortho, do_vol, rgb, zbuf, &
+   !$omp shared(ntiles, ntx, ts, w, h, tile_off, tile_tris, pt, self, is_ortho, do_vol, rgb, zbuf, &
    !$omp        lkey, lfill, lrim, inv_fy, inv_so, hw, hh, zn, cpos, cr, cu, cf, lkey_w, cam_az, cos_cut, cut_a1, cut_a2) &
    !$omp private(tcnt, tkz, tkrgb, tka, tid, tx, ty, x0, x1, y0, y1, t0, t1, k, t_idx, &
    !$omp         sx0, sy0, sx1, sy1, sx2, sy2, inv_a, mid, bx0, bx1, by0, by1, px, py, lx, ly, &
@@ -1438,8 +1554,8 @@ contains
    !$omp         ndl1, ndl2, ndh, rim, amb, dif, spc, shi, spec_v, r_c, g_c, b_c, a_f, &
    !$omp         cnt, fk, ins, sh, acc_r, acc_g, acc_b, acc_a, one_ma, &
    !$omp         ro, rd, cos_th, inv_cos, sx_r, sy_r, t_prev, t_cur, t_op)
-   allocate(tcnt(TILE_SIZE, TILE_SIZE), tkz(K_TRANS, TILE_SIZE, TILE_SIZE), &
-            tkrgb(3, K_TRANS, TILE_SIZE, TILE_SIZE), tka(K_TRANS, TILE_SIZE, TILE_SIZE))
+   allocate(tcnt(ts, ts), tkz(K_TRANS, ts, ts), &
+            tkrgb(3, K_TRANS, ts, ts), tka(K_TRANS, ts, ts))
    !$omp do schedule(dynamic, 1)
    do tid = 1_I4P, ntiles
       t0 = tile_off(tid)
@@ -1447,8 +1563,8 @@ contains
       if (t1 < t0 .and. .not. do_vol) cycle
       ty = (tid - 1_I4P) / ntx + 1_I4P
       tx = tid - (ty - 1_I4P) * ntx
-      x0 = (tx - 1_I4P) * TILE_SIZE + 1_I4P ; x1 = min(tx * TILE_SIZE, w)
-      y0 = (ty - 1_I4P) * TILE_SIZE + 1_I4P ; y1 = min(ty * TILE_SIZE, h)
+      x0 = (tx - 1_I4P) * ts + 1_I4P ; x1 = min(tx * ts, w)
+      y0 = (ty - 1_I4P) * ts + 1_I4P ; y1 = min(ty * ts, h)
 
       do ly = 1_I4P, y1 - y0 + 1_I4P
          do lx = 1_I4P, x1 - x0 + 1_I4P

@@ -35,6 +35,7 @@ call bench_fp32_volume_raycast(nfail)
 call bench_vol_shadows_scattering(nfail)
 call bench_optical_raytrace(nfail)
 call bench_opaque_raster_500k(nfail)
+call bench_translucent_kbuf_vol(nfail)
 
 call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
 if (n_live /= 0_I8P) then
@@ -46,7 +47,7 @@ if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_gpu_bench: FAILED (', nfail, ' failures)'
    error stop 'foresight_gpu_bench failed'
 endif
-print '(A,I0)', 'foresight_gpu_bench: all 9 GPU/CPU checks passed. live_allocs=', n_live
+print '(A,I0)', 'foresight_gpu_bench: all 10 GPU/CPU checks passed. live_allocs=', n_live
 
 contains
    subroutine bench_volume_raycast(nfail)
@@ -818,6 +819,129 @@ contains
             's speedup=', t_cpu / max(t_gpu, 1.0e-6_R8P), 'x'
    endif
    endsubroutine bench_opaque_raster_500k
+
+   subroutine bench_translucent_kbuf_vol(nfail)
+   !< Mixed opaque core + nested translucent shells (alpha=0.25, 0.55 + >8-layer overflow) + FP32 volume on GPU K-buffer.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P)                :: nv, w, h, nrep, i, j, k, ios, px, py, ndiff, n_gt1, max_err
+   type(volume_object)         :: vol
+   type(transfer_function_object) :: tf
+   type(isosurface_object)     :: iso_in, iso_out
+   type(surface_object)        :: core, sl
+   type(scene3d_object)        :: sc
+   real(R8P), allocatable      :: f(:,:,:), tv(:,:,:)
+   integer(I4P), allocatable   :: r_cpu(:,:,:), r_g1(:,:,:), r_g2(:,:,:)
+   real(R8P)                   :: x, y, z, r, dx, t_cpu, t_gpu, frac_ok, times(5), tmp
+   integer(I8P)                :: c0, c1, crate
+   character(len=:), allocatable :: msg
+
+   if (gpu_is_available()) then
+      nv = 128_I4P ; w = 1280_I4P ; h = 720_I4P ; nrep = 5_I4P
+   else
+      nv = 32_I4P  ; w = 320_I4P  ; h = 180_I4P ; nrep = 1_I4P
+   endif
+
+   dx = 2.6_R8P / real(nv, R8P)
+   call vol%init(nv, nv, nv, [-1.3_R8P, -1.3_R8P, -1.3_R8P], [dx, dx, dx])
+   do k = 1_I4P, nv
+      z = -1.3_R8P + (real(k, R8P) - 0.5_R8P) * dx
+      do j = 1_I4P, nv
+         y = -1.3_R8P + (real(j, R8P) - 0.5_R8P) * dx
+         do i = 1_I4P, nv
+            x = -1.3_R8P + (real(i, R8P) - 0.5_R8P) * dx
+            r = sqrt(x * x + y * y + z * z)
+            vol%v(i, j, k) = real(exp(-12.0_R8P * (r - 0.72_R8P)**2), R4P)
+         enddo
+      enddo
+   enddo
+   call tf%init(palette='inferno', unit_distance=0.12_R8P)
+   call tf%set_piecewise([0.0_R8P, 0.15_R8P, 0.55_R8P, 1.0_R8P], [0.0_R8P, 0.0_R8P, 0.35_R8P, 0.85_R8P])
+
+   allocate(f(28, 28, 28))
+   do k = 1_I4P, 28_I4P
+      z = -1.3_R8P + 2.6_R8P * real(k - 1_I4P, R8P) / 27.0_R8P
+      do j = 1_I4P, 28_I4P
+         y = -1.3_R8P + 2.6_R8P * real(j - 1_I4P, R8P) / 27.0_R8P
+         do i = 1_I4P, 28_I4P
+            x = -1.3_R8P + 2.6_R8P * real(i - 1_I4P, R8P) / 27.0_R8P
+            f(i, j, k) = sqrt(x * x + y * y + z * z)
+         enddo
+      enddo
+   enddo
+   call iso_in%extract_grid(f, [-1.3_R8P, -1.3_R8P, -1.3_R8P], [2.6_R8P/27.0_R8P, 2.6_R8P/27.0_R8P, 2.6_R8P/27.0_R8P], 0.52_R8P)
+   call iso_out%extract_grid(f, [-1.3_R8P, -1.3_R8P, -1.3_R8P], [2.6_R8P/27.0_R8P, 2.6_R8P/27.0_R8P, 2.6_R8P/27.0_R8P], 0.98_R8P)
+   call make_box_tris([-0.24_R8P, -0.24_R8P, -0.24_R8P], [0.24_R8P, 0.24_R8P, 0.24_R8P], tv)
+   call core%set_triangles(tv, ios, msg)
+
+   call sc%init(width=w, height=h, background='#0f172a', ssao=.true.)
+   call sc%set_camera([2.9_R8P, -2.5_R8P, 1.9_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=34.0_R8P)
+   call sc%add_surface(core, color='#cbd5e1')
+   call sc%add_isosurface(iso_in,  color='#38bdf8', opacity=0.55_R8P)
+   call sc%add_isosurface(iso_out, color='#f59e0b', opacity=0.25_R8P)
+   ! Add 5 thin translucent baffle boxes to exercise > 8 overlapping layers K-buffer overflow determinism
+   do i = 1_I4P, 5_I4P
+      x = -0.40_R8P + 0.16_R8P * real(i - 1_I4P, R8P)
+      call make_box_tris([x, -0.35_R8P, -0.35_R8P], [x + 0.02_R8P, 0.35_R8P, 0.35_R8P], tv)
+      call sl%set_triangles(tv, ios, msg)
+      call sc%add_surface(sl, color='#a78bfa', opacity=0.18_R8P)
+   enddo
+   call sc%add_volume(vol, tf, sample_step=0.5_R8P, use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+
+   if (.not. gpu_is_available()) then
+      call sc%render(r_cpu, ios, msg)
+      call sc%free()
+      if (ios /= 0_I4P) then ; nfail = nfail + 1_I4P ; else ; print '(A)', '  ok K-buffer+FP32 volume (CPU fallback)' ; endif
+      return
+   endif
+
+   call sc%upload_volumes_device()
+   call sc%render(r_g1, ios, msg) ! Warmup
+   times = 0.0_R8P
+   do i = 1_I4P, nrep
+      call gpu_sync()
+      call system_clock(c0, crate)
+      call sc%render(r_g1, ios, msg)
+      call gpu_sync()
+      call system_clock(c1)
+      times(i) = real(c1 - c0, R8P) / real(max(crate, 1_I8P), R8P)
+   enddo
+   do i = 1_I4P, nrep - 1_I4P
+      do j = i + 1_I4P, nrep
+         if (times(j) < times(i)) then ; tmp = times(i) ; times(i) = times(j) ; times(j) = tmp ; endif
+      enddo
+   enddo
+   t_gpu = times((nrep + 1_I4P) / 2_I4P)
+
+   call sc%render(r_g2, ios, msg)
+   ndiff = count(r_g1 /= r_g2)
+
+   call gpu_set_enabled(.false.)
+   call system_clock(c0, crate)
+   call sc%render(r_cpu, ios, msg)
+   call system_clock(c1)
+   t_cpu = real(c1 - c0, R8P) / real(max(crate, 1_I8P), R8P)
+   call gpu_set_enabled(.true.)
+
+   max_err = 0_I4P ; n_gt1 = 0_I4P
+   do py = 1_I4P, h
+      do px = 1_I4P, w
+         if (any(abs(r_g1(1:3, px, py) - r_cpu(1:3, px, py)) > 1_I4P)) n_gt1 = n_gt1 + 1_I4P
+         max_err = max(max_err, maxval(abs(r_g1(1:3, px, py) - r_cpu(1:3, px, py))))
+      enddo
+   enddo
+   frac_ok = 1.0_R8P - real(n_gt1, R8P) / real(w * h, R8P)
+   call sc%free()
+
+   if (ios /= 0_I4P .or. ndiff /= 0_I4P .or. n_gt1 /= 0_I4P) then
+      print '(A,4I8,F10.6)', 'FAIL bench_translucent_kbuf_vol:', ios, ndiff, n_gt1, max_err, frac_ok
+      nfail = nfail + 1_I4P
+   else
+      print '(A,I0,A,I0,A,I0,A,F8.4,A,I2,A,I0,A,F7.4,A,F7.4,A,F6.2,A)', &
+            '  ok GPU K-buffer+FP32 vol ', nv, '^3 ', w, 'x', h, ': <=1/255=', 100.0_R8P * frac_ok, &
+            '% max_err=', max_err, ' 2run_diff=', ndiff, ' t_gpu=', t_gpu, 's t_cpu=', t_cpu, &
+            's speedup=', t_cpu / max(t_gpu, 1.0e-6_R8P), 'x'
+   endif
+   endsubroutine bench_translucent_kbuf_vol
 
    pure subroutine add_tet(conn, cstart, ctypes, c, v1, v2, v3, v4)
    integer(I4P), intent(inout) :: conn(:), cstart(:), ctypes(:), c
