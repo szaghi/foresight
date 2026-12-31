@@ -21,6 +21,7 @@ use foresight_optical, only : body_mask, crop_image, crop_plane, film_grain, fri
                               interferogram_filter, interferogram_finite, optical_percentile, percentile_clip, &
                               schlieren_directional, schlieren_filter, schlieren_rainbow, shadowgraph_filter, &
                               symmetric_range, tone_map, vignette
+use foresight_optical_ray, only : optical_ray_result, optical_ray_spec, optical_raytrace_volume
 use foresight_plates, only : mesh_block_outlines, plate_amr_levels, plate_begin, plate_body_overlay, &
                              plate_colorbar_pill, plate_inset, plate_scalar_rgb, plate_split
 use foresight_batch, only : batch_frame_entry, batch_manifest_object, discover_checkpoints, encode_animation, &
@@ -144,6 +145,9 @@ public :: gaussian_blur
 public :: interferogram_filter
 public :: interferogram_finite
 public :: optical_percentile
+public :: optical_ray_result
+public :: optical_ray_spec
+public :: optical_raytrace_volume
 public :: percentile_clip
 public :: schlieren_directional
 public :: schlieren_filter

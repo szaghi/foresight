@@ -2591,6 +2591,17 @@ Toepler dark-field, and Howes rainbow color schlieren on the same supersonic bow
 
 <Plot name="cb_optical_schlieren_knives" png dark :width="1140" :height="620" caption="2x3 schlieren comparison: vertical (0°), horizontal (90°), oblique (45°), inverted magnitude, dark-field, and rainbow HSV" />
 
+### Nonlinear curved-ray Gladstone–Dale caustics & oblique LOS
+
+Trace collimated rays at arbitrary oblique viewing angles through a 3D FP32 density volume via `optical_raytrace_volume`
+(RK4 eikonal integration on CPU OpenMP and FUNDAL GPU) to compare linear paraxial shadowgraphy against nonlinear
+caustic focusing, curved deflection schlieren, and OPL interferograms. See
+[Optical Flow Visualization](/guide/optical#nonlinear-curved-ray-gladstone-dale-raytracing).
+
+<<< @/examples/snippets/cb_optical_curved_caustic-curved_ray.f90{fortran}
+
+<Plot name="cb_optical_curved_caustic" png dark :width="1020" :height="760" caption="2x2 oblique paraxial LOS vs nonlinear RK4 curved-ray Gladstone-Dale caustics, schlieren, and OPL interferogram" />
+
 ### Shadowgraph tone curves and finite-fringe interferograms
 
 Compare photographic `tanh` vs signed `log1p` shadowgraph tone curves alongside infinite-fringe and tilted-mirror

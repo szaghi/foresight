@@ -3,9 +3,12 @@
 program foresight_optical_test
 use, intrinsic :: iso_fortran_env, only : output_unit
 use foresight, only : body_mask, crop_image, crop_plane, film_grain, fringe_count, gaussian_blur, &
-                      interferogram_filter, interferogram_finite, mesh_plane, optical_percentile, percentile_clip, &
+                      interferogram_filter, interferogram_finite, mesh_plane, optical_percentile, &
+                      optical_ray_result, optical_ray_spec, optical_raytrace_volume, percentile_clip, &
                       schlieren_directional, schlieren_filter, schlieren_rainbow, script_object, shadowgraph_filter, &
-                      symmetric_range, tone_map, vignette, I4P, I8P, R8P
+                      symmetric_range, tone_map, vignette, volume_object, I4P, I8P, R4P, R8P
+use foresight_gpu, only : gpu_set_enabled
+use fundal, only : dev_get_alloc_stats
 
 implicit none
 integer(I4P), parameter       :: NX = 96_I4P, NY = 64_I4P
@@ -21,7 +24,7 @@ character(len=256)            :: arg1, arg2
 character(len=:), allocatable :: msg
 type(mesh_plane)              :: pl, pl_crop
 type(script_object)           :: scr
-logical                       :: passed(16), exists
+logical                       :: passed(20), exists
 
 ! Build deterministic analytic 2D density field (bow-shock + expansion profile) with exact gradient & Laplacian
 ext = [-2.0_R8P, 4.0_R8P, -2.0_R8P, 2.0_R8P]
@@ -280,6 +283,101 @@ call scr%run_text('stats "src/tests/mesh/two-000000007-proc000000.h5" mesh ghost
                   'los z optical interferogram fringe 0.08 ref 0.0 finite carrier_spacing 0.2 carrier_angle 90 '// &
                   'phase 0.5 contrast 0.85 blur 0.5 grain 0.01 vignette 0.1', ios, msg)
 passed(16) = passed(16) .and. ios == 0_I4P
+
+! 17-20. Nonlinear curved-ray Gladstone-Dale 3D optical raytracer & oblique paraxial LOS (D2/D3)
+block
+   integer(I4P), parameter :: NV = 96_I4P, ND = 64_I4P
+   type(volume_object)      :: v_sph, v_lin
+   type(optical_ray_spec)   :: sp
+   type(optical_ray_result) :: r_abel, r_caus, r_obl, r_gpu, r_cpu
+   real(R8P)                :: a_r, dn, dxv, xv, yv, zv, rr2, b_u, exact_e, max_e_err, max_e_ref
+   real(R8P)                :: peak_irr, mean_irr, err_obl, err_gpu, gvec(3), u_obl(3), w_obl(3), l_ch, ex_eu
+   integer(I4P)             :: ii, jj, kk
+   integer(I8P)             :: n_live, b_live
+
+   ! 17. Analytic radial Gaussian refractive sphere n(r) = 1 + dn * exp(-r^2/a^2) vs exact Abel integral
+   a_r = 0.35_R8P ; dn = 5.0e-4_R8P
+   dxv = 2.0_R8P / real(NV, R8P)
+   call v_sph%init(NV, NV, NV, [-1.0_R8P, -1.0_R8P, -1.0_R8P], [dxv, dxv, dxv])
+   do kk = 1_I4P, NV
+      zv = -1.0_R8P + (real(kk, R8P) - 0.5_R8P) * dxv
+      do jj = 1_I4P, NV
+         yv = -1.0_R8P + (real(jj, R8P) - 0.5_R8P) * dxv
+         do ii = 1_I4P, NV
+            xv = -1.0_R8P + (real(ii, R8P) - 0.5_R8P) * dxv
+            rr2 = xv * xv + yv * yv + zv * zv
+            v_sph%v(ii, jj, kk) = real(exp(-rr2 / (a_r * a_r)), R4P)
+         enddo
+      enddo
+   enddo
+   sp%origin = [0.0_R8P, 0.0_R8P, -2.0_R8P] ; sp%view_dir = [0.0_R8P, 0.0_R8P, 1.0_R8P]
+   sp%up = [0.0_R8P, 1.0_R8P, 0.0_R8P] ; sp%width = 1.6_R8P ; sp%height = 1.6_R8P
+   sp%nu = ND ; sp%nv = ND ; sp%gladstone_dale = dn ; sp%rho_ref = 0.0_R8P
+   sp%step_scale = 0.25_R8P ; sp%screen_distance = 0.5_R8P ; sp%paraxial = .false.
+   call optical_raytrace_volume(v_sph, sp, r_abel, ios, msg)
+   max_e_err = 0.0_R8P ; max_e_ref = 0.0_R8P
+   jj = ND / 2_I4P
+   do ii = 5_I4P, ND - 4_I4P
+      b_u = -0.5_R8P * sp%width + (real(ii, R8P) - 0.5_R8P) * (sp%width / real(ND, R8P))
+      yv  = -0.5_R8P * sp%height + (real(jj, R8P) - 0.5_R8P) * (sp%height / real(ND, R8P))
+      exact_e = -2.0_R8P * sqrt(PI) * dn * (b_u / a_r) * exp(-(b_u * b_u + yv * yv) / (a_r * a_r))
+      max_e_err = max(max_e_err, abs(r_abel%eps_u(ii, jj) - exact_e))
+      max_e_ref = max(max_e_ref, abs(exact_e))
+   enddo
+   passed(17) = ios == 0_I4P .and. (max_e_err / max(max_e_ref, 1.0e-12_R8P)) <= 2.0e-3_R8P
+
+   ! 18. Strong focusing lens caustic: peak irradiance >= 2.5x and total energy conservation 1.00 +- 0.02
+   sp%gladstone_dale = 0.06_R8P
+   sp%screen_distance = 1.4_R8P
+   sp%width = 2.0_R8P ; sp%height = 2.0_R8P
+   call optical_raytrace_volume(v_sph, sp, r_caus, ios, msg)
+   peak_irr = maxval(r_caus%irradiance)
+   mean_irr = sum(r_caus%irradiance) / real(ND * ND, R8P)
+   passed(18) = ios == 0_I4P .and. peak_irr >= 2.5_R8P .and. abs(mean_irr - 1.0_R8P) <= 0.02_R8P
+
+   ! 19. Oblique-angle paraxial LOS on exact linear density field rho = 1 + g . x inside [-1, 1]^3
+   gvec = [0.7_R8P, -0.4_R8P, 0.3_R8P]
+   call v_lin%init(32_I4P, 32_I4P, 32_I4P, [-1.0_R8P, -1.0_R8P, -1.0_R8P], [2.0_R8P/32.0_R8P, 2.0_R8P/32.0_R8P, 2.0_R8P/32.0_R8P])
+   do kk = 1_I4P, 32_I4P
+      zv = -1.0_R8P + (real(kk, R8P) - 0.5_R8P) * (2.0_R8P / 32.0_R8P)
+      do jj = 1_I4P, 32_I4P
+         yv = -1.0_R8P + (real(jj, R8P) - 0.5_R8P) * (2.0_R8P / 32.0_R8P)
+         do ii = 1_I4P, 32_I4P
+            xv = -1.0_R8P + (real(ii, R8P) - 0.5_R8P) * (2.0_R8P / 32.0_R8P)
+            v_lin%v(ii, jj, kk) = real(1.0_R8P + gvec(1)*xv + gvec(2)*yv + gvec(3)*zv, R4P)
+         enddo
+      enddo
+   enddo
+   w_obl = [0.4_R8P, 0.3_R8P, 0.8660254037844386_R8P]
+   w_obl = w_obl / sqrt(dot_product(w_obl, w_obl))
+   u_obl = [w_obl(3), 0.0_R8P, -w_obl(1)]
+   u_obl = u_obl / sqrt(dot_product(u_obl, u_obl))
+   sp%origin = -3.0_R8P * w_obl ; sp%view_dir = w_obl ; sp%up = [0.0_R8P, 1.0_R8P, 0.0_R8P]
+   sp%width = 0.4_R8P ; sp%height = 0.4_R8P ; sp%nu = 15_I4P ; sp%nv = 15_I4P
+   sp%gladstone_dale = 1.0e-3_R8P ; sp%rho_ref = 1.0_R8P ; sp%step_scale = 0.25_R8P ; sp%paraxial = .true.
+   call optical_raytrace_volume(v_lin, sp, r_obl, ios, msg)
+   ! Center ray passes through origin (0,0,0): exact chord length in [-1,1]^3 is 2 / maxval(abs(w_obl))
+   l_ch = 2.0_R8P / maxval(abs(w_obl))
+   ex_eu = (sp%gladstone_dale / (1.0_R8P + sp%gladstone_dale * sp%rho_ref)) * dot_product(gvec, u_obl) * l_ch
+   err_obl = abs(r_obl%eps_u(8, 8) - ex_eu) / max(abs(ex_eu), 1.0e-12_R8P)
+   passed(19) = ios == 0_I4P .and. err_obl <= 1.0e-4_R8P
+
+   ! 20. GPU vs CPU parity (<= 1e-5) + zero leaked FUNDAL device allocations
+   sp%origin = [0.0_R8P, 0.0_R8P, -2.0_R8P] ; sp%view_dir = [0.0_R8P, 0.0_R8P, 1.0_R8P]
+   sp%width = 1.8_R8P ; sp%height = 1.8_R8P ; sp%nu = ND ; sp%nv = ND
+   sp%gladstone_dale = 0.04_R8P ; sp%rho_ref = 0.0_R8P ; sp%step_scale = 0.5_R8P ; sp%paraxial = .false.
+   call optical_raytrace_volume(v_sph, sp, r_gpu, ios, msg)
+   call gpu_set_enabled(.false.)
+   call optical_raytrace_volume(v_sph, sp, r_cpu, ios, msg)
+   call gpu_set_enabled(.true.)
+   err_gpu = max(maxval(abs(r_gpu%eps_u - r_cpu%eps_u)), maxval(abs(r_gpu%eps_v - r_cpu%eps_v)))
+   call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
+   passed(20) = ios == 0_I4P .and. err_gpu <= 1.0e-5_R8P .and. n_live == 0_I8P
+   if (.not. all(passed(17:20))) then
+      write(output_unit, '(A,4ES11.3,2F8.3,I6)') 'curved-ray diag:', max_e_err/max(max_e_ref,1e-12_R8P), &
+            err_obl, err_gpu, mean_irr, peak_irr, real(n_live, R8P), ios
+   endif
+endblock
 
 ! Optional binary dump mode for cross-compiler byte-identity & IRIS Python parity verification
 call get_command_argument(1, arg1)

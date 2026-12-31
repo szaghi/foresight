@@ -293,9 +293,31 @@ flowchart LR
 
 ### Current Physical & Implementation Boundaries
 
-1. **Paraxial straight-ray (linear-optics) model**: optical observables are computed by integrating $\rho$, $\nabla\rho$, or $\nabla^2\rho$ along straight rays (`los_field`) rather than tracing curved rays through refractive index $n = 1 + K\rho$. Finite beam-deflection caustics and ray crossing in extreme hypersonic density gradients are not modeled.
-2. **Axis-aligned LOS integration**: `los_field` and `mpi_insitu_optical` integrate along coordinate axes `1` ($x$), `2` ($y$), or `3` ($z$); arbitrary oblique viewing-angle line-of-sight integration is not yet implemented (arbitrary oblique *slices* are supported via `slice_oblique_field`).
-3. **CPU-serial 2D filter stage**: while 3D mesh extraction and `los_field` slab integration are OpenMP/MPI parallel, the 2D array filters in `foresight_optical` (`gaussian_blur`, `optical_percentile`, tone mapping) currently execute serially on CPU in FP64.
+1. **Paraxial straight-ray (`los_field`) AND nonlinear curved-ray (`optical_raytrace_volume`) optics**:
+   - Fast axis-aligned paraxial LOS integration (`los_field` / `mpi_insitu_optical`) remains the zero-overhead default for standard shadowgraph/schlieren/interferogram plates.
+   - For arbitrary oblique viewing angles or strong refractive-index gradients (shock focusing, caustics), `optical_raytrace_volume(vol, spec, res)` (`foresight_optical_ray`, re-exported by `foresight`) integrates the nonlinear Gladstone–Dale eikonal ray equation $d\mathbf{x}/ds = \mathbf{d}$, $d(n\mathbf{d})/ds = K\nabla\rho$ ($n = 1 + K\rho$) via 4th-order Runge–Kutta (RK4) in perturbation momentum form (or exact oblique straight-ray LOS with `spec%paraxial = .true.`) on both CPU OpenMP and FUNDAL GPU (`DEV_OAC` / `DEV_OMP`), followed by deterministic atomic-free host bilinear irradiance splatting.
+2. **CPU-serial 2D filter stage**: while 3D mesh extraction, `los_field`, and `optical_raytrace_volume` are OpenMP/GPU/MPI parallel, the 2D array filters in `foresight_optical` (`gaussian_blur`, `optical_percentile`, tone mapping) currently execute in FP64 on CPU.
+
+### Nonlinear Curved-Ray Gladstone-Dale Raytracing
+
+<Plot name="cb_optical_curved_caustic" png dark :width="1020" :height="760" />
+
+```fortran
+type(optical_ray_spec)   :: sp
+type(optical_ray_result) :: res
+
+sp%origin = [-0.45_R8P, 0.25_R8P, -2.2_R8P]
+sp%view_dir = [0.20_R8P, -0.10_R8P, 1.0_R8P]
+sp%width = 2.0_R8P ; sp%height = 2.0_R8P ; sp%nu = 256_I4P ; sp%nv = 256_I4P
+sp%gladstone_dale = 0.055_R8P ; sp%rho_ref = 1.0_R8P
+sp%screen_distance = 1.45_R8P ; sp%paraxial = .false.
+call optical_raytrace_volume(vol, sp, res, iostat=ios, iomsg=msg)
+```
+
+Outputs on `res`:
+- `res%eps_u(nu, nv)`, `res%eps_v(nu, nv)`: exit deflection angles [rad] in the detector `(u, v)` basis (feed directly into `schlieren_directional`, `schlieren_rainbow`, or synthetic BOS).
+- `res%opl(nu, nv)`: curved optical path length difference $\int K(\rho - \rho_{\text{ref}})\,ds$ (feed into `interferogram_filter` / `interferogram_finite`).
+- `res%irradiance(nu, nv)`: deterministically bilinear-splatted detector irradiance (`1.0` = undisturbed collimated beam; sharp peaks $> 2.5$ mark optical caustics).
 
 ## Parameter Tuning Guide
 

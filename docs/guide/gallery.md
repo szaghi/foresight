@@ -46,6 +46,7 @@ ADAM/IRIS-grade publication plates. See [CFD Fields](mesh) and [Optical Flow Vis
   <Plot name="cb_png_plate" png :width="900" :height="520" caption="Standalone pure-Fortran PNG schlieren plate (zero libcairo/libpng)" />
   <Plot name="cb_optical_trio" svg :width="960" :height="340" caption="Shadowgraph, schlieren, and interferogram trio on a supersonic bow shock" />
   <Plot name="cb_optical_schlieren_knives" png dark :width="1140" :height="620" caption="2x3 schlieren knife-edge plate: 0°, 90°, 45°, inverted magnitude, Toepler dark-field, and Howes rainbow HSV" />
+  <Plot name="cb_optical_curved_caustic" png dark :width="1020" :height="760" caption="2x2 oblique paraxial LOS vs nonlinear RK4 curved-ray Gladstone-Dale caustics, schlieren, and OPL interferogram" />
   <Plot name="cb_optical_shadow_interf" png dark :width="1020" :height="680" caption="2x2 optical comparison: tanh and log1p shadowgraphs, infinite-fringe and finite-fringe Mach-Zehnder interferograms" />
   <Plot name="cb_streamlines" svg :width="640" :height="380" caption="2D RK4 streamlines: inflow rake and Jobard-Lefer wake seeding" />
   <Plot name="cb_q_criterion_slice" svg :width="600" :height="520" caption="3D Taylor-Green Q-criterion slice with Q-contours" />

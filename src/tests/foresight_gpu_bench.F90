@@ -10,6 +10,7 @@ program foresight_gpu_bench
 use foresight_gpu, only : gpu_backend_name, gpu_init, gpu_is_available, gpu_set_enabled, gpu_sync
 use foresight_insitu_device_kernels, only : INSITU_OP_GRAD, INSITU_OP_VAR, slice_adam_device_blocks
 use foresight_isosurface, only : isosurface_object
+use foresight_optical_ray, only : optical_ray_result, optical_ray_spec, optical_raytrace_volume
 use foresight_render3d, only : scene3d_object, transfer_function_object
 use foresight_surface, only : surface_object
 use foresight_unstructured, only : VTK_TETRA, unstructured_mesh_object
@@ -32,6 +33,7 @@ call bench_marching_tets(nfail)
 call bench_adam_device_slice(nfail)
 call bench_fp32_volume_raycast(nfail)
 call bench_vol_shadows_scattering(nfail)
+call bench_optical_raytrace(nfail)
 
 call dev_get_alloc_stats(allocs=n_live, bytes=b_live)
 if (n_live /= 0_I8P) then
@@ -43,7 +45,7 @@ if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_gpu_bench: FAILED (', nfail, ' failures)'
    error stop 'foresight_gpu_bench failed'
 endif
-print '(A,I0)', 'foresight_gpu_bench: all 7 GPU/CPU checks passed. live_allocs=', n_live
+print '(A,I0)', 'foresight_gpu_bench: all 8 GPU/CPU checks passed. live_allocs=', n_live
 
 contains
    subroutine bench_volume_raycast(nfail)
@@ -610,6 +612,79 @@ contains
             ' 2run_diff=', ndiff, ' t_gpu=', t_gpu, 's t_cpu=', t_cpu, 's speedup=', t_cpu / max(t_gpu, 1.0e-6_R8P), 'x'
    endif
    endsubroutine bench_vol_shadows_scattering
+
+   subroutine bench_optical_raytrace(nfail)
+   !< 512x512 RK4 curved-ray Gladstone-Dale optical raytrace through a 128^3 density volume (target >= 10x speedup).
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P)                :: nv, nr, nrep, i, j, k, ios, ndiff
+   integer(I8P)                :: c0, c1, crate
+   real(R8P)                   :: t_gpu, t_cpu, dx, x, y, z, r2, max_err
+   type(volume_object)         :: vol
+   type(optical_ray_spec)      :: sp
+   type(optical_ray_result)    :: rg1, rg2, rc
+   character(len=:), allocatable :: msg
+
+   if (gpu_is_available()) then
+      nv = 128_I4P ; nr = 512_I4P ; nrep = 3_I4P
+   else
+      nv = 48_I4P ; nr = 128_I4P ; nrep = 1_I4P
+   endif
+
+   dx = 2.0_R8P / real(nv, R8P)
+   call vol%init(nv, nv, nv, [-1.0_R8P, -1.0_R8P, -1.0_R8P], [dx, dx, dx])
+   do k = 1_I4P, nv
+      z = -1.0_R8P + (real(k, R8P) - 0.5_R8P) * dx
+      do j = 1_I4P, nv
+         y = -1.0_R8P + (real(j, R8P) - 0.5_R8P) * dx
+         do i = 1_I4P, nv
+            x = -1.0_R8P + (real(i, R8P) - 0.5_R8P) * dx
+            r2 = x * x + y * y + z * z
+            vol%v(i, j, k) = real(exp(-r2 / 0.16_R8P), R4P)
+         enddo
+      enddo
+   enddo
+
+   sp%origin = [0.0_R8P, 0.0_R8P, -2.0_R8P] ; sp%view_dir = [0.0_R8P, 0.0_R8P, 1.0_R8P]
+   sp%up = [0.0_R8P, 1.0_R8P, 0.0_R8P] ; sp%width = 2.0_R8P ; sp%height = 2.0_R8P
+   sp%nu = nr ; sp%nv = nr ; sp%gladstone_dale = 0.05_R8P ; sp%rho_ref = 0.0_R8P
+   sp%step_scale = 0.5_R8P ; sp%screen_distance = 1.2_R8P ; sp%paraxial = .false.
+
+   if (.not. gpu_is_available()) then
+      call optical_raytrace_volume(vol, sp, rc, ios, msg)
+      if (ios /= 0_I4P) then ; nfail = nfail + 1_I4P ; else ; print '(A)', '  ok curved-ray optical (CPU fallback)' ; endif
+      return
+   endif
+
+   call optical_raytrace_volume(vol, sp, rg1, ios, msg)
+   call gpu_sync()
+   call system_clock(c0, crate)
+   do i = 1_I4P, nrep
+      call optical_raytrace_volume(vol, sp, rg1, ios, msg)
+   enddo
+   call gpu_sync()
+   call system_clock(c1)
+   t_gpu = real(c1 - c0, R8P) / (real(max(crate, 1_I8P), R8P) * real(nrep, R8P))
+
+   call optical_raytrace_volume(vol, sp, rg2, ios, msg)
+   ndiff = count(rg1%eps_u /= rg2%eps_u) + count(rg1%eps_v /= rg2%eps_v)
+
+   call gpu_set_enabled(.false.)
+   call system_clock(c0, crate)
+   call optical_raytrace_volume(vol, sp, rc, ios, msg)
+   call system_clock(c1)
+   t_cpu = real(c1 - c0, R8P) / real(max(crate, 1_I8P), R8P)
+   call gpu_set_enabled(.true.)
+
+   max_err = max(maxval(abs(rg1%eps_u - rc%eps_u)), maxval(abs(rg1%eps_v - rc%eps_v)))
+   if (ios /= 0_I4P .or. ndiff /= 0_I4P .or. max_err > 1.0e-5_R8P .or. (t_cpu / max(t_gpu, 1.0e-6_R8P)) < 10.0_R8P) then
+      print '(A,2I8,3ES11.3)', 'FAIL bench_optical_raytrace:', ios, ndiff, max_err, t_gpu, t_cpu
+      nfail = nfail + 1_I4P
+   else
+      print '(A,I0,A,I0,A,I0,A,ES9.2,A,I0,A,F7.4,A,F7.4,A,F6.1,A)', &
+            '  ok GPU curved-ray optical ', nv, '^3 ', nr, 'x', nr, ': max_err=', max_err, &
+            ' 2run_diff=', ndiff, ' t_gpu=', t_gpu, 's t_cpu=', t_cpu, 's speedup=', t_cpu / max(t_gpu, 1.0e-6_R8P), 'x'
+   endif
+   endsubroutine bench_optical_raytrace
 
    pure subroutine add_tet(conn, cstart, ctypes, c, v1, v2, v3, v4)
    integer(I4P), intent(inout) :: conn(:), cstart(:), ctypes(:), c

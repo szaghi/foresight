@@ -34,6 +34,16 @@ optical path difference directly to bright/dark fringes (`interferogram_filter` 
 
 <Plot name="cb_optical_shadow_interf" png dark :width="1020" :height="680" />
 
+## Nonlinear Curved-Ray Gladstone–Dale Raytracing & Oblique LOS
+
+When density gradients are strong enough to bend light rays into caustics — or when you need an arbitrary oblique
+viewing angle through a 3D density volume — call `optical_raytrace_volume(vol, spec, res)` (CPU OpenMP and FUNDAL GPU
+`DEV_OAC` / `DEV_OMP`):
+
+<<< @/examples/snippets/cb_optical_curved_caustic-curved_ray.f90{fortran}
+
+<Plot name="cb_optical_curved_caustic" png dark :width="1020" :height="760" />
+
 ## Archival Photographic Plates (Grain, Vignette, and Body Masking)
 
 Combining `interferogram_filter` (or `schlieren_filter`) with deterministic SplitMix64 `film_grain`, `vignette`, and a
