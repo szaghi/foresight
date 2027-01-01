@@ -1,0 +1,2 @@
+$ cb_3d_clip_glyphs
+cb_3d_clip_glyphs: glyphs=216

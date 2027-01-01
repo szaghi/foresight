@@ -1,0 +1,2 @@
+$ cb_3d_interactive
+cb_3d_interactive: meshes=3

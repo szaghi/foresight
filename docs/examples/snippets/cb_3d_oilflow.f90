@@ -77,9 +77,11 @@ call trace_surface_streamlines(verts, tris, loads%tau_vert, seeds, oil_lines, ri
 call sc%init(width=960_I4P, height=600_I4P, background='#0d131a', ssao=.true., ssaa=.true.)
 call sc%set_shadows(on=.true.)
 call sc%set_camera([2.6_R8P, -3.5_R8P, 1.55_R8P], [0.05_R8P, 0.0_R8P, 0.0_R8P], fov_deg=34.0_R8P)
-call sc%add_isosurface(wall_cp, palette='coolwarm', clim=[-1.2_R8P, 1.0_R8P], specular=0.28_R8P, shininess=36.0_R8P)
+call sc%add_isosurface(wall_cp, palette='vik', clim=[-1.2_R8P, 1.0_R8P], specular=0.28_R8P, shininess=36.0_R8P)
 call sc%add_isosurface(ribbons, color='#f7f3e3', ambient=0.45_R8P, diffuse=0.55_R8P, specular=0.15_R8P)
-call sc%set_triad(on=.true., corner='bl', size_px=54.0_R8P)
+call sc%set_title('Prolate Spheroid (AoA = 12 deg): Wall Cp & Oil-Flow')
+call sc%add_colorbar(palette='vik', clim=[-1.2_R8P, 1.0_R8P], label='Cp', position='right')
+call sc%set_triad(on=.true., corner='bottom-left', size_px=46.0_R8P)
 call sc%save('cb_3d_oilflow.png', ios, msg)
 call sc%free()
 if (ios /= 0_I4P) error stop msg

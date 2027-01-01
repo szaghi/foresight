@@ -99,7 +99,8 @@ const docs = [
       { text: 'Loading AMR, VTK & curvilinear meshes', link: '/tutorial/06-cfd-2d-optical/01-loading-meshes' },
       { text: 'Derived fields & vortex criteria',      link: '/tutorial/06-cfd-2d-optical/02-derived-fields-and-vortices' },
       { text: 'Optical flow diagnostics',              link: '/tutorial/06-cfd-2d-optical/03-optical-flow' },
-      { text: 'Streamlines & publication plates',      link: '/tutorial/06-cfd-2d-optical/04-streamlines-and-plates' },
+      { text: '2D Fast-LIC, streamlines & plates',     link: '/tutorial/06-cfd-2d-optical/04-streamlines-and-plates' },
+      { text: 'Curved-ray optics & synthetic BOS',     link: '/tutorial/06-cfd-2d-optical/05-curved-ray-and-bos' },
     ],
   },
   {

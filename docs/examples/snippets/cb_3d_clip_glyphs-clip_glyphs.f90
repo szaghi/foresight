@@ -1,0 +1,11 @@
+call sc%init(width=960_I4P, height=640_I4P, background='#0d131a', ssao=.true., ssaa=.true.)
+call sc%set_camera([13.2_R8P, -11.4_R8P, 8.6_R8P], [PI, PI, PI], fov_deg=34.0_R8P)
+call sc%set_clip_plane(origin=[PI, PI, PI], normal=[-1.0_R8P, 0.35_R8P, 0.0_R8P])
+call sc%add_plane(floor_pl, palette='cividis', clim=[0.0_R8P, 2.2_R8P])
+call sc%add_isosurface(q_iso, palette='plasma', clim=[0.0_R8P, 1.1_R8P], specular=0.35_R8P, &
+                       edges=.true., edge_color='#0f172a', edge_width=0.85_R8P)
+call sc%add_glyphs(pts, vecs, kind='arrow', scale=0.65_R8P, scalars=spd, palette='plasma', clim=[0.0_R8P, 1.1_R8P])
+call sc%set_title('Clipped Q-Isosurface with Edges & 3D Velocity Glyphs')
+call sc%add_colorbar(palette='plasma', clim=[0.0_R8P, 1.1_R8P], label='|u|', position='right')
+call sc%set_triad(.true., corner='bottom-left', size_px=44.0_R8P)
+call sc%save('cb_3d_clip_glyphs.png', iostat=ios, iomsg=msg)

@@ -49,6 +49,9 @@ call sc%add_isosurface(q_iso, palette='vik', clim=[-0.8_R8P, 0.8_R8P], specular=
 call sc%set_axes_box(.true., xlabel='x [m]', ylabel='y [m]', zlabel='z [m]')
 call sc%set_triad(.true., corner='bottom-left', size_px=44.0_R8P)
 call sc%set_scalebar(.true., length=2.0_R8P, unit='m', corner='bottom-right')
+call sc%set_title('Taylor-Green Vortex: Q-Criterion & Floor Vorticity')
+call sc%set_timestamp(time=1.5_R8P, unit='s', corner='top-right')
+call sc%add_colorbar(palette='vik', clim=[-0.8_R8P, 0.8_R8P], label='Helicity', position='right')
 call sc%save('cb_3d_annotated.png', iostat=ios, iomsg=msg)
 
 if (ios /= 0_I4P) error stop msg

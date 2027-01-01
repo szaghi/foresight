@@ -1,0 +1,2 @@
+$ cb_anim_gif_apng
+cb_anim_gif_apng: frames=18
