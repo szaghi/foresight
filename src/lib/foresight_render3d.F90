@@ -23,12 +23,13 @@ use foresight_palette, only : gnuplot_color, palette_object, palette_words
 use foresight_png, only : png_write
 use foresight_render3d_annot, only : MAX_COLORBARS3D, axes_box3d_object, colorbar3d_object, draw_scene3d_annotations, &
                                      scalebar3d_object, title3d_object, triad3d_object
+use foresight_render3d_html, only : html3d_mesh_object, html3d_scene_object, write_scene3d_html
 use foresight_render3d_kernels, only : render3d_gpu_cache, render_opaque_gpu, render_translucent_gpu, shade_deferred_gpu
 use foresight_surface, only : surface_object
 use foresight_volume, only : oblique_to_mesh, plane_to_mesh, volume_object
 use foresight_volume_render, only : MAX_VOLUMES, hg_phase, raycast_multivolume_composite, raycast_multivolume_ray, &
                                     raycast_volume_composite, raycast_volume_ray, transfer_function_object, volume_render_item
-use penf, only : I4P, R4P, R8P
+use penf, only : I1P, I4P, R4P, R8P
 #ifdef _OPENMP
 use omp_lib, only : omp_get_max_threads
 #endif
@@ -2190,18 +2191,139 @@ contains
    endsubroutine render
 
    subroutine save(self, file, iostat, iomsg, effort)
-   !< Render `self` and write standalone PNG `file` via `png_write`.
+   !< Render `self` and write standalone PNG (`*.png`) or interactive zero-CDN WebGL HTML (`*.html`/`*.htm`).
    class(scene3d_object),         intent(inout)        :: self   !< Scene.
-   character(len=*),              intent(in)           :: file   !< Output PNG path.
+   character(len=*),              intent(in)           :: file   !< Output PNG or HTML path.
    integer(I4P),                  intent(out)          :: iostat !< 0 on success.
    character(len=:), allocatable, intent(out)          :: iomsg  !< Error message.
-   integer(I4P),                  intent(in), optional :: effort !< Deflate effort.
+   integer(I4P),                  intent(in), optional :: effort !< Deflate effort (PNG only).
    integer(I4P), allocatable                           :: rgba(:,:,:) !< Pixels.
 
+   if (is_html_ext(trim(file))) then
+      call save_html_scene(self, trim(file), iostat, iomsg)
+      return
+   endif
    call self%render(rgba, iostat, iomsg)
    if (iostat /= 0_I4P) return
    call png_write(trim(file), rgba, effort=effort, iostat=iostat, iomsg=iomsg)
    endsubroutine save
+
+   subroutine save_html_scene(self, file, iostat, iomsg)
+   !< Export `self` as a self-contained zero-CDN WebGL interactive 3D HTML viewer.
+   type(scene3d_object),          intent(inout) :: self
+   character(len=*),              intent(in)    :: file
+   integer(I4P),                  intent(out)   :: iostat
+   character(len=:), allocatable, intent(out)   :: iomsg
+   type(html3d_scene_object)                    :: hs
+   integer(I4P)                                 :: m, iv, nv, lut_i, r, g, b, nva, k
+   real(R4P)                                    :: fidx, c(3), dspan
+
+   call self%camera%compute_basis()
+   hs%width = self%width
+   hs%height = self%height
+   hs%background = self%background
+   hs%cam_pos = self%camera%position
+   hs%cam_focal = self%camera%focal
+   hs%cam_up = self%camera%up
+   hs%fov_deg = self%camera%fov_deg
+   hs%orthographic = self%camera%orthographic
+   hs%ortho_scale = self%camera%eff_ortho
+   hs%custom_light = self%custom_light
+   hs%custom_light_dir = self%custom_light_dir
+   hs%clip_active = self%clip_active
+   hs%clip_origin = self%clip_origin
+   hs%clip_normal = self%clip_normal
+   hs%title_hud = self%title_hud
+   hs%n_colorbars = self%n_colorbars
+   hs%colorbars = self%colorbars
+   hs%n_meshes = self%n_meshes
+
+   if (self%n_meshes > 0_I4P) then
+      allocate(hs%meshes(self%n_meshes))
+      do m = 1_I4P, self%n_meshes
+         nv = self%meshes(m)%n_vertices
+         hs%meshes(m)%n_vertices = nv
+         hs%meshes(m)%n_triangles = self%meshes(m)%n_triangles
+         hs%meshes(m)%vertices = self%meshes(m)%vertices
+         hs%meshes(m)%normals = self%meshes(m)%normals
+         hs%meshes(m)%triangles = self%meshes(m)%triangles
+         hs%meshes(m)%ambient = self%meshes(m)%mat%ambient
+         hs%meshes(m)%diffuse = self%meshes(m)%mat%diffuse
+         hs%meshes(m)%specular = self%meshes(m)%mat%specular
+         hs%meshes(m)%shininess = self%meshes(m)%mat%shininess
+         hs%meshes(m)%opacity = self%meshes(m)%mat%opacity
+         hs%meshes(m)%two_sided = self%meshes(m)%mat%two_sided
+         hs%meshes(m)%show_edges = self%meshes(m)%mat%show_edges
+         hs%meshes(m)%edge_color = self%meshes(m)%mat%edge_color
+         allocate(hs%meshes(m)%colors(3, max(nv, 1_I4P)))
+         dspan = max(self%meshes(m)%mat%clim(2) - self%meshes(m)%mat%clim(1), 1.0e-20_R4P)
+         do iv = 1_I4P, nv
+            if (self%meshes(m)%mat%use_scalar .and. allocated(self%meshes(m)%scalars)) then
+               fidx = (self%meshes(m)%scalars(iv) - self%meshes(m)%mat%clim(1)) / dspan
+               lut_i = min(255_I4P, max(0_I4P, nint(255.0_R4P * min(1.0_R4P, max(0.0_R4P, fidx)), I4P)))
+               c = self%meshes(m)%mat%lut(:, lut_i)
+            else
+               c = self%meshes(m)%mat%color
+            endif
+            r = min(255_I4P, max(0_I4P, nint(255.0_R4P * c(1), I4P)))
+            g = min(255_I4P, max(0_I4P, nint(255.0_R4P * c(2), I4P)))
+            b = min(255_I4P, max(0_I4P, nint(255.0_R4P * c(3), I4P)))
+            hs%meshes(m)%colors(1, iv) = int(r - merge(256_I4P, 0_I4P, r > 127_I4P), I1P)
+            hs%meshes(m)%colors(2, iv) = int(g - merge(256_I4P, 0_I4P, g > 127_I4P), I1P)
+            hs%meshes(m)%colors(3, iv) = int(b - merge(256_I4P, 0_I4P, b > 127_I4P), I1P)
+         enddo
+      enddo
+   endif
+
+   nva = 0_I4P
+   if (allocated(self%volumes)) then
+      do iv = 1_I4P, self%n_volumes
+         if (self%volumes(iv)%active) nva = nva + 1_I4P
+      enddo
+   endif
+   hs%n_volumes = nva
+   if (nva > 0_I4P) then
+      allocate(hs%vol_lo(3, nva), hs%vol_hi(3, nva))
+      k = 0_I4P
+      do iv = 1_I4P, self%n_volumes
+         if (self%volumes(iv)%active) then
+            k = k + 1_I4P
+            hs%vol_lo(:, k) = self%volumes(iv)%lo
+            hs%vol_hi(:, k) = self%volumes(iv)%hi
+         endif
+      enddo
+   endif
+
+   call write_scene3d_html(hs, file, iostat, iomsg)
+   endsubroutine save_html_scene
+
+   pure logical function is_html_ext(path)
+   !< Return `.true.` when `path` ends with `.html` or `.htm` (case-insensitive).
+   character(len=*), intent(in) :: path
+   integer(I4P)                 :: n, i, ic
+   character(len=5)             :: tail
+
+   is_html_ext = .false.
+   n = len_trim(path, kind=I4P)
+   if (n >= 5_I4P) then
+      tail = path(n - 4_I4P:n)
+      do i = 1_I4P, 5_I4P
+         ic = iachar(tail(i:i))
+         if (ic >= 65_I4P .and. ic <= 90_I4P) tail(i:i) = achar(ic + 32_I4P)
+      enddo
+      if (tail == '.html') then
+         is_html_ext = .true. ; return
+      endif
+   endif
+   if (n >= 4_I4P) then
+      tail(1:4) = path(n - 3_I4P:n)
+      do i = 1_I4P, 4_I4P
+         ic = iachar(tail(i:i))
+         if (ic >= 65_I4P .and. ic <= 90_I4P) tail(i:i) = achar(ic + 32_I4P)
+      enddo
+      if (tail(1:4) == '.htm') is_html_ext = .true.
+   endif
+   endfunction is_html_ext
 
    subroutine embed_in_figure(self, fig, iostat, iomsg)
    !< Render `self` and embed it into the current panel of `fig` via `fig%rgbimage`.

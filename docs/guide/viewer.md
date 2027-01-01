@@ -113,6 +113,20 @@ places of the script's view; the title, the key and the color box keep their pla
 and the text devices draw the script's view only. Map views (`set view map`) zoom as 2D panels do not: they stay as
 drawn.
 
+## Interactive 3D WebGL Viewer (`scene3d_object`)
+
+Saving a 3D CFD scene (`scene3d_object`) to `*.html` or `*.htm` — either from Fortran (`call sc%save('scene.html', ios, msg)`) or from the declarative DSL (`scene { output "scene.html" ... }`) — writes a **self-contained, zero-CDN HTML5 + WebGL viewer** that opens directly from disk (`file://`) with no network access and no external libraries.
+
+![Interactive WebGL 3D wake preview](/examples/cb_3d_interactive.png)
+
+Open the live standalone page: [`cb_3d_interactive.html`](/examples/cb_3d_interactive.html).
+
+- **Geometry & shading:** packs every triangle mesh (STL bodies, Marching-Cubes isosurfaces, streamtubes, slices, 3D vector glyphs, wall $C_p$/$C_f$ patches, oil-flow ribbons) into base64-encoded Float32/Uint8/Uint16(or Uint32) buffers with two-sided studio Blinn–Phong lighting and separate opaque/translucent passes. Volumes (`add_volume`) are drawn as orange wireframe AABB bounding boxes with a reminder badge (export `.png` for full direct volume raycasting).
+- **Camera controls:** left-drag to orbit around the focal point, right-drag (or Shift+left-drag) to pan, mouse wheel to dolly zoom, plus preset view buttons (`+X`, `-X`, `+Y`, `-Y`, `+Z`, `-Z`, `Iso`, `Reset`) and `Persp` / `Ortho` projection toggle.
+- **Interactive hardware clip plane:** select `Off`, `X`, `Y`, or `Z`, flip the kept half-space (`Flip`), and scrub the range slider in real time across the scene bounding box (initialized from `sc%set_clip_plane(...)` if already active).
+- **Wireframe & HUD:** press `E` (or click **Edges**) to overlay mesh edges, view the embedded title banner, timestamp pill, colorbar legend(s), and live XYZ triad gizmo, or click **PNG** to capture a browser screenshot.
+- **Camera copy-back workflow:** the bottom-left readout displays live `camera pos ... focal ... up ... fov ...` coordinates — click **Copy camera** and paste straight into a `scene { ... }` script or Fortran `set_camera(...)` call for headless high-resolution PNG / orbit rendering.
+
 ## Limits
 
 - Tick labels regenerated after a zoom can be wider than the margin reserved by Fortran for the original ones.

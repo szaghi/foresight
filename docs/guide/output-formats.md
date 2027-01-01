@@ -8,7 +8,7 @@ The format follows the output name, in the library (`fig%save(file)`) and in scr
 
 | Output | Format |
 |---|---|
-| `*.html`, `*.htm` | interactive page: SVG plus the embedded [viewer](viewer) |
+| `*.html`, `*.htm` | interactive 2D SVG viewer ([viewer](viewer)) or self-contained zero-CDN WebGL 3D scene (`scene3d_object%save('scene.html')`) |
 | `*.svg` | static SVG |
 | `*.png` | standalone pure-Fortran raster PNG (anti-aliased lines, polygons, images, compiled-in fonts & TeX math) |
 | `*.pdf` | PDF, one page |
