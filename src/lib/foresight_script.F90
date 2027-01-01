@@ -1576,13 +1576,48 @@ contains
    endsubroutine dispatch_scene_block
 
    subroutine dispatch_temporal_cmd(statement, iostat, iomsg)
-   !< Dispatch a `temporal psd|stats|pod ...` statement to `foresight_temporal::run_temporal_command`.
+   !< Dispatch a `temporal psd|coherence|stats|pod|spod|dmd ...` statement to `foresight_temporal` or `foresight_modal`.
+   use foresight_modal, only : run_modal_command
    use foresight_temporal, only : run_temporal_command
    character(len=*),              intent(in)  :: statement !< Raw statement text.
    integer(I4P),                  intent(out) :: iostat    !< Status code.
    character(len=:), allocatable, intent(out) :: iomsg     !< Error diagnostic.
+   integer(I4P)                               :: i, n, s, e, c
+   character(len=16)                          :: sub
 
-   call run_temporal_command(statement, iostat, iomsg)
+   n = len_trim(statement) ; i = 1_I4P
+   do while (i <= n)
+      if (statement(i:i) /= ' ' .and. statement(i:i) /= char(9)) exit
+      i = i + 1_I4P
+   enddo
+   do while (i <= n)
+      if (statement(i:i) == ' ' .or. statement(i:i) == char(9)) exit
+      i = i + 1_I4P
+   enddo
+   do while (i <= n)
+      if (statement(i:i) /= ' ' .and. statement(i:i) /= char(9)) exit
+      i = i + 1_I4P
+   enddo
+   s = i
+   do while (i <= n)
+      if (statement(i:i) == ' ' .or. statement(i:i) == char(9)) exit
+      i = i + 1_I4P
+   enddo
+   e = i - 1_I4P
+   sub = ''
+   if (e >= s) then
+      do i = s, min(e, s + 15_I4P)
+         c = iachar(statement(i:i))
+         if (c >= iachar('A') .and. c <= iachar('Z')) c = c + 32_I4P
+         sub(i - s + 1_I4P:i - s + 1_I4P) = achar(c)
+      enddo
+   endif
+   select case (trim(sub))
+   case ('spod', 'spod_snapshots', 'dmd', 'dmd_snapshots')
+      call run_modal_command(statement, iostat, iomsg)
+   case default
+      call run_temporal_command(statement, iostat, iomsg)
+   endselect
    endsubroutine dispatch_temporal_cmd
 
 endmodule foresight_script

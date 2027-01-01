@@ -143,3 +143,11 @@ OMP_NUM_THREADS=8 mpirun -np 4 bin-mpi/foresight-mpi \
 <Plot name="cb_temporal_pod_psd" png dark :width="1080" :height="680" />
 
 <<< @/examples/snippets/cb_temporal_pod_psd-temporal.f90{fortran}
+
+### Spectral POD (`foresight_modal::spod_snapshots`)
+
+`foresight_modal` extends snapshot POD to frequency-resolved **Towne–Schmidt–Colonius Spectral POD (SPOD)**: overlapped windowed Welch block FFTs assemble the Hermitian cross-spectral density matrix $M(f_k) = \hat{Q}_k^H W \hat{Q}_k$ at every one-sided frequency bin $f_k$, solved via a pure-Fortran complex Hermitian cyclic Jacobi eigensolver with two-pass complex modified Gram–Schmidt $W$-reorthogonalization ($\|\Psi_k^H W \Psi_k - I\|_\infty \le 10^{-12}$, $\sum_m \lambda_m(f_k) = \sum_p w_p S_{pp}(f_k)$). Complex spatial modes export to `mesh_plane` (`mode_to_plane(..., part='real'|'imag'|'abs'|'phase')`) and VTK (`.vti`/`.vtkhdf`, `write_mode_vtk`).
+
+<Plot name="cb_modal_spod" png dark :width="1080" :height="380" />
+
+<<< @/examples/snippets/cb_modal_spod-spod.f90{fortran}

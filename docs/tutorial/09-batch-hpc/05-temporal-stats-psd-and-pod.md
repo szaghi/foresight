@@ -64,11 +64,16 @@ foresight --temporal-stats run/wake --field u --u u --v v --w w --axis z --pos 0
 
 # 3. Weighted Sirovich snapshot POD (writes mode_001..006.vti + pod_energy.csv):
 foresight --pod run/wake --field u --axis z --pos 0.0 --modes 6 -o wake_pod
+
+# 4. Towne-Schmidt-Colonius Spectral POD (writes wake_spod_spod_eigs.csv + wake_spod_spod_energy.csv):
+foresight --spod run/wake --field u --axis z --pos 0.0 --fs 64 --nperseg 64 --modes 4 -o wake_spod
 ```
 
-## High-Resolution Von Kármán Wake POD & Welch PSD Cookbook Example
+## High-Resolution Von Kármán Wake POD, Coherence & SPOD Cookbook Examples
 
 <Plot name="cb_temporal_pod_psd" png dark :width="1080" :height="680" caption="Primary and quadrature shedding POD modes, cumulative modal energy, and Welch PSD with harmonics" />
+
+<Plot name="cb_modal_spod" png dark :width="1080" :height="380" caption="Spectral POD (SPOD) eigenvalue spectrum showing sharp rank-1 separation at 10 Hz and 22 Hz and the corresponding coherent traveling-wave spatial modes" />
 
 ## Why it works
 

@@ -10,8 +10,8 @@ program foresight_cli
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use foresight, only : batch_manifest_object, build_scene_dsl, discover_checkpoints, encode_animation, file_fingerprint, &
                       find_step, FORESIGHT_VERSION, orbit_spec_object, parse_frame_range, parse_orbit_spec_str, &
-                      render_orbit, render_transient_script, run_temporal_command, scene3d_object, STEP_LAST, &
-                      xh5f_swmr_probe, I4P, I8P, R8P, script_object, sleep_ms, THEMES
+                      render_orbit, render_transient_script, run_modal_command, run_temporal_command, scene3d_object, &
+                      STEP_LAST, xh5f_swmr_probe, I4P, I8P, R8P, script_object, sleep_ms, THEMES
 use foresight_mesh_xh5f, only : FILE_NAME_LEN
 
 implicit none
@@ -177,6 +177,8 @@ contains
          temp_mode = 'coherence' ; temp_input = option_value(a)
       case ('--pod')
          temp_mode = 'pod' ; temp_input = option_value(a)
+      case ('--spod')
+         temp_mode = 'spod' ; temp_input = option_value(a)
       case ('--field')
          temp_field = option_value(a)
       case ('--axis')
@@ -251,6 +253,7 @@ contains
       case ('psd')       ; out_p = 'welch_psd.csv'
       case ('coherence') ; out_p = 'coherence.csv'
       case ('stats')     ; out_p = 'temporal_stats.csv'
+      case ('spod')      ; out_p = 'spod'
       case default       ; out_p = 'pod'
       endselect
    endif
@@ -269,12 +272,21 @@ contains
       if (len(temp_u) > 0 .and. len(temp_v) > 0 .and. len(temp_w) > 0) then
          cmd = cmd//' u "'//temp_u//'" v "'//temp_v//'" w "'//temp_w//'"'
       endif
+   case ('spod')
+      cmd = 'temporal spod "'//temp_input//'" field "'//temp_field//'" axis '//temp_axis//' pos '//temp_pos// &
+            ' fs '//temp_fs//' window '//temp_win//' output "'//out_p//'"'
+      if (len(temp_seg) > 0) cmd = cmd//' nperseg '//temp_seg
+      if (len(temp_modes) > 0) cmd = cmd//' modes '//temp_modes
    case default ! 'pod'
       cmd = 'temporal pod "'//temp_input//'" field "'//temp_field//'" axis '//temp_axis//' pos '//temp_pos// &
             ' output "'//out_p//'"'
       if (len(temp_modes) > 0) cmd = cmd//' modes '//temp_modes
    endselect
-   call run_temporal_command(cmd, status, iomsg)
+   if (temp_mode == 'spod') then
+      call run_modal_command(cmd, status, iomsg)
+   else
+      call run_temporal_command(cmd, status, iomsg)
+   endif
    if (status /= 0_I4P) then
       write(error_unit, '(A)') 'foresight: '//iomsg
    else
@@ -558,7 +570,9 @@ contains
    write(output_unit, '(A)') '      --fps N             frame rate for --encode (default 24)'
    write(output_unit, '(A)') '      --temporal-stats P  stream Chan-Welford mean/RMS/TKE across checkpoint series prefix P'
    write(output_unit, '(A)') '      --welch-psd FILE    compute Welch one-sided PSD from 1D probe log FILE (--col, --fs, --nperseg)'
+   write(output_unit, '(A)') '      --coherence FILE    compute two-probe cross-PSD & coherence (--col, --col2, --file2, --fs)'
    write(output_unit, '(A)') '      --pod PREFIX        compute Sirovich snapshot POD across checkpoint series (--field, --modes)'
+   write(output_unit, '(A)') '      --spod PREFIX       compute Spectral POD across series (--field, --fs, --nperseg, --modes)'
    write(output_unit, '(A)') '  -V, --version           show the version'
    write(output_unit, '(A)') '  -h, --help              show this help'
    endsubroutine print_usage

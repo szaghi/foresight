@@ -21,6 +21,7 @@ use foresight_mesh, only : mesh_block, mesh_field, mesh_object
 use foresight_mesh_fields, only : line_field, los_field, ortho_slices, slice_field, slice_oblique_field
 use foresight_mesh_slice, only : mesh_line, mesh_oblique_plane, mesh_plane
 use foresight_mesh_xh5f, only : find_step, STEP_LAST, xh5f_object, xh5f_swmr_probe, xh5f_swmr_watcher
+use foresight_modal, only : run_modal_command, spod_result_object, spod_snapshots
 use foresight_optical, only : body_mask, bos_background_pattern, bos_from_deflections, bos_render, crop_image, crop_plane, &
                               film_grain, fringe_count, gaussian_blur, interferogram_filter, interferogram_finite, &
                               optical_percentile, percentile_clip, schlieren_directional, schlieren_filter, &
@@ -132,7 +133,10 @@ public :: cross_psd
 public :: fft_1d
 public :: pod_result_object
 public :: pod_snapshots
+public :: run_modal_command
 public :: run_temporal_command
+public :: spod_result_object
+public :: spod_snapshots
 public :: temporal_stats_object
 public :: temporal_stats_series
 public :: welch_psd
