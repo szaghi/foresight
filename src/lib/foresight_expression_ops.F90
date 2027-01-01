@@ -19,6 +19,7 @@ use penf, only : I4P, I8P, R8P
 implicit none
 private
 public :: value_object
+public :: instruction_object
 public :: name_object
 public :: value_list
 public :: expression_host
@@ -332,6 +333,14 @@ type :: value_list
    type(value_object), allocatable :: items(:) !< Elements.
    logical,            allocatable :: set(:)   !< The element has a value (an array element may have none).
 endtype value_list
+
+type :: instruction_object
+   !< Stack code instruction.
+   integer(I4P)       :: op    = OP_CONSTANT !< Operation code.
+   integer(I4P)       :: arg   = 0_I4P       !< Column, function or jump target.
+   type(value_object) :: v                   !< Constant.
+   integer(I4P)       :: calls = 0_I4P       !< OP_RECURSE: nested calls added.
+endtype instruction_object
 
 type, abstract :: expression_host
    !< What runs the function blocks an expression calls and keeps the variables it assigns and reads as it runs: a

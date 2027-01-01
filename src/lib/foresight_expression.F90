@@ -61,6 +61,7 @@ use foresight_time, only : civil_time, strftime, strptime
 use penf, only : I4P, I8P, R8P
 
 use foresight_expression_ops
+use foresight_expression_builtins, only : cells_time, eval_time_now, eval_vm, push_instruction
 
 implicit none
 private
@@ -86,15 +87,6 @@ interface push
    module procedure push_instruction
    module procedure push_array
 endinterface push
-
-
-type :: instruction_object
-   !< Stack code instruction.
-   integer(I4P)       :: op  = OP_CONSTANT !< Operation code.
-   integer(I4P)       :: arg = 0_I4P       !< Column, function or jump target.
-   type(value_object) :: v                 !< Constant.
-   integer(I4P)       :: calls = 0_I4P     !< OP_RECURSE: the nested calls it adds (the inline ones it is inside).
-endtype instruction_object
 
 
 type :: frame_object
@@ -1648,28 +1640,16 @@ contains
       endsubroutine truncate_to
 
       subroutine time_now
-      !< `time(x)`, the last instruction its argument: the time now (UTC) replaces it, as an integer (`x` an integer), a
-      !< real (`x` a real) or, `x` a format, as the text `strftime(x, now)`.
-      integer(I4P) :: last     !< Last instruction.
-      integer(I4P) :: dt(8)    !< date_and_time values.
-      real(R8P)    :: now      !< Seconds since 1970 UTC.
-      type(value_object) :: v  !< Result.
+      !< `time(x)`, the last instruction its argument: the time now (UTC) replaces it.
+      integer(I4P)       :: last !< Last instruction.
+      type(value_object) :: v    !< Result.
 
       last = size(self%code, kind=I4P)
       if (self%code(last)%op /= OP_CONSTANT) then
          call syntax('time takes a constant: time(0), time(0.0) or time("format")')
          return
       endif
-      call date_and_time(values=dt)
-      now = civil_time(int(dt(1), I8P), int(dt(2), I8P), int(dt(3), I8P), int(dt(5), I8P), int(dt(6), I8P), &
-                       real(dt(7), R8P) + 0.001_R8P * real(dt(8), R8P)) - 60.0_R8P * real(dt(4), R8P)
-      if (self%code(last)%v%is_string) then
-         v = string_value(strftime(self%code(last)%v%s, now))
-      elseif (self%code(last)%v%is_int) then
-         v = int_value(floor(now, I8P))
-      else
-         v = value_object(r=now)
-      endif
+      call eval_time_now(self%code(last)%v, v)
       self%code(last)%v = v
       endsubroutine time_now
 
@@ -3056,30 +3036,6 @@ contains
    endif
    endfunction evaluate
 
-   pure function cells_time(cells, c, format) result(t)
-   !< The time `format` reads from cell `c` on, the following cells joined by a blank as many times as the format has
-   !< blanks (a time `2024-03-01 10:00` spans two whitespace separated cells, as gnuplot reads it); NaN if it does not
-   !< match.
-   type(name_object), intent(in) :: cells(:) !< Row cell texts.
-   integer(I4P),      intent(in) :: c        !< First cell.
-   character(len=*),  intent(in) :: format   !< Time format.
-   real(R8P)                     :: t        !< Time [s].
-   character(len=:), allocatable :: text     !< Joined cells.
-   integer(I4P)                  :: k        !< Cell counter.
-   integer(I4P)                  :: blanks   !< Blanks of the format.
-   logical                       :: ok       !< Matched.
-
-   blanks = 0_I4P
-   do k = 1_I4P, len(format, kind=I4P)
-      if (format(k:k) == ' ') blanks = blanks + 1_I4P
-   enddo
-   text = cells(c)%text
-   do k = c + 1_I4P, min(c + blanks, size(cells, kind=I4P))
-      text = text//' '//cells(k)%text
-   enddo
-   call strptime(format, text, t, ok)
-   endfunction cells_time
-
    pure subroutine set_time(self, timefmt)
    !< Make the field a time field: a plain column is read with `timefmt` (empty: a number again).
    class(expression_object), intent(inout) :: self    !< Expression.
@@ -3170,441 +3126,20 @@ contains
    endfunction uses_text
 
    recursive subroutine run(self, row, point, top, defined, error, cells, heads, place, host)
-   !< Run the stack code on a data row: `top` is the typed value, `defined` false if undefined; `error` the type error
-   !< that made it undefined (E_NONE if none: a missing cell, a domain error); `cells`, `heads`, `place` as `evaluate`.
-   class(expression_object), intent(in)            :: self                 !< Expression.
-   real(R8P),                intent(in)            :: row(:)               !< Row cells.
-   integer(I4P),             intent(in)            :: point                !< Point number.
-   type(value_object),       intent(out)           :: top                  !< Value.
-   logical,                  intent(out)           :: defined              !< Defined.
-   integer(I4P),             intent(out), optional :: error                !< Type error.
-   type(name_object),        intent(in),  optional :: cells(:)             !< Row cell texts.
-   type(name_object),        intent(in),  optional :: heads(:)             !< Header cell texts of the dataset.
-   integer(I4P),             intent(in),  optional :: place(2)             !< Block within the dataset and dataset.
-   class(expression_host),   intent(inout), optional :: host               !< Interpreter (see `expression_host`).
-   type(value_object)             :: stack(max(1_I4P, self%depth)) !< Operand stack.
-   type(value_object)             :: result                         !< Operation result.
-   integer(I8P)                   :: c                              !< Column number.
-   integer(I4P)                   :: pc                             !< Next instruction.
-   integer(I4P)                   :: sp                             !< Stack top.
-   integer(I4P)                   :: n                              !< Arguments of a call.
-   integer(I4P)                   :: err                            !< Type error.
-   logical                        :: ok                             !< Defined.
-   integer(I4P)                   :: fp                             !< Frame: slot before the arguments of a call.
-   integer(I4P)                   :: level                          !< Nested user function calls (gnuplot's depth).
-   integer(I4P)                   :: calls                          !< Active recursive calls.
-   integer(I4P)                   :: back(3, merge(MAX_CALLS, 0_I4P, self%recursive)) !< Their return: pc, fp, level.
-   character(len=:), allocatable  :: message                        !< A function block's error.
-   integer(I4P)                   :: mode                           !< Integer overflow handling (the host's).
-   integer(I8P)                   :: seeds(2)                       !< rand's seeds (the host's, kept after).
+   !< Run the stack code on a data row via `foresight_expression_builtins::eval_vm`.
+   class(expression_object), intent(in)              :: self
+   real(R8P),                intent(in)              :: row(:)
+   integer(I4P),             intent(in)              :: point
+   type(value_object),       intent(out)             :: top
+   logical,                  intent(out)             :: defined
+   integer(I4P),             intent(out),   optional :: error
+   type(name_object),        intent(in),    optional :: cells(:)
+   type(name_object),        intent(in),    optional :: heads(:)
+   integer(I4P),             intent(in),    optional :: place(2)
+   class(expression_host),   intent(inout), optional :: host
 
-   top = value_object()
-   defined = .false.
-   mode = OVERFLOW_FLOAT
-   seeds = 1234567890_I8P
-   if (present(host)) then
-      mode = host%overflow_mode
-      seeds = host%rand_seeds
-   endif
-   fp = 0_I4P
-   level = 0_I4P
-   calls = 0_I4P
-   if (present(error)) error = E_NONE
-   err = E_NONE
-   sp = 0_I4P
-   pc = 1_I4P
-   ok = .true.
-   do while (pc <= size(self%code, kind=I4P))
-      associate(instruction => self%code(pc))
-         pc = pc + 1_I4P
-         ! gnuplot's undefined value only passes along: an operation on it is an error
-         n = operands(instruction%op, int(instruction%v%i, I4P))
-         if (n > 0_I4P) then
-            if (any(stack(sp - n + 1_I4P:sp)%is_undef)) then
-               if (present(error)) error = E_UNINIT
-               return
-            endif
-         endif
-         select case (instruction%op)
-         case (OP_CONSTANT)
-            sp = sp + 1_I4P
-            stack(sp) = instruction%v
-         case (OP_COLUMN)
-            sp = sp + 1_I4P
-            call column(int(instruction%arg, I8P), stack(sp), ok)
-         case (OP_COLUMN_NAMED)
-            ! a name not resolved against a header: no column
-            sp = sp + 1_I4P
-            call column(int(NO_COLUMN, I8P), stack(sp), ok)
-         case (OP_COLUMN_OF)
-            c = -1_I8P
-            if (stack(sp)%is_string) call numeric(stack(sp), ok, err)
-            if (.not. ok) then
-               c = -1_I8P
-            elseif (stack(sp)%is_int) then
-               c = stack(sp)%i
-            elseif (abs(stack(sp)%r) < INT_LIMIT) then
-               c = int(stack(sp)%r, I8P)
-            endif
-            call column(c, stack(sp), ok)
-         case (OP_STRCOL)
-            call column_text(stack(sp), ok)
-         case (OP_COLUMNHEAD)
-            call header_text(stack(sp), ok, err)
-         case (OP_TIMECOLUMN)
-            call time_cell(stack(sp - 1_I4P), stack(sp), ok, err)
-            sp = sp - 1_I4P
-         case (OP_NEGATE)
-            if (stack(sp)%is_string) call numeric(stack(sp), ok, err)
-            if (.not. ok) then
-               continue
-            elseif (stack(sp)%is_int .and. stack(sp)%i /= LEAST) then
-               stack(sp)%i = -stack(sp)%i
-            else
-               result = value_object(r=-real_of(stack(sp)))
-               result%im = -stack(sp)%im
-               stack(sp) = result
-            endif
-         case (OP_NOT)
-            call condition(stack(sp), ok, err)
-            if (ok) stack(sp) = logical_value(.not. truth(stack(sp)))
-         case (OP_TRUTH)
-            call condition(stack(sp), ok, err)
-            if (ok) stack(sp) = logical_value(truth(stack(sp)))
-         case (OP_ADD:OP_NE)
-            if (stack(sp - 1_I4P)%is_string) call numeric(stack(sp - 1_I4P), ok, err)
-            if (stack(sp)%is_string .and. ok) call numeric(stack(sp), ok, err)
-            if (ok) call binary(instruction%op, stack(sp - 1_I4P), stack(sp), result, ok, mode)
-            if (self%degrees .and. instruction%op == OP_ATAN2 .and. ok) result%r = result%r * (180.0_R8P / PI)
-            sp = sp - 1_I4P
-            stack(sp) = result
-         case (OP_BAND:OP_SHR)
-            call bitwise(instruction%op, stack(sp - 1_I4P), stack(sp), result, ok, err)
-            sp = sp - 1_I4P
-            stack(sp) = result
-         case (OP_BNOT)
-            if (stack(sp)%is_int .and. .not. stack(sp)%is_string) then
-               stack(sp)%i = not(stack(sp)%i)
-            else
-               ok = .false.
-               err = E_BITWISE
-            endif
-         case (OP_CONCAT:OP_STRNE)
-            call string_binary(instruction%op, stack(sp - 1_I4P), stack(sp), result, ok, err)
-            sp = sp - 1_I4P
-            stack(sp) = result
-         case (OP_SUBSTRING)
-            call substring(stack(sp - 2_I4P), stack(sp - 1_I4P), stack(sp), result, ok, err)
-            sp = sp - 2_I4P
-            stack(sp) = result
-         case (OP_CALL)
-            n = int(instruction%v%i, I4P)
-            call string_function(instruction%arg, stack(sp - n + 1_I4P:sp), result, ok, err)
-            sp = sp - n + 1_I4P
-            stack(sp) = result
-         case (OP_FUNCTION)
-            if (stack(sp)%is_string) call numeric(stack(sp), ok, err)
-            if (.not. ok) then
-               continue
-            elseif (self%degrees) then
-               call unary_degrees(instruction%arg, stack(sp), result, ok, mode)
-            else
-               call unary(instruction%arg, stack(sp), result, ok, mode)
-            endif
-            stack(sp) = result
-         case (OP_JUMP)
-            pc = instruction%arg
-         case (OP_JUMP_UNLESS)
-            call condition(stack(sp), ok, err)
-            if (.not. ok) then
-               continue
-            elseif (.not. truth(stack(sp))) then
-               pc = instruction%arg
-            endif
-            sp = sp - 1_I4P
-         case (OP_AND_JUMP)
-            call condition(stack(sp), ok, err)
-            if (.not. ok) then
-               continue
-            elseif (.not. truth(stack(sp))) then
-               stack(sp) = logical_value(.false.)
-               pc = instruction%arg
-            else
-               sp = sp - 1_I4P
-            endif
-         case (OP_OR_JUMP)
-            call condition(stack(sp), ok, err)
-            if (.not. ok) then
-               continue
-            elseif (truth(stack(sp))) then
-               stack(sp) = logical_value(.true.)
-               pc = instruction%arg
-            else
-               sp = sp - 1_I4P
-            endif
-         case (OP_ELEMENT)
-            associate(list => self%lists(instruction%arg))
-               call index_of(stack(sp), c, ok)
-               if (.not. ok) then
-                  err = E_NONNUMERIC
-               elseif (c < 1_I8P .or. c > size(list%items, kind=I8P)) then
-                  ok = .false.
-                  err = E_INDEX
-               elseif (.not. list%set(c)) then
-                  ! an element without a value: gnuplot's undefined value
-                  stack(sp) = undefined_value()
-               else
-                  stack(sp) = list%items(c)
-               endif
-            endassociate
-         case (OP_LOAD)
-            sp = sp + 1_I4P
-            stack(sp) = stack(fp + instruction%arg)
-         case (OP_RECURSE)
-            if (level + instruction%calls > MAX_CALLS) then
-               ok = .false.
-               err = E_DEPTH
-            else
-               calls = calls + 1_I4P
-               back(:, calls) = [pc, fp, level]
-               fp = sp - int(instruction%v%i, I4P)
-               level = level + instruction%calls
-               pc = instruction%arg
-            endif
-         case (OP_DEPTH)
-            if (level + instruction%calls > MAX_CALLS) then
-               ok = .false.
-               err = E_DEPTH
-            endif
-         case (OP_RETURN)
-            stack(fp + 1_I4P) = stack(sp)
-            sp = fp + 1_I4P
-            pc = back(1, calls)
-            fp = back(2, calls)
-            level = back(3, calls)
-            calls = calls - 1_I4P
-         case (OP_STOP)
-            exit
-         case (OP_RAND)
-            call random_next(stack(sp), seeds, ok, err)
-            if (present(host)) host%rand_seeds = seeds
-         case (OP_SPECIAL)
-            n = MATH_ARGS(instruction%arg)
-            if (MATH_FUNCTIONS(instruction%arg) == 'palette' .and. present(host)) then
-               ! gnuplot's palette(z): the interpreter's current palette and color axis
-               if (stack(sp)%is_string) call numeric(stack(sp), ok, err)
-               if (ok) then
-                  block
-                     real(R8P) :: packed !< The color.
-
-                     call host%host_palette(real_of(stack(sp)), packed)
-                     stack(sp) = int_value(int(packed, I8P))
-                  endblock
-               endif
-            else
-               call special(instruction%arg, stack(sp - n + 1_I4P:sp), result, ok, err)
-               sp = sp - n + 1_I4P
-               stack(sp) = result
-            endif
-         case (OP_BLOCK)
-            n = int(instruction%v%i, I4P)
-            if (.not. present(host)) then
-               ok = .false.
-               err = E_BLOCK
-            else
-               call host%host_block(self%blocks(instruction%arg)%text, stack(sp - n + 1_I4P:sp), result, ok, message)
-               if (.not. ok .and. len(message) > 0) then
-                  err = E_BLOCK
-                  host%block_message = message
-               elseif (.not. ok) then
-                  ! no return: gnuplot's undefined value
-                  ok = .true.
-                  result = undefined_value()
-               endif
-               sp = sp - n + 1_I4P
-               stack(sp) = result
-            endif
-         case (OP_COLLAPSE)
-            stack(sp - instruction%arg) = stack(sp)
-            sp = sp - instruction%arg
-         case (OP_ASSIGN)
-            if (present(host)) call host%host_store(self%stores(instruction%arg)%text, stack(sp))
-         case (OP_VOXEL)
-            block
-               real(R8P) :: q(3)  !< The point.
-               real(R8P) :: v     !< The value.
-               logical   :: found !< A grid active.
-
-               if (stack(sp - 2_I4P)%is_string) call numeric(stack(sp - 2_I4P), ok, err)
-               if (stack(sp - 1_I4P)%is_string .and. ok) call numeric(stack(sp - 1_I4P), ok, err)
-               if (stack(sp)%is_string .and. ok) call numeric(stack(sp), ok, err)
-               if (ok) then
-                  q = [real_of(stack(sp - 2_I4P)), real_of(stack(sp - 1_I4P)), real_of(stack(sp))]
-                  found = .false.
-                  if (present(host)) call host%host_voxel(q, v, found)
-                  if (.not. found) then
-                     ok = .false.
-                     err = E_NOVOXEL
-                  endif
-               endif
-               sp = sp - 2_I4P
-               if (ok) stack(sp) = value_object(r=v)
-            endblock
-         case (OP_FETCH_ELEMENT)
-            call index_of(stack(sp), c, ok)
-            if (.not. ok) then
-               err = E_NONNUMERIC
-            else
-               block
-                  logical :: set !< With a value.
-
-                  set = .false.
-                  if (present(host)) call host%host_element_fetch(self%stores(instruction%arg)%text, c, stack(sp), ok, &
-                                                                  set)
-                  if (.not. ok) then
-                     err = E_INDEX
-                  elseif (.not. set) then
-                     stack(sp) = undefined_value()
-                  endif
-               endblock
-            endif
-         case (OP_ASSIGN_ELEMENT)
-            call index_of(stack(sp - 1_I4P), c, ok)
-            if (.not. ok) then
-               err = E_NONNUMERIC
-            else
-               if (present(host)) call host%host_element_store(self%stores(instruction%arg)%text, c, stack(sp), ok)
-               if (.not. ok) err = E_INDEX
-            endif
-            if (ok) then
-               stack(sp - 1_I4P) = stack(sp)
-               sp = sp - 1_I4P
-            endif
-         case (OP_FETCH)
-            sp = sp + 1_I4P
-            block
-               logical :: found !< The variable has a value.
-
-               found = .false.
-               if (present(host)) call host%host_fetch(self%stores(instruction%arg)%text, stack(sp), found)
-               if (.not. found) then
-                  stack(sp) = instruction%v
-                  if (instruction%calls == 0_I4P) then
-                     ok = .false.
-                     err = E_NOVAR
-                  endif
-               endif
-            endblock
-         endselect
-      endassociate
-      if (.not. ok) then
-         if (present(error)) error = err
-         return
-      endif
-   enddo
-   if (sp == 1_I4P) then
-      top = stack(1)
-      defined = .not. top%is_undef
-      if (top%is_undef .and. present(error)) error = E_UNDEF
-   endif
-   contains
-      pure subroutine column(c, value, ok)
-      !< Column `c` of the row; column 0 is the point number; a missing cell is undefined.
-      integer(I8P),       intent(in)    :: c     !< Column.
-      type(value_object), intent(out)   :: value !< Cell.
-      logical,            intent(inout) :: ok    !< Defined.
-
-      value = value_object()
-      if (c == 0_I8P) then
-         value%r = real(point, R8P)
-      elseif (c >= 1_I8P .and. c <= size(row, kind=I8P)) then
-         value%r = row(c)
-         if (ieee_is_nan(value%r)) ok = .false.
-      elseif ((c == -1_I8P .or. c == -2_I8P) .and. present(place)) then
-         ! the pseudo-columns: -1 the block within the dataset, -2 the dataset (gnuplot's index), integers
-         value = int_value(int(place(-c), I8P))
-      else
-         ok = .false.
-      endif
-      endsubroutine column
-
-      pure subroutine column_text(value, ok)
-      !< `strcol(value)`: the text of the column `value` numbers (a header name if a string), undefined if none.
-      type(value_object), intent(inout) :: value !< Column number or name; its text.
-      logical,            intent(inout) :: ok    !< Defined.
-      integer(I8P)                      :: c     !< Column.
-      integer(I4P)                      :: k     !< Header cell counter.
-
-      c = -1_I8P
-      if (value%is_string) then
-         if (present(heads)) then
-            do k = 1_I4P, size(heads, kind=I4P)
-               if (heads(k)%text == value%s) then
-                  c = k
-                  exit
-               endif
-            enddo
-         endif
-      elseif (value%is_int) then
-         c = value%i
-      elseif (abs(value%r) < INT_LIMIT) then
-         c = int(value%r, I8P)
-      endif
-      ok = present(cells)
-      if (ok) ok = c >= 1_I8P .and. c <= size(cells, kind=I8P)
-      if (ok) value = string_value(cells(c)%text)
-      endsubroutine column_text
-
-      pure subroutine time_cell(value, format, ok, err)
-      !< `timecolumn(value, format)`: the column `value` numbers read as a time with `format` (the cells after it
-      !< joined by blanks, as a format with blanks spans them), undefined if it does not match.
-      type(value_object), intent(inout) :: value  !< Column number; its time.
-      type(value_object), intent(in)    :: format !< Time format.
-      logical,            intent(inout) :: ok     !< Defined.
-      integer(I4P),       intent(inout) :: err    !< Type error.
-      integer(I8P)                      :: c      !< Column.
-      real(R8P)                         :: t      !< Time.
-
-      c = -1_I8P
-      if (.not. format%is_string) then
-         ok = .false.
-         err = E_NOTSTRING
-         return
-      endif
-      if (value%is_string) call numeric(value, ok, err)
-      if (.not. ok) return
-      if (value%is_int) then
-         c = value%i
-      elseif (abs(value%r) < INT_LIMIT) then
-         c = int(value%r, I8P)
-      endif
-      ok = present(cells)
-      if (ok) ok = c >= 1_I8P .and. c <= size(cells, kind=I8P)
-      if (.not. ok) return
-      t = cells_time(cells, int(c, I4P), format%s)
-      ok = .not. ieee_is_nan(t)
-      if (ok) value = value_object(r=t)
-      endsubroutine time_cell
-
-      pure subroutine header_text(value, ok, err)
-      !< `columnhead(value)`: the text of column `value` in the first row of the dataset, undefined if none.
-      type(value_object), intent(inout) :: value !< Column number; its header text.
-      logical,            intent(inout) :: ok    !< Defined.
-      integer(I4P),       intent(inout) :: err   !< Type error.
-      integer(I8P)                      :: c     !< Column.
-
-      c = -1_I8P
-      if (value%is_string) call numeric(value, ok, err)
-      if (.not. ok) return
-      if (value%is_int) then
-         c = value%i
-      elseif (abs(value%r) < INT_LIMIT) then
-         c = int(value%r, I8P)
-      endif
-      ok = present(heads)
-      if (ok) ok = c >= 1_I8P .and. c <= size(heads, kind=I8P)
-      if (ok) value = string_value(heads(c)%text)
-      endsubroutine header_text
+   call eval_vm(self%code, self%depth, self%recursive, self%degrees, self%lists, self%blocks, self%stores, &
+                row, point, top, defined, error=error, cells=cells, heads=heads, place=place, host=host)
    endsubroutine run
 
    pure function first_column(self) result(c)
@@ -3763,21 +3298,6 @@ contains
    endfunction present_true
 
    ! private procedures
-   pure subroutine push_instruction(list, item)
-   !< Append `item` to `list` (an unallocated `list` is empty), through a temporary: see `push`.
-   type(instruction_object), allocatable, intent(inout) :: list(:)  !< List.
-   type(instruction_object),              intent(in)    :: item     !< New item.
-   type(instruction_object), allocatable                :: grown(:) !< List, one more.
-   integer(I4P)                                         :: n        !< Items before the push.
-
-   n = 0_I4P
-   if (allocated(list)) n = size(list, kind=I4P)
-   allocate(grown(n + 1_I4P))
-   if (n > 0_I4P) grown(1_I4P:n) = list
-   grown(n + 1_I4P) = item
-   call move_alloc(grown, list)
-   endsubroutine push_instruction
-
    pure subroutine push_array(list, item)
    !< Append `item` to `list` (an unallocated `list` is empty), through a temporary: see `push`.
    type(user_array), allocatable, intent(inout) :: list(:)  !< List.

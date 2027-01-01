@@ -46,9 +46,10 @@ flowchart TD
 ## Layers
 
 - **Interpreter** (`foresight_script` facade + sibling modules `foresight_script_state`, `foresight_script_util`,
-  `foresight_script_set_axes`, `foresight_script_set_style`, `foresight_script_unset`, `foresight_script_annotations`,
-  `foresight_script_binary`, `foresight_script_commands`, `foresight_script_plot`, `foresight_script_plot_helpers`; plus
-  `foresight_tokens`, `foresight_datafile`, `foresight_expression` / `foresight_expression_ops`, `foresight_smooth`,
+  `foresight_script_loops`, `foresight_script_set_axes`, `foresight_script_set_style`, `foresight_script_unset`,
+  `foresight_script_annotations`, `foresight_script_binary`, `foresight_script_commands`, `foresight_script_plot`,
+  `foresight_script_splot`, `foresight_script_plot_helpers`; plus `foresight_tokens`, `foresight_datafile`,
+  `foresight_expression` / `foresight_expression_ops` / `foresight_expression_builtins`, `foresight_smooth`,
   `foresight_hulls`, `foresight_time`, `foresight_fit`, `foresight_stats`): turns gnuplot statements into calls of the
   figure API. It lives in the library, so the command line tool is a thin shell and Fortran code can run scripts too.
   Errors are returned, not stopped on, which lets a watch loop survive a bad cycle.
@@ -56,8 +57,8 @@ flowchart TD
   `foresight_axes_state`, `foresight_axes_layout`, `foresight_axes_draw`, `foresight_axes_3d`,
   `foresight_axes_3d_project`; plus `foresight_axis`, `foresight_series`, `foresight_style`, `foresight_theme`,
   `foresight_annotations`): panels, axes with gnuplot range semantics, series with their style, labels, arrows and
-  objects, the page colors of a theme. Every non-font-table source module stays under 4,000 LOC using plain sibling
-  modules (no F2008 submodules) so parallel builds scale across cores on all compilers.
+  objects, the page colors of a theme. Every non-font-table source module stays strictly under **3,500 LOC** using
+  plain sibling modules (no F2008 submodules) so parallel builds scale across cores on all compilers.
 - **3D** (`foresight_view3d`, `foresight_pm3d`, `foresight_contour`, `foresight_dgrid3d`): gnuplot's
   3D transform and layout (graph3d), the pm3d quadrangles in gnuplot's order with its z clipping and lighting
   (pm3d.c), the contour lines (contour.c), the gridding of scattered data (dgrid3d). A 3D view is
@@ -92,12 +93,18 @@ flowchart TD
   normalized arc-length RK4 streamlines (power-clustered inflow rakes, Jobard–Lefer even wake seeding, and
   Bishop-frame 3D streamtubes); and full-bleed publication plate helpers (split views, multi-level color-coded AMR
   grids, translucent colorbar pills, body overlays, and zoomed callout insets).
-- **Temporal statistics, spectral analysis & modal decomposition** (`foresight_temporal`):
+- **Temporal statistics, spectral analysis & modal decomposition** (`foresight_temporal`, `foresight_modal`):
   zero-dependency pure-Fortran unsteady analysis — first-sample-shifted streaming Chan–Welford mean, RMS, symmetric
   Reynolds stresses, and TKE (`temporal_stats_object`, `temporal_stats_series`), $O(N\log N)$ radix-2 Cooley–Tukey
-  and Bluestein chirp-$z$ 1D complex FFT (`fft_1d`) with Welch one-sided PSD (`welch_psd`), and weighted Sirovich
-  snapshot POD solved via cyclic Jacobi with modified Gram–Schmidt $W$-reorthogonalization (`pod_result_object`,
-  `pod_snapshots` + `mesh_plane`/`volume_object`/VTK export).
+  and Bluestein chirp-$z$ 1D complex FFT (`fft_1d`) with Welch one-sided PSD (`welch_psd`), Cross-PSD & coherence
+  (`cross_psd`, `coherence_1d`), weighted Sirovich snapshot POD (`pod_result_object`, `pod_snapshots`),
+  Towne–Schmidt–Colonius Spectral POD (`spod_result_object`, `spod_snapshots`, complex Hermitian cyclic Jacobi), and
+  Tu et al. Exact/Projected DMD (`dmd_result_object`, `dmd_snapshots`, thin SVD + Francis double-shift QR real-Schur
+  eigensolver).
+- **Multi-view 3D plates & interactive WebGL** (`foresight_render3d_grid`, `foresight_render3d_html`,
+  `foresight_scene_dsl`): `scene3d_grid_object` and `scene_grid { ... }` compose `rows × cols` 3D viewports into
+  composite PNGs with shared colorbars and single-context (`gl.scissor`/`gl.viewport`) synchronized zero-CDN WebGL 3D
+  HTML pages.
 - **3D CFD extraction, rendering, GPU offload & MPI in-situ/batch HPC** (`foresight_isosurface`,
   `foresight_isosurface_kernels`, `foresight_volume`, `foresight_render3d`, `foresight_render3d_annot`,
   `foresight_render3d_kernels`, `foresight_volume_render`, `foresight_volume_render_kernels`, `foresight_gpu`,
