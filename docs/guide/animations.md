@@ -151,3 +151,11 @@ OMP_NUM_THREADS=8 mpirun -np 4 bin-mpi/foresight-mpi \
 <Plot name="cb_modal_spod" png dark :width="1080" :height="380" />
 
 <<< @/examples/snippets/cb_modal_spod-spod.f90{fortran}
+
+### Exact & Projected DMD (`foresight_modal::dmd_snapshots`)
+
+`dmd_snapshots` implements Tu et al. (2014) **Exact DMD** (and optional `projected=.true.` Projected DMD) in pure Fortran with zero LAPACK dependencies: a thin SVD of $X_1 = U_r \Sigma_r V_r^T$ (symmetric cyclic Jacobi + two-pass MGS), reduced Koopman operator $\tilde{A} = U_r^T X_2 V_r \Sigma_r^{-1}$, Householder upper-Hessenberg reduction + Francis implicit double-shift QR real-Schur eigensolver, and thin complex MGS QR least-squares modal amplitudes $b = \Phi^+ x_1$. Continuous frequencies $f_j = \operatorname{Im}(\omega_j)/(2\pi)$ and growth/decay rates $\sigma_j = \operatorname{Re}(\omega_j)$ separate damped, neutral, and growing dynamics directly; `dmd%reconstruct(t, field)` evaluates arbitrary-time reconstructions, and `mode_to_plane` / `write_mode_vtk` export complex spatial modes.
+
+<Plot name="cb_modal_dmd" png dark :width="1080" :height="380" />
+
+<<< @/examples/snippets/cb_modal_dmd-dmd.f90{fortran}

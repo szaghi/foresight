@@ -67,13 +67,18 @@ foresight --pod run/wake --field u --axis z --pos 0.0 --modes 6 -o wake_pod
 
 # 4. Towne-Schmidt-Colonius Spectral POD (writes wake_spod_spod_eigs.csv + wake_spod_spod_energy.csv):
 foresight --spod run/wake --field u --axis z --pos 0.0 --fs 64 --nperseg 64 --modes 4 -o wake_spod
+
+# 5. Exact Dynamic Mode Decomposition (writes wake_dmd_dmd_spectrum.csv):
+foresight --dmd run/wake --field u --axis z --pos 0.0 --dt 0.01 --rank 8 -o wake_dmd
 ```
 
-## High-Resolution Von Kármán Wake POD, Coherence & SPOD Cookbook Examples
+## High-Resolution Von Kármán Wake POD, Coherence, SPOD & DMD Cookbook Examples
 
 <Plot name="cb_temporal_pod_psd" png dark :width="1080" :height="680" caption="Primary and quadrature shedding POD modes, cumulative modal energy, and Welch PSD with harmonics" />
 
 <Plot name="cb_modal_spod" png dark :width="1080" :height="380" caption="Spectral POD (SPOD) eigenvalue spectrum showing sharp rank-1 separation at 10 Hz and 22 Hz and the corresponding coherent traveling-wave spatial modes" />
+
+<Plot name="cb_modal_dmd" png dark :width="1080" :height="380" caption="Exact DMD discrete Ritz eigenvalues relative to the unit circle and recovered spatial modes for damped (6 Hz) and growing (15 Hz) wake instabilities" />
 
 ## Why it works
 

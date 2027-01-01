@@ -98,9 +98,12 @@ foresight --pod out/run --field 'vorticity(u,v,w)' --axis z --pos 0.0 --modes 8 
 
 # Towne-Schmidt-Colonius Spectral POD (writes spod_out_spod_eigs.csv and spod_out_spod_energy.csv)
 foresight --spod out/run --field 'vorticity(u,v,w)' --axis z --pos 0.0 --fs 100 --nperseg 64 --modes 4 -o spod_out
+
+# Exact Dynamic Mode Decomposition (writes dmd_out_dmd_spectrum.csv)
+foresight --dmd out/run --field 'vorticity(u,v,w)' --axis z --pos 0.0 --dt 0.01 --rank 10 -o dmd_out
 ```
 
-Inside a `.gp` script, `temporal psd`, `temporal coherence`, `temporal stats`, `temporal pod`, and `temporal spod` can generate CSV outputs and plot them immediately on the next line.
+Inside a `.gp` script, `temporal psd`, `temporal coherence`, `temporal stats`, `temporal pod`, `temporal spod`, and `temporal dmd` can generate CSV outputs and plot them immediately on the next line.
 
 ## Watch mode
 

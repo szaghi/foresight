@@ -1,8 +1,8 @@
 !< Tests for foresight_modal: Towne-Schmidt-Colonius SPOD (and Exact/Projected DMD).
 program foresight_modal_test
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
-use foresight, only : I4P, I8P, R8P, mesh_object, mesh_plane, run_modal_command, script_object, spod_result_object, &
-                      spod_snapshots, welch_psd, write_vtk
+use foresight, only : I4P, I8P, R8P, dmd_result_object, dmd_snapshots, mesh_object, mesh_plane, run_modal_command, &
+                      script_object, spod_result_object, spod_snapshots, welch_psd, write_vtk
 implicit none
 
 integer(I4P) :: n_pass, n_fail
@@ -12,6 +12,8 @@ n_pass = 0_I4P ; n_fail = 0_I4P
 call check_spod_traveling_waves()
 call check_spod_plane_and_vtk()
 call check_spod_command_series()
+call check_dmd_three_mode_system()
+call check_dmd_command_series()
 
 write(output_unit, '(A,I0,A,I0,A)') 'foresight_modal_test: ', n_pass, ' passed, ', n_fail, ' failed'
 if (n_fail /= 0_I4P) error stop 'foresight_modal_test failed'
@@ -197,4 +199,105 @@ contains
    call assert_ok(ios == 0_I4P .and. ex1 .and. ex2 .and. sz1 > 100_I4P .and. sz2 > 100_I4P, &
                   'temporal spod script directive writes _spod_eigs.csv and _spod_energy.csv')
    endsubroutine check_spod_command_series
+
+   subroutine check_dmd_three_mode_system()
+   !< Synthetic 3-mode damped/growing/oscillating dynamical system:
+   !< Mode 1: f1=5 Hz, sigma1=-0.20 (complex conjugate pair)
+   !< Mode 2: f2=17 Hz, sigma2=+0.05 (complex conjugate pair)
+   !< Mode 3: f3=0 Hz, sigma3=-0.10 (pure real decaying exponential)
+   !< Verify frequency & growth-rate error <= 1e-10 and multi-step reconstruct rel L2 error <= 1e-11.
+   integer(I4P), parameter       :: NX = 12_I4P, NY = 8_I4P, ND = NX * NY, NS = 60_I4P
+   real(R8P),    parameter       :: PI = acos(-1.0_R8P), DT = 0.01_R8P
+   real(R8P),    parameter       :: F1 = 5.0_R8P, S1 = -0.20_R8P
+   real(R8P),    parameter       :: F2 = 17.0_R8P, S2 = 0.05_R8P
+   real(R8P),    parameter       :: F3 = 0.0_R8P, S3 = -0.10_R8P
+   real(R8P)                     :: snaps(ND, NS), x, y, t, ph1, ph2
+   real(R8P), allocatable        :: rec(:)
+   type(dmd_result_object)       :: dmd, dmd_p
+   type(mesh_plane)              :: tpl, pl_r
+   integer(I4P)                  :: ix, iy, id, it, j, ios, sz
+   real(R8P)                     :: err_f1, err_s1, err_f2, err_s2, err_s3, rec_err, rel, nrm
+   character(len=:), allocatable :: msg
+   logical                       :: ex
+
+   do iy = 1_I4P, NY
+      y = -1.0_R8P + 2.0_R8P * real(iy - 1_I4P, R8P) / real(NY - 1_I4P, R8P)
+      do ix = 1_I4P, NX
+         x = real(ix - 1_I4P, R8P) / real(NX - 1_I4P, R8P)
+         id = ix + (iy - 1_I4P) * NX
+         do it = 1_I4P, NS
+            t = real(it - 1_I4P, R8P) * DT
+            ph1 = 2.0_R8P * PI * (F1 * t - 0.8_R8P * x)
+            ph2 = 2.0_R8P * PI * (F2 * t + 1.3_R8P * x)
+            snaps(id, it) = 1.4_R8P * exp(S1 * t) * exp(-y * y) * cos(ph1) + &
+                            0.7_R8P * exp(S2 * t) * y * exp(-1.5_R8P * y * y) * sin(ph2) + &
+                            0.9_R8P * exp(S3 * t) * cos(PI * x) * cos(0.5_R8P * PI * y)
+         enddo
+      enddo
+   enddo
+
+   call dmd_snapshots(snaps, DT, dmd, rank=5_I4P)
+   call assert_ok(dmd%rank == 5_I4P, 'exact DMD recovers exact rank=5 for 2 complex pairs + 1 real mode')
+
+   err_f1 = 1.0e9_R8P ; err_s1 = 1.0e9_R8P
+   err_f2 = 1.0e9_R8P ; err_s2 = 1.0e9_R8P
+   err_s3 = 1.0e9_R8P
+   do j = 1_I4P, dmd%rank
+      if (abs(dmd%freq(j) - F1) < err_f1) then
+         err_f1 = abs(dmd%freq(j) - F1) ; err_s1 = abs(dmd%growth(j) - S1)
+      endif
+      if (abs(dmd%freq(j) - F2) < err_f2) then
+         err_f2 = abs(dmd%freq(j) - F2) ; err_s2 = abs(dmd%growth(j) - S2)
+      endif
+      if (abs(dmd%freq(j) - F3) < 1.0e-6_R8P) then
+         err_s3 = min(err_s3, abs(dmd%growth(j) - S3))
+      endif
+   enddo
+   call assert_ok(max(err_f1, err_s1, err_f2, err_s2, err_s3) <= 1.0e-10_R8P, &
+                  'exact DMD eigenvalue frequency & growth-rate error <= 1e-10 across all 3 modes')
+
+   rec_err = 0.0_R8P
+   do it = 1_I4P, NS
+      t = real(it - 1_I4P, R8P) * DT
+      call dmd%reconstruct(t, rec)
+      nrm = sqrt(sum(snaps(:, it)**2))
+      rel = sqrt(sum((rec - snaps(:, it))**2)) / max(nrm, 1.0e-30_R8P)
+      rec_err = max(rec_err, rel)
+   enddo
+   call assert_ok(rec_err <= 1.0e-11_R8P, 'exact DMD multi-step reconstruct rel L2 error <= 1e-11')
+
+   ! Projected DMD parity + mode_to_plane + write_mode_vtk
+   call dmd_snapshots(snaps, DT, dmd_p, rank=5_I4P, projected=.true.)
+   call dmd_p%reconstruct(real(NS - 1_I4P, R8P) * DT, rec)
+   rel = sqrt(sum((rec - snaps(:, NS))**2)) / max(sqrt(sum(snaps(:, NS)**2)), 1.0e-30_R8P)
+   call assert_ok(rel <= 1.0e-11_R8P, 'projected DMD reconstruct matches exact DMD <= 1e-11')
+
+   tpl%n = [NX, NY] ; tpl%lo = [0.0_R8P, -1.0_R8P] ; tpl%spacing = [0.1_R8P, 0.25_R8P]
+   allocate(tpl%values(NX, NY)) ; tpl%values = 0.0_R8P
+   call dmd%mode_to_plane(1_I4P, tpl, pl_r, part='real')
+   call dmd%write_mode_vtk(1_I4P, '/tmp/foresight_dmd_mode_test.vti', NX, NY, 1_I4P, &
+                           [0.0_R8P, -1.0_R8P, 0.0_R8P], [0.1_R8P, 0.25_R8P, 0.1_R8P], ios, msg)
+   inquire(file='/tmp/foresight_dmd_mode_test.vti', exist=ex, size=sz)
+   call assert_ok(ios == 0_I4P .and. ex .and. sz > 200_I4P .and. maxval(abs(pl_r%values)) > 0.0_R8P, &
+                  'dmd mode_to_plane and write_mode_vtk produce valid outputs')
+
+   write(output_unit, '(A,ES10.2,A,ES10.2)') &
+      '    dmd: max_eig_err=', max(err_f1, err_s1, err_f2, err_s2, err_s3), ' max_rec_rel_L2=', rec_err
+   call dmd%free() ; call dmd_p%free()
+   endsubroutine check_dmd_three_mode_system
+
+   subroutine check_dmd_command_series()
+   !< Verify `temporal dmd` script directive writes valid _dmd_spectrum.csv on checkpoint series.
+   type(script_object)           :: sc
+   integer(I4P)                  :: ios, sz
+   character(len=:), allocatable :: msg
+   logical                       :: ex
+
+   call sc%init('/tmp/fs_dmd_script.html')
+   call sc%run_text('temporal dmd "/tmp/fs_spod_ser_" field "p" axis z pos 0.1 dt 0.0625 rank 4 '// &
+                    'output "/tmp/fs_dmd_out"', ios, msg)
+   inquire(file='/tmp/fs_dmd_out_dmd_spectrum.csv', exist=ex, size=sz)
+   call assert_ok(ios == 0_I4P .and. ex .and. sz > 100_I4P, &
+                  'temporal dmd script directive writes _dmd_spectrum.csv')
+   endsubroutine check_dmd_command_series
 endprogram foresight_modal_test

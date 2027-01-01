@@ -47,6 +47,8 @@ character(len=:), allocatable :: temp_fs     !< Temporal `--fs` string.
 character(len=:), allocatable :: temp_seg    !< Temporal `--nperseg` string.
 character(len=:), allocatable :: temp_win    !< Temporal `--window` string.
 character(len=:), allocatable :: temp_modes  !< Temporal `--modes` string.
+character(len=:), allocatable :: temp_dt     !< Temporal `--dt` string (for `--dmd`).
+character(len=:), allocatable :: temp_rank   !< Temporal `--rank` string (for `--dmd`).
 character(len=:), allocatable :: temp_u      !< Temporal `--u` velocity expression.
 character(len=:), allocatable :: temp_v      !< Temporal `--v` velocity expression.
 character(len=:), allocatable :: temp_w      !< Temporal `--w` velocity expression.
@@ -108,6 +110,7 @@ contains
    fps = 24_I4P
    temp_mode = '' ; temp_input = '' ; temp_field = '' ; temp_axis = 'z' ; temp_pos = '0.0'
    temp_col = '2' ; temp_col2 = '3' ; temp_file2 = '' ; temp_fs = '1.0' ; temp_seg = '' ; temp_win = 'hann' ; temp_modes = ''
+   temp_dt = '' ; temp_rank = ''
    temp_u = '' ; temp_v = '' ; temp_w = ''
    n = command_argument_count()
    a = 1_I4P
@@ -179,6 +182,12 @@ contains
          temp_mode = 'pod' ; temp_input = option_value(a)
       case ('--spod')
          temp_mode = 'spod' ; temp_input = option_value(a)
+      case ('--dmd')
+         temp_mode = 'dmd' ; temp_input = option_value(a)
+      case ('--dt')
+         temp_dt = option_value(a)
+      case ('--rank')
+         temp_rank = option_value(a)
       case ('--field')
          temp_field = option_value(a)
       case ('--axis')
@@ -254,6 +263,7 @@ contains
       case ('coherence') ; out_p = 'coherence.csv'
       case ('stats')     ; out_p = 'temporal_stats.csv'
       case ('spod')      ; out_p = 'spod'
+      case ('dmd')       ; out_p = 'dmd'
       case default       ; out_p = 'pod'
       endselect
    endif
@@ -277,12 +287,17 @@ contains
             ' fs '//temp_fs//' window '//temp_win//' output "'//out_p//'"'
       if (len(temp_seg) > 0) cmd = cmd//' nperseg '//temp_seg
       if (len(temp_modes) > 0) cmd = cmd//' modes '//temp_modes
+   case ('dmd')
+      cmd = 'temporal dmd "'//temp_input//'" field "'//temp_field//'" axis '//temp_axis//' pos '//temp_pos// &
+            ' output "'//out_p//'"'
+      if (len(temp_dt) > 0) cmd = cmd//' dt '//temp_dt
+      if (len(temp_rank) > 0) cmd = cmd//' rank '//temp_rank
    case default ! 'pod'
       cmd = 'temporal pod "'//temp_input//'" field "'//temp_field//'" axis '//temp_axis//' pos '//temp_pos// &
             ' output "'//out_p//'"'
       if (len(temp_modes) > 0) cmd = cmd//' modes '//temp_modes
    endselect
-   if (temp_mode == 'spod') then
+   if (temp_mode == 'spod' .or. temp_mode == 'dmd') then
       call run_modal_command(cmd, status, iomsg)
    else
       call run_temporal_command(cmd, status, iomsg)
@@ -573,6 +588,7 @@ contains
    write(output_unit, '(A)') '      --coherence FILE    compute two-probe cross-PSD & coherence (--col, --col2, --file2, --fs)'
    write(output_unit, '(A)') '      --pod PREFIX        compute Sirovich snapshot POD across checkpoint series (--field, --modes)'
    write(output_unit, '(A)') '      --spod PREFIX       compute Spectral POD across series (--field, --fs, --nperseg, --modes)'
+   write(output_unit, '(A)') '      --dmd PREFIX        compute Exact DMD across series (--field, --dt, --rank)'
    write(output_unit, '(A)') '  -V, --version           show the version'
    write(output_unit, '(A)') '  -h, --help              show this help'
    endsubroutine print_usage
