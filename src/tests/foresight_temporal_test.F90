@@ -12,10 +12,10 @@ use foresight_io_vtk, only : read_vtk, write_vtk
 use foresight_mesh, only : mesh_object
 use foresight_mesh_slice, only : mesh_plane
 use foresight_script, only : script_object
-use foresight_temporal, only : fft_1d, pod_result_object, pod_snapshots, run_temporal_command, temporal_stats_object, &
-                               temporal_stats_series, welch_psd
+use foresight_temporal, only : coherence_1d, cross_psd, fft_1d, pod_result_object, pod_snapshots, &
+                               run_temporal_command, temporal_stats_object, temporal_stats_series, welch_psd
 use foresight_volume, only : volume_object
-use penf, only : I4P, R8P
+use penf, only : I4P, I8P, R8P
 
 implicit none
 integer(I4P) :: nfail
@@ -27,12 +27,13 @@ call check_welch_psd(nfail)
 call check_pod_3mode_and_export(nfail)
 call check_temporal_series_stream(nfail)
 call check_temporal_script_and_cmd(nfail)
+call check_cross_psd_coherence(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_temporal_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_temporal_test failed'
 endif
-print '(A)', 'foresight_temporal_test: all 6 checks passed.'
+print '(A)', 'foresight_temporal_test: all 7 checks passed.'
 
 contains
    subroutine check_welford_dc_offset(nfail)
@@ -378,6 +379,79 @@ contains
       print '(A,3I5,ES9.2)', '  ok temporal script/CLI (psd+stats+pod): n_psd,n_st,n_modes,err=', n_psd, n_st, n_en, err_psd
    endif
    endsubroutine check_temporal_script_and_cmd
+
+   subroutine check_cross_psd_coherence(nfail)
+   !< Verify `cross_psd`, `coherence_1d` (exact delay phase <= 1e-12, coherent tones >= 0.999, uncorrelated noise <= 0.08)
+   !< and `temporal coherence` CLI/script runner.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: N = 4096_I4P, NSEG = 128_I4P
+   real(R8P),    parameter     :: PI = acos(-1.0_R8P), FS = 128.0_R8P, F1 = 16.0_R8P, F2 = 40.0_R8P
+   real(R8P),    parameter     :: TAU = 1.0_R8P / 128.0_R8P, PHI2 = PI / 3.0_R8P
+   real(R8P)                   :: sx(N), sy(N), nx(N), ny(N), t, ph_ex1, ph_err1, c1, c2, noise_coh
+   real(R8P), allocatable      :: freq(:), coh(:), phase(:), freq_n(:), coh_n(:)
+   complex(R8P), allocatable   :: pxy(:)
+   integer(I4P)                :: k, k1, k2, u, ios, n_rows
+   integer(I8P)                :: s1, s2
+   character(len=:), allocatable :: msg
+   character(len=128)          :: hdr
+   real(R8P)                   :: fv, cv, pv, cr, ci
+   character(len=*), parameter :: FDAT = 'foresight_coh_probe.dat', FOUT = 'foresight_coh_out.csv'
+
+   ! Pure two-tone coherent signal with exact 1-sample delay at F1 and fixed phase lag at F2
+   do k = 1_I4P, N
+      t = real(k - 1_I4P, R8P) / FS
+      sx(k) = 1.2_R8P * sin(2.0_R8P * PI * F1 * t) + 0.7_R8P * cos(2.0_R8P * PI * F2 * t)
+      sy(k) = 0.9_R8P * sin(2.0_R8P * PI * F1 * (t - TAU)) + 0.5_R8P * cos(2.0_R8P * PI * F2 * t - PHI2)
+   enddo
+   call coherence_1d(sx, sy, FS, freq, coh, phase=phase, pxy=pxy, nperseg=NSEG, noverlap=NSEG/2_I4P, window='rect')
+   k1 = nint(F1 * real(NSEG, R8P) / FS, I4P) + 1_I4P
+   k2 = nint(F2 * real(NSEG, R8P) / FS, I4P) + 1_I4P
+   c1 = coh(k1) ; c2 = coh(k2)
+   ph_ex1 = -2.0_R8P * PI * F1 * TAU
+   ph_err1 = abs(atan2(sin(phase(k1) - ph_ex1), cos(phase(k1) - ph_ex1)))
+
+   ! Uncorrelated pseudo-noise pair -> low average coherence across bins
+   s1 = 1357911_I8P ; s2 = 2468013_I8P
+   do k = 1_I4P, N
+      s1 = mod(s1 * 1103515245_I8P + 12345_I8P, 2147483648_I8P)
+      s2 = mod(s2 * 1103515245_I8P + 12345_I8P, 2147483648_I8P)
+      nx(k) = 2.0_R8P * (real(s1, R8P) / 2147483648.0_R8P) - 1.0_R8P
+      ny(k) = 2.0_R8P * (real(s2, R8P) / 2147483648.0_R8P) - 1.0_R8P
+   enddo
+   call coherence_1d(nx, ny, FS, freq_n, coh_n, nperseg=NSEG, noverlap=NSEG/2_I4P, window='hann')
+   noise_coh = sum(coh_n(2:size(coh_n) - 1)) / real(size(coh_n) - 2_I4P, R8P)
+
+   ! Script/CLI command test: two columns in one file
+   open(newunit=u, file=FDAT, status='replace', action='write')
+   do k = 1_I4P, 512_I4P
+      t = real(k - 1_I4P, R8P) / FS
+      write(u, '(3ES22.14)') t, sx(k), sy(k)
+   enddo
+   close(u)
+   call run_temporal_command('temporal coherence "'//FDAT//'" col 2 col2 3 fs 128 nperseg 128 window hann output "'//FOUT//'"', &
+                             ios, msg)
+   n_rows = 0_I4P
+   if (ios == 0_I4P) then
+      open(newunit=u, file=FOUT, status='old', action='read')
+      read(u, '(A)') hdr
+      do
+         read(u, *, iostat=ios) fv, cv, pv, cr, ci
+         if (ios /= 0_I4P) exit
+         n_rows = n_rows + 1_I4P
+      enddo
+      close(u) ; ios = 0_I4P
+   endif
+   call delete_file(FDAT) ; call delete_file(FOUT)
+
+   if (ios /= 0_I4P .or. c1 < 0.999_R8P .or. c2 < 0.999_R8P .or. ph_err1 > 1.0e-12_R8P .or. &
+       noise_coh > 0.08_R8P .or. n_rows /= size(freq)) then
+      print '(A,4ES12.4,2I6)', 'FAIL check_cross_psd_coherence:', c1, c2, ph_err1, noise_coh, n_rows, ios
+      nfail = nfail + 1_I4P
+   else
+      print '(A,2F8.5,A,ES9.2,A,F7.4)', '  ok Cross-PSD & coherence: c1,c2=', c1, c2, &
+            ' ph_err=', ph_err1, ' noise_coh=', noise_coh
+   endif
+   endsubroutine check_cross_psd_coherence
 
    subroutine delete_file(path)
    character(len=*), intent(in) :: path

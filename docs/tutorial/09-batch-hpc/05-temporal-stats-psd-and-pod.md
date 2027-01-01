@@ -56,6 +56,9 @@ Every temporal analyzer is also directly callable as a standalone CLI command wi
 # 1. One-sided Welch PSD from column 2 of a probe log (fs = 100 Hz, Hann window):
 foresight --welch-psd tut9_signal.dat --col 2 --fs 100 --nperseg 128 --window hann -o tut9_psd.csv
 
+# 1b. Two-probe Cross-PSD, magnitude-squared coherence, and convective phase lag:
+foresight --coherence probes.dat --col 2 --col2 3 --fs 256 --nperseg 256 --window hann -o coherence.csv
+
 # 2. Streaming Chan-Welford mean, RMS, Reynolds stresses & TKE across a checkpoint series:
 foresight --temporal-stats run/wake --field u --u u --v v --w w --axis z --pos 0.0 -o wake_stats.vti
 

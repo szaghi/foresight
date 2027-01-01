@@ -21,6 +21,9 @@ use penf, only : I4P, I8P, R4P, R8P
 
 implicit none
 private
+public :: build_window_weights
+public :: coherence_1d
+public :: cross_psd
 public :: fft_1d
 public :: pod_result_object
 public :: pod_snapshots
@@ -428,6 +431,36 @@ contains
    if (inv) a = a / real(n, R8P)
    endsubroutine fft_radix2_inplace
 
+   pure subroutine build_window_weights(wname, nseg, win)
+   !< Construct a real window `win(nseg)` (`'hann'`, `'hamming'`, `'blackman'`, `'rect'`/`'boxcar'`).
+   character(len=*),       intent(in)  :: wname
+   integer(I4P),           intent(in)  :: nseg
+   real(R8P), allocatable, intent(out) :: win(:)
+   integer(I4P)                        :: k
+   real(R8P)                           :: ph, denom
+
+   allocate(win(max(nseg, 0_I4P)))
+   if (nseg <= 0_I4P) return
+   denom = real(max(nseg - 1_I4P, 1_I4P), R8P)
+   select case (trim(adjustl(wname)))
+   case ('hamming')
+      do k = 0_I4P, nseg - 1_I4P
+         win(k + 1_I4P) = 0.54_R8P - 0.46_R8P * cos(TWO_PI * real(k, R8P) / denom)
+      enddo
+   case ('blackman')
+      do k = 0_I4P, nseg - 1_I4P
+         ph = TWO_PI * real(k, R8P) / denom
+         win(k + 1_I4P) = 0.42_R8P - 0.50_R8P * cos(ph) + 0.08_R8P * cos(2.0_R8P * ph)
+      enddo
+   case ('rect', 'boxcar')
+      win = 1.0_R8P
+   case default ! 'hann'
+      do k = 0_I4P, nseg - 1_I4P
+         win(k + 1_I4P) = 0.5_R8P * (1.0_R8P - cos(TWO_PI * real(k, R8P) / denom))
+      enddo
+   endselect
+   endsubroutine build_window_weights
+
    subroutine welch_psd(signal, fs, freq, psd, nperseg, noverlap, window, detrend)
    !< Compute Welch's one-sided Power Spectral Density `psd(nf)` [`units^2 / Hz`] at frequencies `freq(nf)` [`Hz`].
    real(R8P),              intent(in)           :: signal(:) !< Real 1D time-series.
@@ -441,7 +474,7 @@ contains
    real(R8P),    allocatable                    :: win(:)
    complex(R8P), allocatable                    :: seg(:), spec(:)
    character(len=16)                            :: wname, dmode
-   real(R8P)                                    :: u_norm, mu_s, scale, ph
+   real(R8P)                                    :: u_norm, mu_s, scale
    integer(I4P)                                 :: n, nseg, nov, step, nwin, nf, s, i0, k, k_hi
 
    n = size(signal, kind=I4P)
@@ -454,24 +487,7 @@ contains
    wname = 'hann' ; if (present(window)) wname = trim(adjustl(window))
    dmode = 'mean' ; if (present(detrend)) dmode = trim(adjustl(detrend))
 
-   allocate(win(nseg))
-   select case (trim(wname))
-   case ('hamming')
-      do k = 0_I4P, nseg - 1_I4P
-         win(k + 1_I4P) = 0.54_R8P - 0.46_R8P * cos(TWO_PI * real(k, R8P) / real(max(nseg - 1_I4P, 1_I4P), R8P))
-      enddo
-   case ('blackman')
-      do k = 0_I4P, nseg - 1_I4P
-         ph = TWO_PI * real(k, R8P) / real(max(nseg - 1_I4P, 1_I4P), R8P)
-         win(k + 1_I4P) = 0.42_R8P - 0.50_R8P * cos(ph) + 0.08_R8P * cos(2.0_R8P * ph)
-      enddo
-   case ('rect', 'boxcar')
-      win = 1.0_R8P
-   case default ! 'hann'
-      do k = 0_I4P, nseg - 1_I4P
-         win(k + 1_I4P) = 0.5_R8P * (1.0_R8P - cos(TWO_PI * real(k, R8P) / real(max(nseg - 1_I4P, 1_I4P), R8P)))
-      enddo
-   endselect
+   call build_window_weights(wname, nseg, win)
    u_norm = max(sum(win * win), 1.0e-30_R8P)
 
    nf = nseg / 2_I4P + 1_I4P
@@ -501,6 +517,116 @@ contains
    if (k_hi >= 2_I4P) psd(2:k_hi) = 2.0_R8P * psd(2:k_hi)
    s = nwin ! keep cleanly scoped
    endsubroutine welch_psd
+
+   subroutine cross_psd(sig_x, sig_y, fs, freq, pxy, pxx, pyy, nperseg, noverlap, window, detrend)
+   !< Compute Welch's one-sided Cross-Spectral Density `pxy(nf)` (`conjg(X)*Y`) and optional auto-PSDs `pxx`, `pyy`.
+   real(R8P),                 intent(in)           :: sig_x(:)  !< First real 1D time-series.
+   real(R8P),                 intent(in)           :: sig_y(:)  !< Second real 1D time-series.
+   real(R8P),                 intent(in)           :: fs        !< Sampling frequency [Hz] (`> 0`).
+   real(R8P),    allocatable, intent(out)          :: freq(:)   !< One-sided frequency axis `[0, fs/2]`.
+   complex(R8P), allocatable, intent(out)          :: pxy(:)    !< Complex one-sided CSD `S_xy(f)` [`units^2 / Hz`].
+   real(R8P),    allocatable, intent(out), optional :: pxx(:)   !< Optional auto-PSD `S_xx(f)`.
+   real(R8P),    allocatable, intent(out), optional :: pyy(:)   !< Optional auto-PSD `S_yy(f)`.
+   integer(I4P),              intent(in),  optional :: nperseg  !< Segment length (default `min(256, N)`).
+   integer(I4P),              intent(in),  optional :: noverlap !< Segment overlap (default `nperseg / 2`).
+   character(len=*),          intent(in),  optional :: window   !< `'hann'` (default), `'hamming'`, `'blackman'`, `'rect'`.
+   character(len=*),          intent(in),  optional :: detrend  !< `'mean'` (default) or `'none'`.
+   real(R8P),    allocatable                       :: win(:), axx(:), ayy(:)
+   complex(R8P), allocatable                       :: sx(:), sy(:), fx(:), fy(:)
+   character(len=16)                               :: wname, dmode
+   real(R8P)                                       :: u_norm, mux, muy, scale
+   integer(I4P)                                    :: n, nseg, nov, step, nwin, nf, i0, k, k_hi
+
+   n = min(size(sig_x, kind=I4P), size(sig_y, kind=I4P))
+   if (n < 2_I4P .or. fs <= 0.0_R8P) then
+      allocate(freq(0), pxy(0))
+      if (present(pxx)) allocate(pxx(0))
+      if (present(pyy)) allocate(pyy(0))
+      return
+   endif
+   nseg = min(256_I4P, n) ; if (present(nperseg)) nseg = max(2_I4P, min(nperseg, n))
+   nov = nseg / 2_I4P ; if (present(noverlap)) nov = max(0_I4P, min(noverlap, nseg - 1_I4P))
+   step = max(1_I4P, nseg - nov)
+   wname = 'hann' ; if (present(window)) wname = trim(adjustl(window))
+   dmode = 'mean' ; if (present(detrend)) dmode = trim(adjustl(detrend))
+
+   call build_window_weights(wname, nseg, win)
+   u_norm = max(sum(win * win), 1.0e-30_R8P)
+
+   nf = nseg / 2_I4P + 1_I4P
+   allocate(freq(nf), pxy(nf), axx(nf), ayy(nf), sx(nseg), sy(nseg))
+   do k = 1_I4P, nf
+      freq(k) = real(k - 1_I4P, R8P) * fs / real(nseg, R8P)
+   enddo
+   pxy = cmplx(0.0_R8P, 0.0_R8P, R8P) ; axx = 0.0_R8P ; ayy = 0.0_R8P ; nwin = 0_I4P
+   i0 = 1_I4P
+   do while (i0 + nseg - 1_I4P <= n)
+      mux = 0.0_R8P ; muy = 0.0_R8P
+      if (trim(dmode) == 'mean') then
+         mux = sum(sig_x(i0:i0 + nseg - 1_I4P)) / real(nseg, R8P)
+         muy = sum(sig_y(i0:i0 + nseg - 1_I4P)) / real(nseg, R8P)
+      endif
+      do k = 1_I4P, nseg
+         sx(k) = cmplx((sig_x(i0 + k - 1_I4P) - mux) * win(k), 0.0_R8P, R8P)
+         sy(k) = cmplx((sig_y(i0 + k - 1_I4P) - muy) * win(k), 0.0_R8P, R8P)
+      enddo
+      call fft_1d(sx, fx)
+      call fft_1d(sy, fy)
+      do k = 1_I4P, nf
+         pxy(k) = pxy(k) + conjg(fx(k)) * fy(k)
+         axx(k) = axx(k) + real(fx(k) * conjg(fx(k)), R8P)
+         ayy(k) = ayy(k) + real(fy(k) * conjg(fy(k)), R8P)
+      enddo
+      nwin = nwin + 1_I4P
+      i0 = i0 + step
+   enddo
+   scale = 1.0_R8P / (fs * u_norm * real(max(nwin, 1_I4P), R8P))
+   pxy = pxy * scale ; axx = axx * scale ; ayy = ayy * scale
+   k_hi = merge(nf - 1_I4P, nf, mod(nseg, 2_I4P) == 0_I4P)
+   if (k_hi >= 2_I4P) then
+      pxy(2:k_hi) = 2.0_R8P * pxy(2:k_hi)
+      axx(2:k_hi) = 2.0_R8P * axx(2:k_hi)
+      ayy(2:k_hi) = 2.0_R8P * ayy(2:k_hi)
+   endif
+   if (present(pxx)) pxx = axx
+   if (present(pyy)) pyy = ayy
+   endsubroutine cross_psd
+
+   subroutine coherence_1d(sig_x, sig_y, fs, freq, coh, phase, pxy, nperseg, noverlap, window, detrend)
+   !< Compute magnitude-squared coherence `coh(nf) = |S_xy|^2 / (S_xx * S_yy)` in `[0, 1]` and optional phase [rad].
+   real(R8P),                 intent(in)           :: sig_x(:)  !< First real 1D time-series.
+   real(R8P),                 intent(in)           :: sig_y(:)  !< Second real 1D time-series.
+   real(R8P),                 intent(in)           :: fs        !< Sampling frequency [Hz] (`> 0`).
+   real(R8P),    allocatable, intent(out)          :: freq(:)   !< One-sided frequency axis `[0, fs/2]`.
+   real(R8P),    allocatable, intent(out)          :: coh(:)    !< Magnitude-squared coherence in `[0, 1]`.
+   real(R8P),    allocatable, intent(out), optional :: phase(:) !< Cross-spectral phase `atan2(Im S_xy, Re S_xy)` [rad].
+   complex(R8P), allocatable, intent(out), optional :: pxy(:)   !< Optional complex CSD `S_xy(f)`.
+   integer(I4P),              intent(in),  optional :: nperseg  !< Segment length (default `min(256, N)`).
+   integer(I4P),              intent(in),  optional :: noverlap !< Segment overlap (default `nperseg / 2`).
+   character(len=*),          intent(in),  optional :: window   !< `'hann'` (default), `'hamming'`, `'blackman'`, `'rect'`.
+   character(len=*),          intent(in),  optional :: detrend  !< `'mean'` (default) or `'none'`.
+   complex(R8P), allocatable                       :: cxy(:)
+   real(R8P),    allocatable                       :: axx(:), ayy(:)
+   real(R8P)                                       :: denom, num
+   integer(I4P)                                    :: k, nf
+
+   call cross_psd(sig_x, sig_y, fs, freq, cxy, pxx=axx, pyy=ayy, nperseg=nperseg, noverlap=noverlap, &
+                  window=window, detrend=detrend)
+   nf = size(freq, kind=I4P)
+   allocate(coh(nf))
+   if (present(phase)) allocate(phase(nf))
+   do k = 1_I4P, nf
+      denom = axx(k) * ayy(k)
+      num = real(cxy(k) * conjg(cxy(k)), R8P)
+      if (denom > 1.0e-60_R8P) then
+         coh(k) = min(1.0_R8P, max(0.0_R8P, num / denom))
+      else
+         coh(k) = 0.0_R8P
+      endif
+      if (present(phase)) phase(k) = atan2(aimag(cxy(k)), real(cxy(k), R8P))
+   enddo
+   if (present(pxy)) pxy = cxy
+   endsubroutine coherence_1d
 
    !--- Sirovich Snapshot POD (Pure-Fortran Cyclic Jacobi + W-Reorthogonalization) -------------------------------------
 
@@ -784,14 +910,84 @@ contains
    select case (subcmd)
    case ('psd', 'welch', 'welch_psd')
       call run_temp_psd(words, idx0 + 1_I4P, nw, iostat, iomsg)
+   case ('coherence', 'coh', 'csd', 'cross_psd')
+      call run_temp_coherence(words, idx0 + 1_I4P, nw, iostat, iomsg)
    case ('stats', 'temporal_stats')
       call run_temp_stats(words, idx0 + 1_I4P, nw, iostat, iomsg)
    case ('pod', 'pod_snapshots')
       call run_temp_pod(words, idx0 + 1_I4P, nw, iostat, iomsg)
    case default
-      iostat = 1_I4P ; iomsg = 'temporal: unknown subcommand "'//trim(words(idx0))//'" (expected psd, stats, pod)'
+      iostat = 1_I4P ; iomsg = 'temporal: unknown subcommand "'//trim(words(idx0))//'" (expected psd, coherence, stats, pod)'
    endselect
    endsubroutine run_temporal_command
+
+   subroutine run_temp_coherence(words, i0, nw, iostat, iomsg)
+   character(len=*),              intent(in)  :: words(:)
+   integer(I4P),                  intent(in)  :: i0, nw
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+   character(len=:), allocatable              :: infile1, infile2, outfile, win_s
+   integer(I4P)                               :: i, col1, col2, nperseg, u, k, nf
+   real(R8P)                                  :: fs
+   real(R8P),    allocatable                  :: sx(:), sy(:), freq(:), coh(:), phase(:)
+   complex(R8P), allocatable                  :: pxy(:)
+
+   iostat = 0_I4P ; iomsg = ''
+   infile1 = '' ; infile2 = '' ; outfile = '' ; win_s = 'hann'
+   col1 = 2_I4P ; col2 = 3_I4P ; fs = 1.0_R8P ; nperseg = 0_I4P
+   i = i0
+   if (i <= nw) then
+      if (temp_lower(words(i)) /= 'file' .and. temp_lower(words(i)) /= 'col' .and. &
+          temp_lower(words(i)) /= 'fs' .and. temp_lower(words(i)) /= 'output') then
+         infile1 = trim(words(i)) ; i = i + 1_I4P
+      endif
+   endif
+   do while (i <= nw)
+      select case (temp_lower(words(i)))
+      case ('file', 'in')    ; infile1 = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('file2', 'in2')  ; infile2 = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('output', 'out') ; outfile = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('window', 'win') ; win_s   = temp_lower(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('col', 'col1', 'column')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) col1 ; i = i + 2_I4P
+      case ('col2', 'column2')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) col2 ; i = i + 2_I4P
+      case ('fs', 'rate')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) fs ; i = i + 2_I4P
+      case ('nperseg', 'seg')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) nperseg ; i = i + 2_I4P
+      case default ; i = i + 1_I4P
+      endselect
+      if (iostat /= 0_I4P) then
+         iomsg = 'temporal coherence: invalid numeric argument' ; return
+      endif
+   enddo
+   if (len_trim(infile1) == 0) then
+      iostat = 1_I4P ; iomsg = 'temporal coherence: missing input probe file' ; return
+   endif
+   if (len_trim(infile2) == 0) infile2 = infile1
+   call read_probe_column(infile1, col1, sx, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   call read_probe_column(infile2, col2, sy, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   if (nperseg > 0_I4P) then
+      call coherence_1d(sx, sy, fs, freq, coh, phase=phase, pxy=pxy, nperseg=nperseg, window=win_s)
+   else
+      call coherence_1d(sx, sy, fs, freq, coh, phase=phase, pxy=pxy, window=win_s)
+   endif
+   nf = size(freq, kind=I4P)
+   if (len_trim(outfile) > 0) then
+      open(newunit=u, file=trim(outfile), status='replace', action='write', iostat=iostat)
+      if (iostat /= 0_I4P) then
+         iomsg = 'temporal coherence: cannot open output "'//trim(outfile)//'"' ; return
+      endif
+      write(u, '(A)') '# freq,coherence,phase_rad,csd_re,csd_im'
+      do k = 1_I4P, nf
+         write(u, '(5(ES24.16E3,:,","))') freq(k), coh(k), phase(k), real(pxy(k), R8P), aimag(pxy(k))
+      enddo
+      close(u)
+   endif
+   endsubroutine run_temp_coherence
 
    subroutine run_temp_psd(words, i0, nw, iostat, iomsg)
    character(len=*),              intent(in)  :: words(:)

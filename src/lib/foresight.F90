@@ -41,8 +41,8 @@ use foresight_streamlines, only : mesh_streamlines, mesh_streamlines_3d, seed_in
                                   streamline3d_set, streamlines_to_tubes, trace_streamlines, trace_streamlines_3d, &
                                   trace_streamlines_even, trace_unstructured_streamlines, trace_unstructured_streamlines_3d
 use foresight_surface, only : surface_object
-use foresight_temporal, only : fft_1d, pod_result_object, pod_snapshots, run_temporal_command, temporal_stats_object, &
-                               temporal_stats_series, welch_psd
+use foresight_temporal, only : coherence_1d, cross_psd, fft_1d, pod_result_object, pod_snapshots, &
+                               run_temporal_command, temporal_stats_object, temporal_stats_series, welch_psd
 use foresight_unstructured, only : VTK_HEXAHEDRON, VTK_PYRAMID, VTK_QUAD, VTK_TETRA, VTK_TRIANGLE, VTK_WEDGE, &
                                    cell_type_is_2d, cell_type_nverts, unst_bvh_node, unst_field, &
                                    unstructured_mesh_object
@@ -127,6 +127,8 @@ public :: trace_surface_streamlines
 ! expose STL and 2D .loop surface geometry with BVH distance and body masks
 public :: surface_object
 ! expose streaming Chan-Welford temporal stats, pure-Fortran FFT/Welch PSD, and Sirovich snapshot POD
+public :: coherence_1d
+public :: cross_psd
 public :: fft_1d
 public :: pod_result_object
 public :: pod_snapshots

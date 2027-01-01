@@ -41,6 +41,8 @@ character(len=:), allocatable :: temp_field  !< Temporal `--field` expression.
 character(len=:), allocatable :: temp_axis   !< Temporal `--axis` (`x|y|z`).
 character(len=:), allocatable :: temp_pos    !< Temporal `--pos` string.
 character(len=:), allocatable :: temp_col    !< Temporal `--col` string.
+character(len=:), allocatable :: temp_col2   !< Temporal `--col2` string (for `--coherence`).
+character(len=:), allocatable :: temp_file2  !< Temporal `--file2` string (for `--coherence`).
 character(len=:), allocatable :: temp_fs     !< Temporal `--fs` string.
 character(len=:), allocatable :: temp_seg    !< Temporal `--nperseg` string.
 character(len=:), allocatable :: temp_win    !< Temporal `--window` string.
@@ -105,7 +107,7 @@ contains
    encode_file = ''
    fps = 24_I4P
    temp_mode = '' ; temp_input = '' ; temp_field = '' ; temp_axis = 'z' ; temp_pos = '0.0'
-   temp_col = '2' ; temp_fs = '1.0' ; temp_seg = '' ; temp_win = 'hann' ; temp_modes = ''
+   temp_col = '2' ; temp_col2 = '3' ; temp_file2 = '' ; temp_fs = '1.0' ; temp_seg = '' ; temp_win = 'hann' ; temp_modes = ''
    temp_u = '' ; temp_v = '' ; temp_w = ''
    n = command_argument_count()
    a = 1_I4P
@@ -171,6 +173,8 @@ contains
          temp_mode = 'stats' ; temp_input = option_value(a)
       case ('--welch-psd')
          temp_mode = 'psd' ; temp_input = option_value(a)
+      case ('--coherence')
+         temp_mode = 'coherence' ; temp_input = option_value(a)
       case ('--pod')
          temp_mode = 'pod' ; temp_input = option_value(a)
       case ('--field')
@@ -181,6 +185,10 @@ contains
          temp_pos = option_value(a)
       case ('--col')
          temp_col = option_value(a)
+      case ('--col2')
+         temp_col2 = option_value(a)
+      case ('--file2')
+         temp_file2 = option_value(a)
       case ('--fs')
          temp_fs = option_value(a)
       case ('--nperseg')
@@ -240,14 +248,20 @@ contains
    out_p = output
    if (out_p == 'foresight.html') then
       select case (temp_mode)
-      case ('psd')   ; out_p = 'welch_psd.csv'
-      case ('stats') ; out_p = 'temporal_stats.csv'
-      case default   ; out_p = 'pod'
+      case ('psd')       ; out_p = 'welch_psd.csv'
+      case ('coherence') ; out_p = 'coherence.csv'
+      case ('stats')     ; out_p = 'temporal_stats.csv'
+      case default       ; out_p = 'pod'
       endselect
    endif
    select case (temp_mode)
    case ('psd')
       cmd = 'temporal psd "'//temp_input//'" col '//temp_col//' fs '//temp_fs//' window '//temp_win//' output "'//out_p//'"'
+      if (len(temp_seg) > 0) cmd = cmd//' nperseg '//temp_seg
+   case ('coherence')
+      cmd = 'temporal coherence "'//temp_input//'" col '//temp_col//' col2 '//temp_col2//' fs '//temp_fs// &
+            ' window '//temp_win//' output "'//out_p//'"'
+      if (len(temp_file2) > 0) cmd = cmd//' file2 "'//temp_file2//'"'
       if (len(temp_seg) > 0) cmd = cmd//' nperseg '//temp_seg
    case ('stats')
       cmd = 'temporal stats "'//temp_input//'" field "'//temp_field//'" axis '//temp_axis//' pos '//temp_pos// &

@@ -87,6 +87,9 @@ Run unsteady CFD temporal and modal diagnostics directly from the command line o
 # Welch one-sided Power Spectral Density from column 2 of a probe log (fs = 1000 Hz)
 foresight --welch-psd probe.csv --col 2 --fs 1000 --nperseg 256 --window hann -o psd.csv
 
+# Cross-PSD, magnitude-squared coherence, and cross-phase between columns 2 and 3 (or --file2 probe2.csv)
+foresight --coherence probe.csv --col 2 --col2 3 --fs 1000 --nperseg 256 --window hann -o coherence.csv
+
 # Streaming Chan-Welford mean, RMS, and TKE across a checkpoint series on slice z = 0
 foresight --temporal-stats out/run --field 'r' --axis z --pos 0.0 --u u --v v --w w -o stats.csv
 
