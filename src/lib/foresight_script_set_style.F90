@@ -2042,7 +2042,7 @@ contains
       !< alone keeps the view.
       type(token_object), intent(in) :: toks(:) !< The option tokens (passed: nvfortran 26.9 misreads host dummies).
       real(R8P)    :: v    !< A value.
-      integer(I4P) :: f    !< Field: 1 rot_x, 2 rot_z, 3 scale, 4 scale_z.
+      integer(I4P) :: f    !< Field — 1 rot_x, 2 rot_z, 3 scale, 4 scale_z.
 
       if (size(toks) < 2) return
       associate(view => self%figure%panels(self%figure%current)%view3d)

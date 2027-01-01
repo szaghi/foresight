@@ -1417,7 +1417,7 @@ contains
 
 
    subroutine fill_grid(self, tokens, statement, u, parts, grid_units, iostat, iomsg)
-   !< vfill: the rows of the source read with the first four `using` fields at full precision (a `plot ... with table`
+   !< For vfill — the rows of the source read with the first four `using` fields at full precision (a `plot ... with table`
    !< into a datablock), then for each point the grid points within its radius incremented by the density (the fifth
    !< field), `VoxelDistance` and `GridDistance` set to their distances when it is evaluated (gnuplot's modify_voxels:
    !< single precision sums; a point out of the grid's ranges ignored).

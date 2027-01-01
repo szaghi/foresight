@@ -1,4 +1,4 @@
-!< foresight_bessel: the real Bessel functions of gnuplot 6.0 (besj0, besj1, besy0, besy1, besjn, besyn, besi0, besi1,
+!< foresight_bessel, the real Bessel functions of gnuplot 6.0 (besj0, besj1, besy0, besy1, besjn, besyn, besi0, besi1,
 !< besin), giving gnuplot's values and its undefined-value behaviour.
 module foresight_bessel
 !< The real Bessel functions of gnuplot 6.0.

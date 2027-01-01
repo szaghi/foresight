@@ -34,7 +34,7 @@ type :: pm3d_object
    !< pm3d settings of a panel (gnuplot `set pm3d`).
    logical          :: implicit = .false.   !< Every surface drawn with pm3d too (`set pm3d`, `implicit`), else only
                                             !< the items `with pm3d` (`explicit`, `unset pm3d`).
-   character(len=6) :: at = 's'             !< Where: `b` the base, `s` the surface, `t` the top, combined (gnuplot's
+   character(len=6) :: at = 's'             !< Placement — `b` the base, `s` the surface, `t` the top, combined (gnuplot's
                                             !< `at bstbst`: drawn in that order).
    integer(I4P)     :: interp(2) = 1_I4P    !< Steps along and between the scans (`interpolate N,M`; 0 or negative:
                                             !< gnuplot's automatic counts).

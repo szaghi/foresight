@@ -1,7 +1,7 @@
-!< foresight_cerf: gnuplot 6.0's libcerf functions: the Faddeeva function w(z), cerf, cdawson, erfi, the Voigt profile
+!< foresight_cerf, gnuplot 6.0's libcerf functions: the Faddeeva function w(z), cerf, cdawson, erfi, the Voigt profile
 !< and its width, the Fresnel integrals, translated to Fortran from libcerf 2.4 (the library gnuplot links them from).
 module foresight_cerf
-!< foresight_cerf: gnuplot 6.0's libcerf functions: the Faddeeva function w(z), cerf, cdawson, erfi, the Voigt profile
+!< foresight_cerf, gnuplot 6.0's libcerf functions: the Faddeeva function w(z), cerf, cdawson, erfi, the Voigt profile
 !< and its width, the Fresnel integrals, translated to Fortran from libcerf 2.4 (the library gnuplot links them from).
 !<
 !< The algorithms and their tables are libcerf's, by Steven G. Johnson (MIT, 2012) and Joachim Wuttke

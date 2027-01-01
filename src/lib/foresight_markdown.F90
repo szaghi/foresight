@@ -1,6 +1,6 @@
-!< foresight_markdown: foresight's Markdown written through BARUCH's tree writer (paragraphs and GFM tables).
+!< foresight_markdown, foresight's Markdown written through BARUCH's tree writer (paragraphs and GFM tables).
 module foresight_markdown
-!< foresight_markdown: foresight's Markdown written through BARUCH's tree writer (paragraphs and GFM tables).
+!< foresight_markdown, foresight's Markdown written through BARUCH's tree writer (paragraphs and GFM tables).
 !<
 !< `set table ... markdown` and `with table markdown` build their output with a `markdown_builder`: a paragraph (a
 !< series title), then a GFM table (a header, one alignment per column, rows of cells), as BARUCH nodes; `markdown`

@@ -246,7 +246,7 @@ contains
    real(R8P),            intent(in)    :: a(2)   !< Start [px].
    real(R8P),            intent(in)    :: b(2)   !< End [px].
    character(len=*),     intent(in)    :: color  !< Color.
-   character(len=*),     intent(in)    :: symbol !< Symbol: `.` dots the line.
+   character(len=*),     intent(in)    :: symbol !< Symbol — `.` dots the line.
 
    call self%dot_line(a, b, self%color_index(color), symbol == '.')
    endsubroutine px_segment

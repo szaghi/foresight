@@ -376,7 +376,7 @@ contains
    integer(I4P)                                         :: np, npf, ncf, nfields, ncoords, nops, total_cols
    integer(I4P)                                         :: idx, k, m, op, first, openp, closep, nargs
    integer(I4P)                                         :: arg_lo(4), arg_hi(4), coord_kind(8)
-   integer(I4P),     allocatable                        :: fsrc(:), fidx(:) !< Source: 1=point, 2=cell.
+   integer(I4P),     allocatable                        :: fsrc(:), fidx(:) !< Field source (1=point, 2=cell).
    type(unst_op_step), allocatable                      :: ops(:)        !< Compiled operator steps.
    type(expression_object)                              :: top_expr      !< Top-level expression.
    real(R8P),        allocatable                        :: cols(:,:)     !< Column table `(total_cols, np)`.

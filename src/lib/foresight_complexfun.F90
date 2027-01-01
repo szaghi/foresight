@@ -1,7 +1,7 @@
-!< foresight_complexfun: gnuplot 6.0's complex special functions (complexfun.c, +COMPLEX_FUNCS): Sign(z), LambertW(z,k),
+!< foresight_complexfun, gnuplot 6.0's complex special functions (complexfun.c, +COMPLEX_FUNCS): Sign(z), LambertW(z,k),
 !< lnGamma(z), igamma(a,z) and zeta(s) of complex arguments.
 module foresight_complexfun
-!< foresight_complexfun: gnuplot 6.0's complex special functions (complexfun.c, +COMPLEX_FUNCS): Sign(z), LambertW(z,k),
+!< foresight_complexfun, gnuplot 6.0's complex special functions (complexfun.c, +COMPLEX_FUNCS): Sign(z), LambertW(z,k),
 !< lnGamma(z), igamma(a,z) and zeta(s) of complex arguments.
 !<
 !< Translated to Fortran from gnuplot 6.0.0's complexfun.c, under its BSD 2-clause license:

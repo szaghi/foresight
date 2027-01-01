@@ -55,7 +55,7 @@ type, extends(backend_object) :: backend_pdf
    real(R8P),         public :: dash_scale = 1.0_R8P !< Every dash length times this (`dashlength`).
    character(len=7),  public :: cap = 'butt'         !< Line caps and joins: `butt` (miter joins), `rounded`, `square`.
    logical,           public :: mono = .false.       !< Monochrome: lines and texts black, fills gray (`mono`).
-   logical,           public :: latex = .false.      !< cairolatex: the texts into the LaTeX picture `tex_file`, not
+   logical,           public :: latex = .false.      !< For cairolatex — the texts into the LaTeX picture `tex_file`, not
                                                      !< drawn (the PDF its graphics).
    character(len=:), allocatable, public :: tex_file   !< The LaTeX file (cairolatex).
    character(len=:), allocatable, public :: tex_header !< LaTeX code of the picture (`header`), empty for none.
@@ -82,11 +82,11 @@ type, extends(backend_object) :: backend_pdf
    integer(I4P)                  :: heads_used = 0_I4P !< Its bytes in use.
    integer(I1P), allocatable     :: labels_bytes(:)   !< Data labels of the plot area.
    integer(I4P)                  :: labels_used = 0_I4P !< Its bytes in use.
-   integer(I1P), allocatable     :: back_bytes(:)     !< cairolatex: the `\put` lines of the back texts.
+   integer(I1P), allocatable     :: back_bytes(:)     !< For cairolatex — the `\put` lines of the back texts.
    integer(I4P)                  :: back_used = 0_I4P !< Its bytes in use.
-   integer(I1P), allocatable     :: front_bytes(:)    !< cairolatex: the `\put` lines of the front texts.
+   integer(I1P), allocatable     :: front_bytes(:)    !< For cairolatex — the `\put` lines of the front texts.
    integer(I4P)                  :: front_used = 0_I4P !< Its bytes in use.
-   logical                       :: front = .false.   !< cairolatex: texts now in front (the panel's plot area open).
+   logical                       :: front = .false.   !< For cairolatex — texts now in front (the panel's plot area open).
    integer(I1P), allocatable     :: object_bytes(:)   !< Objects made while drawing (images, masks, patterns), whole.
    integer(I4P)                  :: object_used = 0_I4P !< Its bytes in use.
    integer(I4P), allocatable     :: object_at(:)      !< Offset of each of those objects in object_bytes.

@@ -233,7 +233,7 @@ type, abstract, extends(expression_host) :: script_state
    logical                         :: table = .false.          !< `set table`: plots write their points as text.
    type(arrow_object), allocatable :: arrow_styles(:)          !< `set style arrow N` definitions (their tags).
    type(shape_object)              :: rectangle_style          !< `set style rectangle`: new rectangles' style.
-   character(len=:), allocatable   :: table_file               !< Where: a file, a datablock (`$NAME`), '-' the
+   character(len=:), allocatable   :: table_file               !< Target — a file, a datablock (`$NAME`), '-' the
                                                                !< standard output.
    character(len=1)                :: table_sep = achar(9)     !< `set table separator`, of `plot with table`.
    logical                         :: table_markdown = .false. !< `set table ... markdown` (foresight): Markdown pipe
