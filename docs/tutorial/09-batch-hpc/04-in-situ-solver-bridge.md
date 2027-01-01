@@ -112,5 +112,4 @@ export FORESIGHT_GPU_AWARE_MPI=1
   all ranks; `mpi_insitu_render3d` reduces the true global bounding box across `bridge%comm` and draws annotations once
   on rank 0 so axes and ticks match the complete distributed domain.
 
-**Where to go next:** Browse the [Gallery](/guide/gallery), copy single-task recipes from the
-[Cookbook](/tutorial/cookbook), or inspect exact signatures in the [API Reference](/guide/api-reference).
+**Next:** [Temporal statistics, Welch PSD, and snapshot POD →](./05-temporal-stats-psd-and-pod)

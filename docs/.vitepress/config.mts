@@ -116,20 +116,22 @@ const docs = [
     text: '8. 3D CFD & headless rendering',
     collapsed: true,
     items: [
-      { text: 'Isosurfaces & 3D streamtubes',          link: '/tutorial/08-cfd-3d-rendering/01-isosurfaces-and-streamtubes' },
-      { text: 'Slices, STL bodies & composite scenes', link: '/tutorial/08-cfd-3d-rendering/02-slices-and-composite-scenes' },
+      { text: 'Isosurfaces, edges, clip & glyphs',     link: '/tutorial/08-cfd-3d-rendering/01-isosurfaces-and-streamtubes' },
+      { text: 'Slices, STL, shadows, oil-flow & HUD',  link: '/tutorial/08-cfd-3d-rendering/02-slices-and-composite-scenes' },
       { text: 'Direct 3D volume raycasting',           link: '/tutorial/08-cfd-3d-rendering/03-volume-raycasting' },
       { text: 'Declarative scene { ... } DSL',         link: '/tutorial/08-cfd-3d-rendering/04-declarative-scene-dsl' },
+      { text: 'Interactive zero-CDN WebGL 3D HTML',    link: '/tutorial/08-cfd-3d-rendering/05-interactive-3d-html' },
     ],
   },
   {
     text: '9. Batch, OpenMP & MPI HPC',
     collapsed: true,
     items: [
-      { text: '360° camera orbits & encoding',         link: '/tutorial/09-batch-hpc/01-camera-orbits' },
+      { text: '360° camera orbits, GIF & APNG',        link: '/tutorial/09-batch-hpc/01-camera-orbits' },
       { text: 'Transient checkpoints & SWMR',          link: '/tutorial/09-batch-hpc/02-transient-checkpoints' },
       { text: 'OpenMP & MPI cluster batch runs',       link: '/tutorial/09-batch-hpc/03-openmp-and-mpi' },
       { text: 'In-situ solver bridge (GPU & MPI)',     link: '/tutorial/09-batch-hpc/04-in-situ-solver-bridge' },
+      { text: 'Temporal stats, Welch PSD & POD',       link: '/tutorial/09-batch-hpc/05-temporal-stats-psd-and-pod' },
     ],
   },
   {
@@ -163,6 +165,7 @@ const docs = [
       { text: 'CFD Fields',         link: '/guide/mesh' },
       { text: 'Optical Flow Visualization', link: '/guide/optical' },
       { text: '3D CFD & Rendering', link: '/guide/cfd-3d' },
+      { text: 'Scene DSL Reference', link: '/guide/scene-dsl' },
       { text: 'Animations & Batch', link: '/guide/animations' },
       { text: 'Interactive Viewer', link: '/guide/viewer' },
       { text: 'Live Monitoring',    link: '/guide/monitoring' },

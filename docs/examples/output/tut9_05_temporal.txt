@@ -1,0 +1,2 @@
+$ tut9_05_temporal
+tut9_05_temporal: mean_tke=  0.097 mode1_pct= 53.52

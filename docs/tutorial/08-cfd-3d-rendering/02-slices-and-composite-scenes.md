@@ -1,78 +1,106 @@
 ---
-title: 3D Slices, STL Bodies, and Composite Scenes
+title: 3D Slices, STL Bodies, Shadows, Wall Oil-Flow & Native HUD
 ---
 
-# 2. 3D Slices, STL Bodies, and Composite Scenes
+# 2. 3D Slices, STL Bodies, Shadows, Wall Oil-Flow & Native HUD
 
-**Goal:** Combine opaque CAD/STL immersed bodies, orthogonal and oblique 3D field slices, isosurfaces, and translucent
-shock shells inside one headless 3D scene, then embed it in a `figure_object` with publication colorbar pills.
+**Goal:** Combine opaque CAD/STL bodies, axis-aligned and oblique 3D slices, order-independent translucent surfaces
+(`K = 8` K-buffer), directional 3×3 PCF soft shadows, 3D aerodynamic wall $C_p$/$C_f$ & surface oil-flow ribbons, and
+complete native 3D HUD overlays (`title`, `timestamp`, `colorbar`, `axes_box`, `triad`, `scalebar`).
 
-## Adding Opaque STL Bodies and 3D Slice Sheets
+## Complete Fortran Program
 
-`scene3d_object` composites arbitrary mixes of triangle meshes in a single Z-buffered pass:
+Save as `tut8_02_composite.f90` (reads `tut8_tgv.vti` from [Chapter 8.1](./01-isosurfaces-and-streamtubes)). It layers
+an opaque triangulated sphere, a floor vorticity slice, a translucent oblique density slice, a translucent $Q$-criterion
+isosurface, directional soft shadows, and the full 3D HUD into `tut8_02_composite.png`:
 
-- **`sc%add_surface(surf, color, ambient, diffuse, specular, shininess, opacity)`** — STL (`surface_object`) immersed body (opaque by default, or alpha-blended when `opacity < 1.0`).
-- **`sc%add_isosurface(iso, ..., opacity)`** — solid or scalar-colored isosurface, optionally translucent via the deterministic per-tile K-buffer (`K = 8` sorted fragments per pixel, depth-interleaved with volume raycasting).
-- **`sc%add_plane(plane, palette, clim, opacity)`** — converts any axis-aligned `mesh_plane` (`slice_field` or
-  `slice_unstructured`) into a 3D colored sheet via `plane_to_mesh`.
-- **`sc%add_oblique(oplane, palette, clim, opacity)`** — converts any arbitrary oblique cut (`slice_oblique_field` or
-  `slice_oblique_unstructured`) into a 3D colored sheet via `oblique_to_mesh`.
-- **`sc%embed_in_figure(fig)`** — renders the 3D scene and embeds it directly into a `figure_object` panel so you can
-  overlay `plate_colorbar_pill`, titles, and callout annotations.
+<<< @/examples/snippets/tut8_02_composite.f90{fortran}
 
-## Multi-Layer 3D Shock-Sphere Composite with Dual Colorbars
+<Plot name="tut8_02_composite" png :width="920" :height="600" />
 
-Inspired by ADAM's `3D-view-11`, this program layers an opaque metallic sphere, translucent bow-shock volume shells,
-and two orthogonal back-wall slices (floor schlieren in `magma` and rear wall temperature in `vik`), then embeds the
-render in `figure_object` with dual translucent colorbar pills:
+### Building and running it
 
-<<< @/examples/snippets/cb_adam_3d_composite-render.f90{fortran}
+```bash
+gfortran -O2 -I lib/mod tut8_02_composite.f90 lib/libforesight.a -o tut8_02_composite
+./tut8_02_composite               # writes tut8_02_composite.png
+```
 
-<Plot name="cb_adam_3d_composite" png :width="1024" :height="620" />
+## Complete Script Equivalent (`.gp`)
 
-## Turbulent Q-Criterion Wake Behind an Opaque STL Body
+The same layered slices, translucent isosurface, 3×3 PCF soft shadows, bounding-box axes, triad, title, and colorbar
+from a `.gp` script:
 
-Combining a real triangulated CAD body (`body.stl`) with a 3D $Q$-criterion wake isosurface colored by helicity gives
-instant 3D flow topology on the CPU (rendered in `30 ms` at `1280×720` on 8 OpenMP threads):
+<<< @/examples/snippets/tut8_02_composite.gp{gp}
 
-<Plot name="fig-259-3d-q-wake" png :width="1280" :height="720" />
+```bash
+foresight tut8_02_composite.gp    # writes tut8_02_script.png
+```
 
-## Nested Translucent Isosurfaces and Semi-Transparent Slices
+<Plot name="tut8_02_script" png :width="860" :height="540" />
 
-Passing `opacity` in `(0, 1)` to `add_isosurface`, `add_surface`, `add_plane`, or `add_oblique` renders layered
-translucent shells in exact front-to-back Porter–Duff order over opaque bodies (draw-order independent, 0 bleed-through
-behind opaque surfaces):
+## Order-Independent Translucency (`K = 8` K-Buffer) & Soft Shadows
 
-<<< @/examples/snippets/cb_3d_translucent-translucent.f90{fortran}
+Passing `opacity` in `(0, 1)` to `add_surface`, `add_isosurface`, `add_plane`, or `add_oblique` renders layered
+translucent shells in exact front-to-back Porter–Duff order over opaque geometry with **zero draw-order sensitivity**
+and **zero bleed-through** behind opaque surfaces. Enabling `sc%set_shadows(.true., size=1024, bias=0.004, strength=0.60)`
+adds a slope-biased 3×3 PCF directional shadow map that grounds lifted wakes over floor slices:
 
-<Plot name="cb_3d_translucent" png :width="960" :height="640" />
+<div class="fs-gallery">
+  <Plot name="cb_3d_translucent" png :width="960" :height="640" caption="Nested translucent shells (opacity 0.22 / 0.48) and semi-transparent slice over opaque core" />
+  <Plot name="cb_3d_shadows" png :width="960" :height="640" caption="3x3 PCF directional key-light shadows grounding a lifted vortex arch on a cividis floor slice" />
+</div>
 
-## Directional Key-Light Soft Shadows
+## 3D Aerodynamic Wall $C_p$ / $C_f$, Dunavant Loads & Surface Oil-Flow
 
-Enable orthographic key-light shadow mapping with `sc%set_shadows(.true., size=1024, bias=0.004_R8P, strength=0.68_R8P)`
-(or `shadows on size 1024 strength 0.68` in `scene { ... }`). The shadow pass uses slope-scaled normal bias (zero
-flat-surface shadow acne) and 3×3 PCF filtering to ground lifted vortex arches, wakes, and immersed bodies over floor
-slices:
+`foresight_lic` computes wall pressure coefficient $C_p$, skin-friction magnitude $C_f$, wall shear vectors
+$\boldsymbol{\tau}_w$, 3-point Dunavant surface-integrated lift/drag/moment loads (`integrate_surface_loads`), and
+manifold-constrained surface oil-flow ribbons (`trace_surface_streamlines`) directly on any STL `surface_object`:
 
-<<< @/examples/snippets/cb_3d_shadows-shadows.f90{fortran}
+<<< @/examples/snippets/cb_3d_oilflow-oilflow.f90{fortran}
 
-<Plot name="cb_3d_shadows" png :width="960" :height="640" />
+<Plot name="cb_3d_oilflow" png :width="960" :height="600" caption="Wall Cp distribution with manifold-constrained surface oil-flow ribbons, native 3D title, and colorbar" />
 
-## 3D Bounding-Box Axes, XYZ Triad Gizmo, and Physical Scale Bar
+## Native 3D HUD & Multi-Layer Publication Composites
 
-Make standalone 3D renders publication-ready without post-editing by enabling `set_axes_box` (12-edge bounding-box
-wireframe with auto-selected outer silhouette ticks from `foresight_ticks`), `set_triad` (painter-sorted corner XYZ
-orientation gizmo), and `set_scalebar` (focal-plane calibrated physical scale bar):
+Every 3D render carries standalone publication overlays drawn with compiled-in vector fonts and anti-aliased SDF
+strokes (zero need to embed in a 2D `figure_object` unless composing multi-panel plates):
 
-<<< @/examples/snippets/cb_3d_annotated-annotate.f90{fortran}
+| Method (`scene3d_object`) | Purpose |
+|---|---|
+| `set_title(text, corner=, font_size=, pill=)` | Title banner (`top-center`, `top-left`, `top-right`, `bottom-center`) |
+| `set_timestamp(text= \| time=, unit=, corner=)` | Physical time / iteration readout pill |
+| `add_colorbar(palette, clim, label=, position=, vertical=)` | Up to `MAX_COLORBARS3D = 4` stacked scalar colorbars |
+| `set_axes_box(.true., xlabel=, ylabel=, zlabel=)` | 12-edge 3D wireframe bounding box with automatic outer silhouette ticks |
+| `set_triad(.true., corner=, size_px=)` | Painter-sorted corner XYZ orientation triad |
+| `set_scalebar(.true., length=, unit=, corner=)` | Focal-plane calibrated physical scale bar |
 
-<Plot name="cb_3d_annotated" png :width="960" :height="640" />
+<div class="fs-gallery">
+  <Plot name="cb_3d_annotated" png :width="960" :height="640" caption="Standalone 3D scene with axes box, triad, scale bar, native title, and colorbar" />
+  <Plot name="cb_adam_3d_composite" png :width="1024" :height="620" caption="Multi-layer shock-sphere composite embedded in figure_object with dual colorbar pills" />
+</div>
+
+## Why it works
+
+- `add_plane` and `add_oblique` default to high ambient (`0.65`) and low specular (`0.05`) so slice colormaps stay
+  faithful to their colorbar without harsh glare.
+- Native 3D HUD elements compute ink contrast automatically against `scene%background` luminance, so the same scene
+  code remains legible on both dark (`#0f172a`) and light (`#ffffff`) backgrounds.
+- All K-buffer translucent fragments are sorted per pixel by linear view-space depth and interleaved seamlessly with
+  direct volume raycasting when volumes are present.
+
+## Try this
+
+- Add a second colorbar (`call sc%add_colorbar(palette='cividis', clim=[0.0_R8P, 2.2_R8P], label='floor |omega|', position='bottom', vertical=.false.)`) to `tut8_02_composite.f90`.
+- Change `background='#f8fafc'` to `'#0f172a'` — watch the axes box, ticks, title, timestamp, and colorbar pills flip
+  automatically to light ink!
+- Steer the shadow direction with `call sc%set_key_light([0.7_R8P, -0.4_R8P, 0.6_R8P])`.
 
 ## Pitfalls
 
-- **Back-wall slice placement:** Place orthogonal background slice planes slightly behind the geometry (e.g.
-  `z = z_min + eps` and `y = y_max - eps`) so the Z-buffer never z-fights with the body or bounding planes.
-- **High ambient on 3D slice sheets:** `add_plane` and `add_oblique` default to `ambient=0.65, diffuse=0.35, specular=0.05`
-  so colormap values remain faithful to the colorbar without harsh specular glare.
+- **Back-wall slice placement:** Offset floor/wall slices slightly inside or outside geometry bounds (`z_min + eps`) so
+  coplanar faces never z-fight.
+- **Shadow acne on large domains:** `shadow_bias` is expressed as a fraction of the scene diagonal (`0.004` default);
+  if very thin plates self-shadow, nudge it to `0.006–0.008`.
 
-**Next:** [Direct 3D volume raycasting and wedge cutaways →](./03-volume-raycasting)
+Reference: [3D CFD & Rendering](/guide/cfd-3d), [Scene DSL Reference](/guide/scene-dsl).
+**Next:** [Direct 3D volume raycasting (progressive 4-stage guide) →](./03-volume-raycasting)
