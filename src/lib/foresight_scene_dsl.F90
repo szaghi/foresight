@@ -17,6 +17,7 @@ use foresight_optical, only : bos_background_pattern, bos_from_deflections, inte
 use foresight_optical_ray, only : optical_ray_result, optical_ray_spec, optical_raytrace_volume
 use foresight_png, only : png_write
 use foresight_render3d, only : build_palette_lut, parse_hex_rgb, scene3d_object, transfer_function_object
+use foresight_render3d_grid, only : scene3d_grid_object
 use foresight_streamlines, only : mesh_streamlines_3d, streamline3d_set, streamlines_to_tubes, &
                                   trace_unstructured_streamlines_3d
 use foresight_surface, only : surface_object
@@ -28,7 +29,9 @@ use penf, only : I4P, R4P, R8P
 implicit none
 private
 public :: build_scene_dsl
+public :: build_scene_grid_dsl
 public :: run_scene_dsl
+public :: run_scene_grid_dsl
 
 contains
    subroutine run_scene_dsl(body, iostat, iomsg)
@@ -42,6 +45,274 @@ contains
    call build_scene_dsl(body, sc, out_file, iostat, iomsg, render_output=.true.)
    call sc%free()
    endsubroutine run_scene_dsl
+
+   subroutine run_scene_grid_dsl(body, iostat, iomsg)
+   !< Execute a declarative `scene_grid { ... }` multi-view 3D plate block and save its output(s).
+   character(len=*),              intent(in)  :: body
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+   type(scene3d_grid_object)                  :: sg
+   character(len=:), allocatable              :: out_file
+
+   call build_scene_grid_dsl(body, sg, out_file, iostat, iomsg, render_output=.true.)
+   call sg%free()
+   endsubroutine run_scene_grid_dsl
+
+   subroutine build_scene_grid_dsl(body, sg, out_file, iostat, iomsg, render_output)
+   !< Parse a declarative `scene_grid { ... }` block into `sg`, optionally saving on `output` directives.
+   character(len=*),              intent(in)           :: body
+   type(scene3d_grid_object),     intent(out)          :: sg
+   character(len=:), allocatable, intent(out)          :: out_file
+   integer(I4P),                  intent(out)          :: iostat
+   character(len=:), allocatable, intent(out)          :: iomsg
+   logical,                       intent(in), optional :: render_output
+   character(len=:), allocatable                       :: inner, header, pbody, line, words(:), kw
+   character(len=:), allocatable                       :: bg_s, title_s, bcol_s, lbl, lcor, pal, cpos_str, col, p_out
+   integer(I4P)                                        :: p0, p1, pos, nlen, nw, i, rows, cols, w, h, gap
+   integer(I4P)                                        :: pr, pc, b_start, b_end, depth, k
+   real(R8P)                                           :: clim(2), lfrac, thick
+   logical                                             :: do_render, init_done, sync_cam, show_bd, has_vert, vert_cb
+   logical                                             :: has_pill, pill_opt, has_bg, has_bcol
+   character(len=1)                                    :: q, ch
+   type(scene3d_object)                                :: psc
+
+   iostat = 0_I4P ; iomsg = '' ; out_file = ''
+   do_render = .false. ; if (present(render_output)) do_render = render_output
+   rows = 1_I4P ; cols = 1_I4P ; w = 1280_I4P ; h = 720_I4P ; gap = 4_I4P
+   bg_s = '#ffffff' ; title_s = '' ; bcol_s = ''
+   has_bg = .false. ; has_bcol = .false. ; sync_cam = .true. ; show_bd = .true. ; init_done = .false.
+
+   p0 = index(body, '{')
+   p1 = index(body, '}', back=.true.)
+   if (p0 > 0_I4P .and. p1 > p0) then
+      inner = body(p0 + 1_I4P:p1 - 1_I4P)
+   else
+      inner = body
+   endif
+
+   nlen = len(inner) ; pos = 1_I4P
+   do while (pos <= nlen)
+      call next_dsl_line(inner, pos, line)
+      if (len_trim(line) == 0) cycle
+      call split_dsl_words(line, words, nw)
+      if (nw < 1_I4P) cycle
+      kw = lower_str(words(1))
+
+      if (kw == 'panel') then
+         if (.not. init_done) then
+            call init_grid_now()
+         endif
+         ! Locate opening `{` either at end of this line or immediately after in `inner`
+         b_start = index(line, '{')
+         if (b_start > 0_I4P) then
+            header = trim(adjustl(line(1:b_start - 1_I4P)))
+            ! Back up `pos` to point just past `{` in `inner`
+            k = pos - 1_I4P
+            do while (k >= 1_I4P)
+               if (inner(k:k) == '{') exit
+               k = k - 1_I4P
+            enddo
+            b_start = k + 1_I4P
+         else
+            header = trim(line)
+            k = pos
+            do while (k <= nlen)
+               if (inner(k:k) == '{') exit
+               k = k + 1_I4P
+            enddo
+            if (k > nlen) then
+               iostat = 1_I4P ; iomsg = 'scene_grid: panel missing "{" block' ; return
+            endif
+            b_start = k + 1_I4P
+         endif
+         ! Scan balanced `{ ... }` for this panel
+         depth = 1_I4P ; q = ' ' ; b_end = nlen
+         do k = b_start, nlen
+            ch = inner(k:k)
+            if (q /= ' ') then
+               if (ch == q) q = ' '
+            else
+               if (ch == '"' .or. ch == "'") then
+                  q = ch
+               elseif (ch == '{') then
+                  depth = depth + 1_I4P
+               elseif (ch == '}') then
+                  depth = depth - 1_I4P
+                  if (depth == 0_I4P) then
+                     b_end = k - 1_I4P
+                     pos = k + 1_I4P
+                     exit
+                  endif
+               endif
+            endif
+         enddo
+         if (depth /= 0_I4P) then
+            iostat = 1_I4P ; iomsg = 'scene_grid: unclosed panel "{"' ; return
+         endif
+         pbody = inner(b_start:b_end)
+         call split_dsl_words(header, words, nw)
+         if (nw < 3_I4P) then
+            iostat = 1_I4P ; iomsg = 'scene_grid: panel expects ROW COL [label TEXT] { ... }' ; return
+         endif
+         pr = nint(parse_num(words(2), iostat, iomsg), I4P) ; if (iostat /= 0_I4P) return
+         pc = nint(parse_num(words(3), iostat, iomsg), I4P) ; if (iostat /= 0_I4P) return
+         lbl = '' ; lcor = 'top-left'
+         i = 4_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('label', 'title') ; lbl  = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case ('corner')         ; lcor = lower_str(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+            case default            ; i = i + 1_I4P
+            endselect
+         enddo
+         call build_scene_dsl(pbody, psc, p_out, iostat, iomsg, render_output=.false.)
+         if (iostat /= 0_I4P) return
+         if (pr > sg%rows .or. pc > sg%cols) then
+            iostat = 1_I4P ; iomsg = 'scene_grid: panel index exceeds declared rows/cols' ; call psc%free() ; return
+         endif
+         call sg%set_panel(pr, pc, psc, label=lbl, label_corner=lcor)
+         call psc%free()
+         cycle
+      endif
+
+      select case (kw)
+      case ('rows', 'cols', 'layout', 'grid')
+         i = 1_I4P
+         do while (i <= nw)
+            select case (lower_str(words(i)))
+            case ('rows')
+               rows = max(1_I4P, nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P))
+               if (iostat /= 0_I4P) return ; i = i + 2_I4P
+            case ('cols')
+               cols = max(1_I4P, nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P))
+               if (iostat /= 0_I4P) return ; i = i + 2_I4P
+            case ('layout', 'grid')
+               if (i + 2_I4P <= nw) then
+                  rows = max(1_I4P, nint(parse_num(words(i + 1_I4P), iostat, iomsg), I4P)) ; if (iostat /= 0_I4P) return
+                  cols = max(1_I4P, nint(parse_num(words(i + 2_I4P), iostat, iomsg), I4P)) ; if (iostat /= 0_I4P) return
+                  i = i + 3_I4P
+               else
+                  i = i + 1_I4P
+               endif
+            case default ; i = i + 1_I4P
+            endselect
+         enddo
+      case ('size')
+         if (nw < 3_I4P) then ; iostat = 1_I4P ; iomsg = 'scene_grid: size expects W H' ; return ; endif
+         w = max(64_I4P, nint(parse_num(words(2), iostat, iomsg), I4P)) ; if (iostat /= 0_I4P) return
+         h = max(64_I4P, nint(parse_num(words(3), iostat, iomsg), I4P)) ; if (iostat /= 0_I4P) return
+         if (init_done) then ; sg%width = w ; sg%height = h ; endif
+      case ('background', 'bg')
+         if (nw >= 2_I4P) then
+            bg_s = trim(words(2)) ; has_bg = .true.
+            if (init_done) sg%background = parse_hex_rgb(bg_s)
+         endif
+      case ('border', 'border_color')
+         if (nw >= 2_I4P) then
+            if (lower_str(words(2)) == 'off' .or. lower_str(words(2)) == 'false') then
+               show_bd = .false. ; if (init_done) sg%show_borders = .false.
+            else
+               bcol_s = trim(words(2)) ; has_bcol = .true.
+               if (init_done) sg%border_rgb = parse_hex_rgb(bcol_s)
+            endif
+         endif
+      case ('gap', 'gap_px')
+         if (nw >= 2_I4P) then
+            gap = max(0_I4P, nint(parse_num(words(2), iostat, iomsg), I4P)) ; if (iostat /= 0_I4P) return
+            if (init_done) sg%gap_px = gap
+         endif
+      case ('sync_cameras', 'link_cameras')
+         if (nw >= 2_I4P) then
+            sync_cam = (lower_str(words(2)) == 'on' .or. lower_str(words(2)) == 'true' .or. lower_str(words(2)) == '1')
+            if (init_done) sg%sync_cameras = sync_cam
+         endif
+      case ('title')
+         if (nw >= 2_I4P) then
+            title_s = trim(words(2))
+            if (init_done) call sg%set_title(title_s)
+         endif
+      case ('colorbar')
+         if (.not. init_done) call init_grid_now()
+         if (nw >= 4_I4P) then
+            pal = trim(words(2))
+            clim(1) = parse_num(words(3), iostat, iomsg) ; if (iostat /= 0_I4P) return
+            clim(2) = parse_num(words(4), iostat, iomsg) ; if (iostat /= 0_I4P) return
+            lbl = '' ; cpos_str = 'right' ; col = '' ; has_vert = .false. ; vert_cb = .true.
+            has_pill = .false. ; pill_opt = .true. ; lfrac = 0.34_R8P ; thick = 16.0_R8P
+            i = 5_I4P
+            if (i <= nw) then
+               if (lower_str(words(i)) /= 'position' .and. lower_str(words(i)) /= 'pos' .and. &
+                   lower_str(words(i)) /= 'vertical' .and. lower_str(words(i)) /= 'horizontal' .and. &
+                   lower_str(words(i)) /= 'label' .and. lower_str(words(i)) /= 'color') then
+                  lbl = trim(words(i)) ; i = i + 1_I4P
+               endif
+            endif
+            do while (i <= nw)
+               select case (lower_str(words(i)))
+               case ('label')         ; lbl = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+               case ('position', 'pos') ; cpos_str = lower_str(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+               case ('color')         ; col = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+               case ('vertical')
+                  has_vert = .true.
+                  if (i + 1_I4P <= nw .and. (lower_str(words(min(i + 1_I4P, nw))) == 'off' .or. &
+                                             lower_str(words(min(i + 1_I4P, nw))) == 'false')) then
+                     vert_cb = .false. ; i = i + 2_I4P
+                  elseif (i + 1_I4P <= nw .and. (lower_str(words(min(i + 1_I4P, nw))) == 'on' .or. &
+                                                 lower_str(words(min(i + 1_I4P, nw))) == 'true')) then
+                     vert_cb = .true. ; i = i + 2_I4P
+                  else
+                     vert_cb = .true. ; i = i + 1_I4P
+                  endif
+               case ('horizontal')    ; has_vert = .true. ; vert_cb = .false. ; i = i + 1_I4P
+               case ('pill')
+                  has_pill = .true.
+                  pill_opt = (lower_str(words(min(i + 1_I4P, nw))) /= 'off' .and. &
+                              lower_str(words(min(i + 1_I4P, nw))) /= 'false')
+                  i = i + 2_I4P
+               case ('length')
+                  lfrac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 2_I4P
+               case ('thickness')
+                  thick = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 2_I4P
+               case default ; i = i + 1_I4P
+               endselect
+            enddo
+            if (has_vert .and. has_pill) then
+               call sg%add_shared_colorbar(pal, clim, label=lbl, position=cpos_str, vertical=vert_cb, color=col, &
+                                           length_frac=lfrac, thickness_px=thick, pill=pill_opt)
+            elseif (has_vert) then
+               call sg%add_shared_colorbar(pal, clim, label=lbl, position=cpos_str, vertical=vert_cb, color=col, &
+                                           length_frac=lfrac, thickness_px=thick)
+            else
+               call sg%add_shared_colorbar(pal, clim, label=lbl, position=cpos_str, color=col, &
+                                           length_frac=lfrac, thickness_px=thick)
+            endif
+         endif
+      case ('output', 'save')
+         if (.not. init_done) call init_grid_now()
+         if (nw < 2_I4P) then ; iostat = 1_I4P ; iomsg = 'scene_grid: output expects filename' ; return ; endif
+         out_file = trim(words(2))
+         if (do_render) then
+            call sg%save(out_file, iostat, iomsg)
+            if (iostat /= 0_I4P) return
+         endif
+      case default
+         iostat = 1_I4P ; iomsg = 'scene_grid: unknown directive "'//trim(words(1))//'"' ; return
+      endselect
+   enddo
+   if (.not. init_done) call init_grid_now()
+
+   contains
+      subroutine init_grid_now()
+      if (has_bcol) then
+         call sg%init(rows, cols, width=w, height=h, background=bg_s, title=title_s, gap_px=gap, &
+                      border_color=bcol_s, show_borders=show_bd, sync_cameras=sync_cam)
+      else
+         call sg%init(rows, cols, width=w, height=h, background=bg_s, title=title_s, gap_px=gap, &
+                      show_borders=show_bd, sync_cameras=sync_cam)
+      endif
+      init_done = .true.
+      endsubroutine init_grid_now
+   endsubroutine build_scene_grid_dsl
 
    subroutine build_scene_dsl(body, sc, out_file, iostat, iomsg, render_output)
    !< Parse a declarative `scene { ... }` block into `sc`, optionally saving on `output` directives.

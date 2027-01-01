@@ -855,6 +855,9 @@ contains
    case ('scene')
       call dispatch_scene_block(statement, iostat, iomsg)
       return
+   case ('scene_grid')
+      call dispatch_scene_grid_block(statement, iostat, iomsg)
+      return
    case ('temporal')
       call dispatch_temporal_cmd(statement, iostat, iomsg)
       return
@@ -1574,6 +1577,16 @@ contains
 
    call run_scene_dsl(statement, iostat, iomsg)
    endsubroutine dispatch_scene_block
+
+   subroutine dispatch_scene_grid_block(statement, iostat, iomsg)
+   !< Dispatch a `scene_grid { ... }` multi-view 3D plate block to `foresight_scene_dsl::run_scene_grid_dsl`.
+   use foresight_scene_dsl, only : run_scene_grid_dsl
+   character(len=*),              intent(in)  :: statement !< Raw statement text.
+   integer(I4P),                  intent(out) :: iostat    !< Status code.
+   character(len=:), allocatable, intent(out) :: iomsg     !< Error diagnostic.
+
+   call run_scene_grid_dsl(statement, iostat, iomsg)
+   endsubroutine dispatch_scene_grid_block
 
    subroutine dispatch_temporal_cmd(statement, iostat, iomsg)
    !< Dispatch a `temporal psd|coherence|stats|pod|spod|dmd ...` statement to `foresight_temporal` or `foresight_modal`.

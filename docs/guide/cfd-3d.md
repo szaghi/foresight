@@ -239,4 +239,12 @@ Measured scaling on an 8-core / 16-thread CPU (`i9-13900KF`, 64-block $20^3$ 3D 
 
 <<< @/examples/snippets/cb_3d_oilflow-oilflow.f90{fortran}
 
+## Native Multi-View 3D Plates (`scene3d_grid_object`)
+
+`foresight_render3d_grid` (re-exported by `foresight`) composes a `rows × cols` grid of independent `scene3d_object` viewports — orthographic front/top/side/isometric plates, parameter sweeps, or solver-vs-solver comparisons — into a single publication PNG (and synchronized multi-viewport WebGL HTML) with panel divider borders, per-panel corner label pills, a global title banner, and unobstructed shared colorbars (`add_shared_colorbar`). All viewports preserve deterministic OpenMP tile rasterization (0 byte diffs across 1..N threads) and are also scriptable via the `scene_grid { ... }` DSL.
+
+![2x2 multi-view 3D vortex wake plate (Isometric, Top, Side, Downstream) with shared colorbar](/examples/cb_3d_multiview.png)
+
+<<< @/examples/snippets/cb_3d_multiview-multiview_3d.f90{fortran}
+
 See also [Simulation Meshes](/guide/mesh) for `mesh_object` loading and derived field operators (`q_criterion`, `lambda2`, `omega_criterion`, `vorticity`, `helicity`), [Optical Flow Visualization](/guide/optical) for 2D/3D line-of-sight shadowgraph, schlieren, and interferogram rendering, and [Animations & Batch](/guide/animations) for 360° orbits and transient sequences.

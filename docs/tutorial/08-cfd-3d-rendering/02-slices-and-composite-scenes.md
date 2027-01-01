@@ -79,6 +79,14 @@ strokes (zero need to embed in a 2D `figure_object` unless composing multi-panel
   <Plot name="cb_adam_3d_composite" png :width="1024" :height="620" caption="Multi-layer shock-sphere composite embedded in figure_object with dual colorbar pills" />
 </div>
 
+## Multi-View 3D Plates (`scene3d_grid_object` & `scene_grid` DSL)
+
+To lay out orthographic front/top/side/isometric views or side-by-side solver comparisons with a single shared colorbar and global title banner, use `scene3d_grid_object` (or the `scene_grid { ... }` script block):
+
+<<< @/examples/snippets/cb_3d_multiview-multiview_3d.f90{fortran}
+
+<Plot name="cb_3d_multiview" png :width="1160" :height="740" caption="2x2 multi-view 3D plate (Isometric, Top XY, Side XZ, Downstream YZ) rendered by scene3d_grid_object with shared colorbar" />
+
 ## Why it works
 
 - `add_plane` and `add_oblique` default to high ambient (`0.65`) and low specular (`0.05`) so slice colormaps stay

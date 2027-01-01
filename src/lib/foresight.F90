@@ -35,7 +35,8 @@ use foresight_batch, only : batch_frame_entry, batch_manifest_object, discover_c
 use foresight_render3d, only : MAX_COLORBARS3D, axes_box3d_object, camera3d_object, colorbar3d_object, hg_phase, &
                                material3d_object, scalebar3d_object, scene3d_object, title3d_object, &
                                transfer_function_object, triad3d_object
-use foresight_scene_dsl, only : build_scene_dsl, run_scene_dsl
+use foresight_render3d_grid, only : scene3d_grid_object
+use foresight_scene_dsl, only : build_scene_dsl, build_scene_grid_dsl, run_scene_dsl, run_scene_grid_dsl
 use foresight_script, only : script_object
 use foresight_stats, only : stats, stats_column, stats_report, stats_result
 use foresight_streamlines, only : mesh_streamlines, mesh_streamlines_3d, seed_inflow_rake, streamline_set, &
@@ -214,11 +215,14 @@ public :: plate_split
 public :: MAX_COLORBARS3D
 public :: axes_box3d_object
 public :: build_scene_dsl
+public :: build_scene_grid_dsl
 public :: camera3d_object
 public :: colorbar3d_object
 public :: material3d_object
 public :: run_scene_dsl
+public :: run_scene_grid_dsl
 public :: scalebar3d_object
+public :: scene3d_grid_object
 public :: scene3d_object
 public :: title3d_object
 public :: hg_phase

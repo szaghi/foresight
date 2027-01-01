@@ -68,3 +68,31 @@ For a progressive, step-by-step walkthrough from a 5-line script to a multi-laye
 | `timestamp` | `timestamp 't = 1.25 s' [corner top-right\|top-left\|bottom-right\|bottom-left] [color C] [size PX] [pill on\|off]` | Native 3D HUD physical-time / iteration pill (`timestamp off` to disable). |
 | `colorbar` / `cbar` | `colorbar palette P clim LO HI [label L] [position right\|left\|bottom\|top\|bottom-right\|...] [vertical\|horizontal] [color C] [font PX] [length FRAC] [thickness PX] [pill on\|off]` | Up to 4 native 3D scalar colorbars with automatic `linear_ticks` (`colorbar clear` to reset). |
 | `output` / `save` | `output 'scene.png'` or `output 'scene.html'` | Renders and writes a standalone PNG or self-contained interactive WebGL HTML viewer. |
+
+## Multi-View `scene_grid { ... }` DSL
+
+Compose a `rows × cols` grid of independent 3D viewports with shared title, panel borders, per-panel labels, and unobstructed shared colorbars directly from `.gp` scripts (`run_scene_grid_dsl`):
+
+```gnuplot
+scene_grid {
+  rows 2 cols 2
+  size 1160 740
+  background "#0f172a"
+  title "Multi-View 3D Wake"
+  gap 4
+  colorbar plasma 0.4 1.2 "u / U_inf" position right
+  panel 1 1 label "(a) Isometric" {
+    background "#0f172a"
+    camera pos 4.6 -3.4 2.2 focal 1.1 0 0 up 0 0 1 fov 28
+    isosurface mesh "wake.vti" field "Q" level 0.45 color_field "u" palette plasma clim 0.4 1.2
+  }
+  panel 1 2 label "(b) Top (XY)" {
+    background "#0f172a"
+    camera pos 1.1 0 5.4 focal 1.1 0 0 up 0 1 0 fov 28
+    isosurface mesh "wake.vti" field "Q" level 0.45 color_field "u" palette plasma clim 0.4 1.2
+  }
+  output "wake_2x2.png"
+}
+```
+
+Every `panel r c [label '...'] { ... }` block accepts the full `scene { ... }` directive grammar above.
