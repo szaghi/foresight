@@ -12,21 +12,21 @@ CFD-HPC post-processing (OpenMP + optional MPI) from the same engine.
 
 | | foresight | gnuplot | feedgnuplot | ogpf, gnufor, fplot | pyplot-fortran | fplotlib | fortplot | ParaView (`pvbatch`) / PyVista |
 |---|---|---|---|---|---|---|---|---|
-| Runtime dependency | none (`ffmpeg` optional for video) | — | gnuplot, Perl | gnuplot | Python + matplotlib | none | none (ffmpeg for video) | C++ VTK + Python + OpenGL/OSMesa/EGL + HDF5 |
+| Runtime dependency | none (`ffmpeg` optional for `.mp4`) | — | gnuplot, Perl | gnuplot | Python + matplotlib | none | none (ffmpeg for video) | C++ VTK + Python + OpenGL/OSMesa/EGL + HDF5 |
 | Language of the engine | Fortran | C | gnuplot | gnuplot | Python | Fortran | Fortran | C++ / Python |
 | Callable directly from Fortran | yes | no | no | yes | yes | yes | yes | via Catalyst / C++ bridge |
 | gnuplot command language | subset + CFD/3D extensions | full | through options | full (through gnuplot) | no | no | no | no |
-| Interactive zoom/pan | self-contained HTML page | own window; HTML page (`canvas` terminal) | gnuplot window | gnuplot window | matplotlib window | no (inline SVG in Jupyter, with LFortran) | no | full desktop 3D GUI |
+| Interactive zoom/pan | self-contained 2D SVG HTML **and** zero-CDN WebGL 3D HTML (orbit/pan/zoom, clip slider, edges, Copy Camera) | own window; HTML page (`canvas` terminal) | gnuplot window | gnuplot window | matplotlib window | no (inline SVG in Jupyter, with LFortran) | no | full desktop 3D GUI |
 | Live monitoring of files | `--watch`: reloading pages keeping/following view, text redrawn in place, HDF5/XH5F SWMR | `replot`/`reread` loops | `--stream`, scrolling window (`--xlen`) | no | no | no | no | Catalyst live |
 | Terminal output | characters, Unicode blocks, Braille, ANSI colors | `dumb`, `block`, sixel graphics | through gnuplot | through gnuplot | no | no | ASCII | no |
-| Static formats | SVG, standalone pure-Fortran PNG, PDF (fonts embedded), LaTeX picture (`cairolatex`), VTK/VTKHDF, text; Markdown tables | many | through gnuplot | through gnuplot | through matplotlib | SVG, PNG, PDF, EPS; animated GIF and PNG | PNG, PDF, SVG; video through ffmpeg | PNG, TIFF, VTK, MP4 (via ffmpeg) |
+| Static formats | SVG, standalone pure-Fortran PNG, **zero-dependency animated GIF89a & lossless APNG**, PDF (fonts embedded), LaTeX picture (`cairolatex`), VTK/VTKHDF, text; Markdown tables | many | through gnuplot | through gnuplot | through matplotlib | SVG, PNG, PDF, EPS; animated GIF and PNG | PNG, PDF, SVG; video through ffmpeg | PNG, TIFF, VTK, MP4 (via ffmpeg) |
 | Text in figures | two embedded families with exact metrics; enhanced text; TeX-math subset set as LaTeX sets it; `cairolatex` | system fonts; enhanced text; LaTeX through `epslatex`/`cairolatex` | through gnuplot | through gnuplot | matplotlib's mathtext or LaTeX | Lato & Lete Sans Math compiled in; TeX math checked against XeTeX | its own text rendering | FreeType / matplotlib mathtext |
 | Interface | gnuplot commands + `scene { ... }` DSL, and Fortran API | gnuplot commands | command-line options | Fortran calls emitting gnuplot | matplotlib's, from Fortran | matplotlib-style Fortran API | matplotlib-style Fortran API | GUI / Python API |
 | Functions of x (`plot sin(x)`) | yes | yes | yes (`--equation`) | yes | no | no | no | programmable filter |
 | 2D plot styles | every gnuplot 2D style (lines to spider plots, heatmaps, polar); pies, gauges, readouts | all | through gnuplot | through gnuplot | through matplotlib | many | many | chart views |
 | Smoothing, histograms | `smooth`, 11 filters; `bins` | `smooth`, 13 filters; `bins` | through gnuplot | through gnuplot | histograms | histograms | histograms | filter pipeline |
 | Fitting | `fit`, gnuplot's Marquardt-Levenberg, in scripts and from Fortran | `fit` | through gnuplot | through gnuplot | no | no | no | no |
-| 3D plots & rendering | `splot` 3D views (hidden3d, pm3d lighting, contours, voxels) **plus** headless CPU & FUNDAL GPU (`DEV_OAC`/`DEV_OMP`) 3D Z-buffer mesh rasterizer (opaque tile & shadow-map GPU rasterizers, Blinn–Phong, SSAO, 3×3 PCF soft shadows, GPU K=8 translucent + inline FP32/`u8` volume raycasting, 3D axes/triad/scalebar, SSAA) + direct FP32/`u8` multi-volume (`<= 4`) raycaster with volumetric `T_light` self-shadowing, Henyey–Greenstein single scattering, and wedge cutaways | `splot` | through gnuplot | through gnuplot | contours, 3D | 3D lines, lit surfaces, wireframes, boxes, contours | contours, 3D lines and surfaces | full GPU/OSMesa 3D rendering |
+| 3D plots & rendering | `splot` 3D views **plus** headless CPU & FUNDAL GPU (`DEV_OAC`/`DEV_OMP`) 3D Z-buffer mesh rasterizer (Blinn–Phong, SSAO, 3×3 PCF soft shadows, anti-aliased surface edges, 3D clip plane, 3D vector glyphs, GPU K=8 translucent + inline FP32/`u8` volume raycasting, native 3D HUD title/timestamp/colorbars/axes/triad/scalebar, SSAA) + direct FP32/`u8` multi-volume (`<= 4`) raycaster with gradient-opacity modulation, volumetric `T_light` self-shadowing, Henyey–Greenstein single scattering, wedge cutaways, and zero-CDN WebGL 3D HTML export | `splot` | through gnuplot | through gnuplot | contours, 3D | 3D lines, lit surfaces, wireframes, boxes, contours | contours, 3D lines and surfaces | full GPU/OSMesa 3D rendering |
 | CFD-HPC meshes, modal & batch post-processing | block-structured AMR, rectilinear, curvilinear, and unstructured 2D/3D (`.vtu`/`.pvtu`/`.vtkhdf`) via pure-Fortran HDFor (XH5F + SWMR) & VTKFortran; slices, oblique/ortho cuts, LOS + mirroring, Q/$\lambda_2$/$\Omega$, shadowgraph/schlieren/interferogram/BOS + GPU RK4 curved-ray Gladstone–Dale optics, 2D Fast-LIC/Color-LIC, 3D wall $C_p$/$C_f$ & Dunavant loads & surface oil-flow ribbons, 2D/3D RK4 streamlines & streamtubes, Marching Cubes & Marching Tetrahedra (`.vtp`), STL/`.loop` BVH, streaming Chan–Welford stats/Reynolds/TKE, pure-Fortran radix-2/Bluestein FFT + Welch PSD + Sirovich snapshot POD, publication plates, OpenMP + FUNDAL GPU + optional MPI batch & overlapping/nested-AMR sort-last in-situ bridge | no | no | no | no | no | no | structured & unstructured (`.vtu`), MPI parallel + Catalyst in-situ |
 
 The rows on other projects summarise their documentation as of October 2026, fplotlib's and fortplot's as of December 2026
@@ -53,10 +53,10 @@ reports with tables, figures and cross-references. The two are siblings, not alt
 depends on no part of it, and borrows its methods (checking a layout against a reference typesetter, glyph by glyph)
 rather than its code.
 
-Choose **fplotlib** when you want matplotlib's interface from Fortran (`plot`, `subplots`, axes objects), EPS or
-dependency-free animated GIF/APNG without `ffmpeg`, whole documents typeset from Markdown, a smaller static library with
-zero external dependencies, or its compilers (its CI builds with gfortran, flang, ifx and LFortran). With nvfortran
-26.9 its commit of 27 November 2026 did not link (two module names collide with the mangled names of two procedures).
+Choose **fplotlib** when you want matplotlib's interface from Fortran (`plot`, `subplots`, axes objects), EPS output,
+whole documents typeset from Markdown, a smaller static library with zero external dependencies, or its compilers (its
+CI builds with gfortran, flang, ifx and LFortran). With nvfortran 26.9 its commit of 27 November 2026 did not link (two
+module names collide with the mangled names of two procedures).
 
 Choose **foresight** when the figures already are, or should be, gnuplot scripts (the same script on the cluster, in
 the terminal, in the browser and in the paper); when you need standalone PNG, embedded-font PDF, or `cairolatex`
@@ -115,6 +115,32 @@ every 2D text is within 0.5 px (svg) and 0.1 bp (cairolatex) of gnuplot's, but f
 - **Images.** gnuplot's svg terminal embeds an image as a small PNG the browser scales smoothly; foresight draws crisp
   cells unless asked (`with image interpolate`, see [Images and palettes](gnuplot/3d#images-and-palettes)).
 
+## 3D Rendering Engine vs. ParaView / PyVista
+
+An honest, capability-by-capability comparison of `foresight`'s pure-Fortran 3D engine (`scene3d_object`,
+`foresight_volume_render`, `foresight_render3d_html`, `foresight_scene_dsl`) against ParaView (`pvbatch`) and PyVista
+(VTK C++ + OpenGL / OSMesa / EGL):
+
+| Capability | `foresight` (v0.31.0, pure Fortran) | ParaView (`pvbatch`) / PyVista (VTK) |
+|---|---|---|
+| **Runtime stack & deployment** | Single static Fortran binary/library — **zero** OpenGL, EGL, OSMesa, Xvfb, Python, `libhdf5`, or `ffmpeg` (for `.png`/`.gif`/`.apng`/`.html`) | C++ VTK + Python + OpenGL/OSMesa/EGL + HDF5 (+ `ffmpeg` for video) |
+| **Determinism & bit-exact HPC scaling** | Bit-identical PNG/HTML/GIF/APNG across 1..N OpenMP threads and MPI ranks (`0` byte diff) | Floating-point & GPU driver variations across drivers/ranks |
+| **Surface extraction & geometry** | Marching Cubes (AMR/structured), watertight Marching Tetrahedra & exterior boundaries (unstructured), Bishop-frame 3D streamtubes, STL/`.vtp`/`.vtkhdf`, 3D vector glyphs (`arrow`/`cone`/`sphere`), wall $C_p$/$C_f$ & surface oil-flow ribbons | Full VTK filter ecosystem (500+ geometric, topological, and resampling filters) |
+| **Shading, shadows & surface edges** | 3-point Blinn–Phong, hemisphere SSAO, 3×3 PCF directional shadow map, `K = 8` order-independent translucency, anti-aliased surface-with-edges, 2×2 SSAA | Blinn–Phong, PBR metallic/roughness, IBL environment maps, OSPRay/OptiX path tracing, dual depth peeling |
+| **Geometric clipping & slicing** | Arbitrary half-space clip plane (meshes, shadows & volumes), axis-aligned & oblique slices, camera-azimuth 90° bow-shock wedge cutaways | Arbitrary multi-plane clip, box/sphere/crinkle clip, interactive widget gizmos |
+| **Direct 3D volume raycasting** | Continuous FP32 & 8-bit `u8`, up to 4 simultaneous overlapping volumes, 8×8×8 brick skip, Gaussian/piecewise transfer functions, gradient-magnitude opacity modulation, 3D `T_light` self-shadowing, Henyey–Greenstein scattering, exact opaque Z-buffer & K-buffer interop, nested-AMR `amr_level` masking | Single/multi-volume GPU raycasting, jittered lighting, Cinema/OSPRay scattering, unstructured tetrahedral volume raycasting |
+| **GPU offload** | Portable OpenACC (`DEV_OAC`) & OpenMP-target (`DEV_OMP`) via FUNDAL (same Fortran source) | OpenGL / Vulkan / CUDA / OptiX / OSPRay |
+| **Native 3D HUD & annotations** | Title banner, timestamp pill, up to 4 scalar colorbars, 3D bounding-box axes with auto ticks, XYZ triad gizmo, physical scale bar | Rich customizable scalar bars, 3D rulers, annotations, multi-view layouts |
+| **Interactive 3D exploration** | Self-contained zero-CDN WebGL HTML (`sc%save('scene.html')`): orbit/pan/zoom, view presets, Persp/Ortho, hardware clip-plane slider, Edges toggle, Copy Camera for headless scripts (volumes shown as AABB preview) | Full interactive desktop GUI & Trame web server with live filter pipeline, point/cell picking, probing, and real-time volume TF editing |
+| **CFD optical & modal diagnostics** | Built-in wind-tunnel schlieren (knife/darkfield/rainbow), shadowgraph, infinite/finite interferograms, nonlinear curved-ray Gladstone–Dale caustics, synthetic BOS, 2D Fast-LIC/Color-LIC, streaming Chan–Welford Reynolds/TKE, pure-Fortran Welch PSD & Sirovich POD | Requires custom Python/Programmable Filter scripts + NumPy/SciPy |
+| **In-situ solver coupling** | Direct zero-copy Fortran pointer bridge (`set_field_view`), GPU-resident ADAM device slicing, MPI sort-last opaque & nested-AMR volume compositing | ParaView Catalyst2 (C++/Python conduit bridge) |
+
+**Rule of thumb:** Use **ParaView / PyVista** for interactive desktop exploration, point/cell picking, arbitrary
+unstructured volume raycasting, or photorealistic PBR/OptiX path tracing. Use **`foresight`** for deterministic,
+zero-dependency batch/in-situ HPC post-processing, wind-tunnel optical diagnostics, automated CI/regression plates,
+air-gapped cluster rendering (including zero-`ffmpeg` GIF/APNG and offline WebGL HTML camera previews), and direct
+Fortran solver integration.
+
 ## Batch CFD-HPC benchmark vs IRIS Python + PyVista (G7)
 
 Measured on an 8-core / 16-thread CPU (`i9-13900KF`, `gfortran 16.2.0 -O2 -fopenmp`, `OpenMPI 5.0.11`) via `bash scripts/mesh_figures.sh --iris-batch` on the IRIS `fig-259` 3D supersonic case (`body.stl` + 5-band `magma` $|\nabla\rho|$ volume + 90° camera-azimuth bow-shock wedge cutaway at `1280×720`):
@@ -130,14 +156,16 @@ Measured on an 8-core / 16-thread CPU (`i9-13900KF`, `gfortran 16.2.0 -O2 -fopen
 ## When to use something else
 
 - **A figure laid out by TeX itself** (pgfplots' axes in the paper's own layout engine): pgfplots.
-- **EPS or dependency-free animated GIF without `ffmpeg`** from pure Fortran: fplotlib.
+- **EPS output or matplotlib-style Fortran API** (`plot`, `subplots`): fplotlib.
 - **The full gnuplot language** (the commands foresight [does not support](gnuplot-subset#not-supported), the
   interactive terminals): gnuplot itself.
-- **Interactive 3D desktop GUI exploration (picking, probing, camera fly-throughs on arbitrary datasets)**: ParaView
-  through [VTKFortran](https://github.com/szaghi/VTKFortran), or PyVista from Python. For headless batch and in-situ
-  post-processing of block-structured AMR, rectilinear, curvilinear, and unstructured 2D/3D (`.vtu`/`.pvtu`/`.vtkhdf`)
-  CFD meshes — 2D slices, optical shadowgraph/schlieren/interferogram, 2D/3D RK4 streamlines and streamtubes, Marching
-  Cubes and Marching Tetrahedra isosurfaces (`.vtp`), translucent + shadowed + annotated direct 3D volume raycasting
-  with STL bodies and wedge cutaways, FUNDAL GPU offload, and OpenMP/MPI batch orbits & in-situ solver bridging —
-  `foresight` runs purely in Fortran with zero Python, `libhdf5`, or OpenGL/EGL ([CFD Fields](mesh),
-  [3D CFD & Rendering](cfd-3d), [Animations & Batch](animations)).
+- **Interactive 3D desktop GUI exploration (picking, probing, PBR/OptiX path tracing, unstructured volume raycasting)**:
+  ParaView through [VTKFortran](https://github.com/szaghi/VTKFortran), or PyVista from Python. For headless batch and
+  in-situ post-processing of block-structured AMR, rectilinear, curvilinear, and unstructured 2D/3D (`.vtu`/`.pvtu`/`.vtkhdf`)
+  CFD meshes — 2D slices, optical shadowgraph/schlieren/interferogram/BOS/curved-ray optics, 2D Fast-LIC/Color-LIC,
+  2D/3D RK4 streamlines and streamtubes, Marching Cubes and Marching Tetrahedra isosurfaces (`.vtp`), wall $C_p$/$C_f$
+  and surface oil-flow, translucent + shadowed + clipped + edged + glyph-annotated direct 3D volume raycasting with
+  native 3D HUD and offline WebGL 3D HTML previews, pure-Fortran animated GIF89a/APNG, streaming temporal stats / Welch
+  PSD / Sirovich POD, FUNDAL GPU offload, and OpenMP/MPI batch orbits & in-situ solver bridging — `foresight` runs
+  purely in Fortran with zero Python, `libhdf5`, `ffmpeg`, or OpenGL/EGL ([CFD Fields](mesh),
+  [3D CFD & Rendering](cfd-3d), [Scene DSL Reference](scene-dsl), [Animations & Batch](animations)).
