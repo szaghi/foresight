@@ -11,7 +11,8 @@ use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use foresight_io_vtk, only : read_vtk, write_vtk
 use foresight_mesh, only : mesh_object
 use foresight_mesh_slice, only : mesh_plane
-use foresight_temporal, only : fft_1d, pod_result_object, pod_snapshots, temporal_stats_object, &
+use foresight_script, only : script_object
+use foresight_temporal, only : fft_1d, pod_result_object, pod_snapshots, run_temporal_command, temporal_stats_object, &
                                temporal_stats_series, welch_psd
 use foresight_volume, only : volume_object
 use penf, only : I4P, R8P
@@ -25,12 +26,13 @@ call check_fft_radix2_and_prime(nfail)
 call check_welch_psd(nfail)
 call check_pod_3mode_and_export(nfail)
 call check_temporal_series_stream(nfail)
+call check_temporal_script_and_cmd(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_temporal_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_temporal_test failed'
 endif
-print '(A)', 'foresight_temporal_test: all 5 checks passed.'
+print '(A)', 'foresight_temporal_test: all 6 checks passed.'
 
 contains
    subroutine check_welford_dc_offset(nfail)
@@ -274,6 +276,108 @@ contains
       print '(A,I0,A,2ES9.2)', '  ok Streaming checkpoint series: snaps=', n_snap, ' err(mean,rms)=', err_m, err_r
    endif
    endsubroutine check_temporal_series_stream
+
+   subroutine check_temporal_script_and_cmd(nfail)
+   !< Verify `temporal psd`, `temporal stats`, and `temporal pod` via `script_object` and `run_temporal_command`.
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: NSIG = 256_I4P, NX = 6_I4P, NY = 4_I4P, NSNAP = 4_I4P
+   real(R8P),    parameter     :: PI = acos(-1.0_R8P), FS = 128.0_R8P
+   character(len=*), parameter :: FPROBE = 'foresight_tcmd_probe.csv'
+   character(len=*), parameter :: FPSD   = 'foresight_tcmd_psd.csv'
+   character(len=*), parameter :: FSTAT  = 'foresight_tcmd_stats.csv'
+   character(len=*), parameter :: FPOD   = 'foresight_tcmd_pod'
+   type(script_object)         :: scr
+   type(mesh_object)           :: mesh
+   real(R8P)                   :: sig(NSIG), f_val, p_val, err_psd, r_blk(NX, NY, 1)
+   real(R8P), allocatable      :: freq_ref(:), psd_ref(:)
+   character(len=64)           :: fname, hdr
+   character(len=:), allocatable :: msg
+   integer(I4P)                :: i, s, u, ios, k, n_psd, n_st, n_en
+   real(R8P)                   :: c1, c2, c3, c4
+
+   ! 1. Write a 1D probe signal and compare `temporal psd` CSV against direct `welch_psd`
+   open(newunit=u, file=FPROBE, status='replace', action='write')
+   write(u, '(A)') '# t,signal'
+   do i = 1_I4P, NSIG
+      sig(i) = sin(2.0_R8P * PI * 16.0_R8P * real(i - 1_I4P, R8P) / FS)
+      write(u, '(ES24.16E3,",",ES24.16E3)') real(i - 1_I4P, R8P) / FS, sig(i)
+   enddo
+   close(u)
+   call welch_psd(sig, FS, freq_ref, psd_ref, nperseg=64_I4P, window='hann')
+
+   call scr%init('foresight_tcmd_dummy.html')
+   call scr%run_text('temporal psd "'//FPROBE//'" col 2 fs 128 nperseg 64 window hann output "'//FPSD//'"', ios, msg)
+   err_psd = 1.0_R8P ; n_psd = 0_I4P
+   if (ios == 0_I4P) then
+      err_psd = 0.0_R8P
+      open(newunit=u, file=FPSD, status='old', action='read')
+      read(u, '(A)') hdr
+      do k = 1_I4P, size(freq_ref)
+         read(u, *, iostat=ios) f_val, p_val
+         if (ios /= 0_I4P) exit
+         n_psd = n_psd + 1_I4P
+         err_psd = max(err_psd, abs(f_val - freq_ref(k)), abs(p_val - psd_ref(k)))
+      enddo
+      close(u)
+   endif
+
+   ! 2. Write 4 checkpoints and run `temporal stats` + `temporal pod`
+   do s = 1_I4P, NSNAP
+      call mesh%init(1_I4P, ['r'], time=real(s, R8P), iteration=int(s, 8))
+      call mesh%set_block(1_I4P, 'b1', [0.0_R8P, 0.0_R8P, -0.1_R8P], [0.2_R8P, 0.2_R8P, 0.2_R8P], [NX, NY, 1_I4P], &
+                          iostat=ios, iomsg=msg)
+      do i = 1_I4P, NX
+         r_blk(i, :, 1) = real(s, R8P) + 0.5_R8P * sin(real(i + s, R8P))
+      enddo
+      call mesh%set_field(1_I4P, 'r', r_blk, ios, msg)
+      write(fname, '(A,I4.4,A)') 'foresight_tcmd_ck_', s, '.vti'
+      call write_vtk(trim(fname), mesh, ios, msg)
+   enddo
+
+   call run_temporal_command('temporal stats "foresight_tcmd_ck" field "r" axis z pos 0.0 output "'//FSTAT//'"', ios, msg)
+   n_st = 0_I4P
+   if (ios == 0_I4P) then
+      open(newunit=u, file=FSTAT, status='old', action='read')
+      read(u, '(A)') hdr
+      do
+         read(u, *, iostat=ios) c1, c2, c3, c4
+         if (ios /= 0_I4P) exit
+         n_st = n_st + 1_I4P
+      enddo
+      close(u)
+      ios = 0_I4P
+   endif
+
+   if (ios == 0_I4P) then
+      call run_temporal_command('temporal pod "foresight_tcmd_ck" field "r" axis z pos 0.0 modes 3 output "'//FPOD//'"', ios, msg)
+   endif
+   n_en = 0_I4P
+   if (ios == 0_I4P) then
+      open(newunit=u, file=FPOD//'_energy.csv', status='old', action='read')
+      read(u, '(A)') hdr
+      do
+         read(u, *, iostat=ios) k, c1, c2, c3
+         if (ios /= 0_I4P) exit
+         n_en = n_en + 1_I4P
+      enddo
+      close(u)
+      ios = 0_I4P
+   endif
+
+   call delete_file(FPROBE) ; call delete_file(FPSD) ; call delete_file(FSTAT)
+   call delete_file(FPOD//'_energy.csv') ; call delete_file(FPOD//'_coeffs.csv')
+   do s = 1_I4P, NSNAP
+      write(fname, '(A,I4.4,A)') 'foresight_tcmd_ck_', s, '.vti'
+      call delete_file(trim(fname))
+   enddo
+
+   if (ios /= 0_I4P .or. n_psd /= size(freq_ref) .or. err_psd > 1.0e-12_R8P .or. n_st /= NX * NY .or. n_en /= 3_I4P) then
+      print '(A,4I6,ES12.4)', 'FAIL check_temporal_script_and_cmd: ', ios, n_psd, n_st, n_en, err_psd
+      nfail = nfail + 1_I4P
+   else
+      print '(A,3I5,ES9.2)', '  ok temporal script/CLI (psd+stats+pod): n_psd,n_st,n_modes,err=', n_psd, n_st, n_en, err_psd
+   endif
+   endsubroutine check_temporal_script_and_cmd
 
    subroutine delete_file(path)
    character(len=*), intent(in) :: path

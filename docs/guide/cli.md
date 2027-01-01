@@ -22,8 +22,11 @@ options:
       --orbit N[,EL[,R]]  render N-frame 360-deg camera orbit of a scene { ... } script
       --out-dir DIR       output directory for numbered frames and frames.txt (default frames)
       --prefix NAME       frame filename prefix (default frame)
-      --encode FILE       encode frames via ffmpeg to .mp4 or .gif
+      --encode FILE       encode frames to .gif/.apng (pure Fortran) or .mp4 (via ffmpeg)
       --fps N             frame rate for --encode (default 24)
+      --temporal-stats P  stream Chan-Welford mean/RMS/TKE across checkpoint series prefix P
+      --welch-psd FILE    compute Welch one-sided PSD from 1D probe log FILE (--col, --fs, --nperseg)
+      --pod PREFIX        compute Sirovich snapshot POD across checkpoint series (--field, --modes)
   -V, --version           show the version
   -h, --help              show this help
 ```
@@ -74,7 +77,24 @@ foresight -c panel.gp cd 3          # ARG1 = "cd", ARG2 = "3"
 
 ## Batch animations and orbits
 
-`--orbit N[,ELEV[,RADIUS]]` parses a `scene { ... }` script once and renders `N` frames spanning a 360° spherical orbit into `--out-dir` (`frames.txt` + numbered PNGs). `--frames START:END[:STRIDE]` with `--run PREFIX` discovers matching XH5F or VTK checkpoints and evaluates the script per frame (substituting `{{FRAME}}`, `{{FILE}}`, `{{ITERATION}}`, `{{TIME}}`, and `{{OUT}}`). Add `--encode out.mp4` (or `.gif`) with `--fps N` to encode via `ffmpeg`. See [Animations & Batch](animations).
+`--orbit N[,ELEV[,RADIUS]]` parses a `scene { ... }` script once and renders `N` frames spanning a 360° spherical orbit into `--out-dir` (`frames.txt` + numbered PNGs). `--frames START:END[:STRIDE]` with `--run PREFIX` discovers matching XH5F or VTK checkpoints and evaluates the script per frame (substituting `{{FRAME}}`, `{{FILE}}`, `{{ITERATION}}`, `{{TIME}}`, and `{{OUT}}`). Add `--encode out.gif` or `out.apng` (pure Fortran, zero external deps) or `--encode out.mp4` (via `ffmpeg`) with `--fps N`. See [Animations & Batch](animations).
+
+## Temporal statistics, Welch PSD, and Sirovich POD
+
+Run unsteady CFD temporal and modal diagnostics directly from the command line or inside `.gp` scripts (`temporal psd|stats|pod ...`):
+
+```bash
+# Welch one-sided Power Spectral Density from column 2 of a probe log (fs = 1000 Hz)
+foresight --welch-psd probe.csv --col 2 --fs 1000 --nperseg 256 --window hann -o psd.csv
+
+# Streaming Chan-Welford mean, RMS, and TKE across a checkpoint series on slice z = 0
+foresight --temporal-stats out/run --field 'r' --axis z --pos 0.0 --u u --v v --w w -o stats.csv
+
+# Sirovich snapshot POD across a checkpoint series (writes pod_energy.csv and pod_coeffs.csv)
+foresight --pod out/run --field 'vorticity(u,v,w)' --axis z --pos 0.0 --modes 8 -o pod_out
+```
+
+Inside a `.gp` script, `temporal psd`, `temporal stats`, and `temporal pod` can generate CSV outputs and plot them immediately on the next line.
 
 ## Watch mode
 

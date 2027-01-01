@@ -10,7 +10,7 @@ module foresight_temporal
 !<   pure-Fortran cyclic Jacobi symmetric eigensolver with modified Gram–Schmidt `W`-reorthogonalization, plus export
 !<   helpers to `mesh_plane`, `volume_object`, and VTK XML/VTKHDF (`write_mode_vtk`).
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
-use foresight_batch, only : discover_checkpoints
+use foresight_checkpoints, only : discover_checkpoints
 use foresight_io_vtk, only : is_vtk_file, read_vtk, write_vtk
 use foresight_mesh, only : mesh_object
 use foresight_mesh_fields, only : slice_field
@@ -24,6 +24,7 @@ private
 public :: fft_1d
 public :: pod_result_object
 public :: pod_snapshots
+public :: run_temporal_command
 public :: temporal_stats_object
 public :: temporal_stats_series
 public :: welch_psd
@@ -753,4 +754,419 @@ contains
    enddo
    do i = 1_I4P, n ; eval(i) = a(i, i) ; enddo
    endsubroutine jacobi_sym_eigen
+
+   !--- Script & CLI Command Runner (`temporal psd|stats|pod ...`) -----------------------------------------------------
+
+   subroutine run_temporal_command(statement, iostat, iomsg)
+   !< Execute a `temporal psd|stats|pod ...` command from `.gp` scripts or the `foresight` CLI.
+   !<
+   !< Supported subcommands:
+   !< - `temporal psd 'FILE' [col C] [fs FS] [nperseg N] [window hann|hamming|rect] [output 'OUT.csv']`
+   !< - `temporal stats 'PREFIX' field 'EXPR' [axis x|y|z] [pos P] [stride S] [u U v V w W] [output 'OUT.csv']`
+   !< - `temporal pod 'PREFIX' field 'EXPR' [axis x|y|z] [pos P] [stride S] [modes K] [output 'OUT_PREFIX']`
+   character(len=*),              intent(in)  :: statement !< Full command string.
+   integer(I4P),                  intent(out) :: iostat    !< 0 on success.
+   character(len=:), allocatable, intent(out) :: iomsg     !< Error diagnostic.
+   character(len=:), allocatable              :: words(:), subcmd
+   integer(I4P)                               :: nw, idx0
+
+   iostat = 0_I4P ; iomsg = ''
+   call split_temp_words(statement, words, nw)
+   if (nw < 2_I4P) then
+      iostat = 1_I4P ; iomsg = 'temporal: expected subcommand (psd, stats, pod)' ; return
+   endif
+   idx0 = 1_I4P
+   if (temp_lower(words(1)) == 'temporal') idx0 = 2_I4P
+   if (idx0 > nw) then
+      iostat = 1_I4P ; iomsg = 'temporal: expected subcommand (psd, stats, pod)' ; return
+   endif
+   subcmd = temp_lower(words(idx0))
+   select case (subcmd)
+   case ('psd', 'welch', 'welch_psd')
+      call run_temp_psd(words, idx0 + 1_I4P, nw, iostat, iomsg)
+   case ('stats', 'temporal_stats')
+      call run_temp_stats(words, idx0 + 1_I4P, nw, iostat, iomsg)
+   case ('pod', 'pod_snapshots')
+      call run_temp_pod(words, idx0 + 1_I4P, nw, iostat, iomsg)
+   case default
+      iostat = 1_I4P ; iomsg = 'temporal: unknown subcommand "'//trim(words(idx0))//'" (expected psd, stats, pod)'
+   endselect
+   endsubroutine run_temporal_command
+
+   subroutine run_temp_psd(words, i0, nw, iostat, iomsg)
+   character(len=*),              intent(in)  :: words(:)
+   integer(I4P),                  intent(in)  :: i0, nw
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+   character(len=:), allocatable              :: infile, outfile, win_s
+   integer(I4P)                               :: i, col, nperseg, u, k, nf
+   real(R8P)                                  :: fs
+   real(R8P), allocatable                     :: sig(:), freq(:), psd(:)
+
+   iostat = 0_I4P ; iomsg = ''
+   infile = '' ; outfile = '' ; win_s = 'hann' ; col = 2_I4P ; fs = 1.0_R8P ; nperseg = 0_I4P
+   i = i0
+   if (i <= nw) then
+      if (temp_lower(words(i)) /= 'file' .and. temp_lower(words(i)) /= 'col' .and. &
+          temp_lower(words(i)) /= 'fs' .and. temp_lower(words(i)) /= 'output') then
+         infile = trim(words(i)) ; i = i + 1_I4P
+      endif
+   endif
+   do while (i <= nw)
+      select case (temp_lower(words(i)))
+      case ('file', 'in')    ; infile  = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('output', 'out') ; outfile = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('window', 'win') ; win_s   = temp_lower(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('col', 'column')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) col ; i = i + 2_I4P
+      case ('fs', 'rate')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) fs ; i = i + 2_I4P
+      case ('nperseg', 'seg')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) nperseg ; i = i + 2_I4P
+      case default ; i = i + 1_I4P
+      endselect
+      if (iostat /= 0_I4P) then
+         iomsg = 'temporal psd: invalid numeric argument' ; return
+      endif
+   enddo
+   if (len_trim(infile) == 0) then
+      iostat = 1_I4P ; iomsg = 'temporal psd: missing input probe file' ; return
+   endif
+   call read_probe_column(infile, col, sig, iostat, iomsg)
+   if (iostat /= 0_I4P) return
+   if (nperseg > 0_I4P) then
+      call welch_psd(sig, fs, freq, psd, nperseg=nperseg, window=win_s)
+   else
+      call welch_psd(sig, fs, freq, psd, window=win_s)
+   endif
+   nf = size(freq, kind=I4P)
+   if (len_trim(outfile) > 0) then
+      open(newunit=u, file=trim(outfile), status='replace', action='write', iostat=iostat)
+      if (iostat /= 0_I4P) then
+         iomsg = 'temporal psd: cannot open output "'//trim(outfile)//'"' ; return
+      endif
+      write(u, '(A)') '# freq,psd'
+      do k = 1_I4P, nf
+         write(u, '(ES24.16E3,",",ES24.16E3)') freq(k), psd(k)
+      enddo
+      close(u)
+   endif
+   endsubroutine run_temp_psd
+
+   subroutine run_temp_stats(words, i0, nw, iostat, iomsg)
+   character(len=*),              intent(in)  :: words(:)
+   integer(I4P),                  intent(in)  :: i0, nw
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+   character(len=:), allocatable              :: prefix, fexpr, outfile, ue, ve, we
+   integer(I4P)                               :: i, ax, stride, nsnap, u, ix, iy, nx, ny
+   real(R8P)                                  :: spos
+   logical                                    :: has_vel
+   type(mesh_plane)                           :: mean_pl, rms_pl, tke_pl
+
+   iostat = 0_I4P ; iomsg = ''
+   prefix = '' ; fexpr = '' ; outfile = '' ; ue = '' ; ve = '' ; we = ''
+   ax = 3_I4P ; spos = 0.0_R8P ; stride = 1_I4P ; has_vel = .false.
+   i = i0
+   if (i <= nw) then
+      if (temp_lower(words(i)) /= 'run' .and. temp_lower(words(i)) /= 'prefix' .and. &
+          temp_lower(words(i)) /= 'field') then
+         prefix = trim(words(i)) ; i = i + 1_I4P
+      endif
+   endif
+   do while (i <= nw)
+      select case (temp_lower(words(i)))
+      case ('run', 'prefix') ; prefix  = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('field')         ; fexpr   = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('u')             ; ue      = trim(words(min(i + 1_I4P, nw))) ; has_vel = .true. ; i = i + 2_I4P
+      case ('v')             ; ve      = trim(words(min(i + 1_I4P, nw))) ; has_vel = .true. ; i = i + 2_I4P
+      case ('w')             ; we      = trim(words(min(i + 1_I4P, nw))) ; has_vel = .true. ; i = i + 2_I4P
+      case ('output', 'out') ; outfile = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('axis')
+         select case (temp_lower(words(min(i + 1_I4P, nw))))
+         case ('x', '1') ; ax = 1_I4P
+         case ('y', '2') ; ax = 2_I4P
+         case default    ; ax = 3_I4P
+         endselect
+         i = i + 2_I4P
+      case ('pos', 'at')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) spos ; i = i + 2_I4P
+      case ('stride')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) stride ; i = i + 2_I4P
+      case default ; i = i + 1_I4P
+      endselect
+      if (iostat /= 0_I4P) then
+         iomsg = 'temporal stats: invalid numeric argument' ; return
+      endif
+   enddo
+   if (len_trim(prefix) == 0 .or. len_trim(fexpr) == 0) then
+      iostat = 1_I4P ; iomsg = 'temporal stats: requires checkpoint prefix and field expression' ; return
+   endif
+   if (has_vel .and. len_trim(ue) > 0 .and. len_trim(ve) > 0 .and. len_trim(we) > 0) then
+      call temporal_stats_series(prefix, fexpr, mean_pl, rms_pl, nsnap, iostat, iomsg, &
+                                 normal=ax, position=spos, step_stride=max(stride, 1_I4P), &
+                                 u_expr=ue, v_expr=ve, w_expr=we, tke_plane=tke_pl)
+   else
+      call temporal_stats_series(prefix, fexpr, mean_pl, rms_pl, nsnap, iostat, iomsg, &
+                                 normal=ax, position=spos, step_stride=max(stride, 1_I4P))
+   endif
+   if (iostat /= 0_I4P) return
+   if (len_trim(outfile) > 0) then
+      nx = size(mean_pl%values, 1, kind=I4P) ; ny = size(mean_pl%values, 2, kind=I4P)
+      open(newunit=u, file=trim(outfile), status='replace', action='write', iostat=iostat)
+      if (iostat /= 0_I4P) then
+         iomsg = 'temporal stats: cannot open output "'//trim(outfile)//'"' ; return
+      endif
+      if (allocated(tke_pl%values)) then
+         write(u, '(A)') '# x,y,mean,rms,tke'
+         do iy = 1_I4P, ny
+            do ix = 1_I4P, nx
+               write(u, '(5(ES24.16E3,:,","))') &
+                  mean_pl%lo(1) + (real(ix, R8P) - 0.5_R8P) * mean_pl%spacing(1), &
+                  mean_pl%lo(2) + (real(iy, R8P) - 0.5_R8P) * mean_pl%spacing(2), &
+                  mean_pl%values(ix, iy), rms_pl%values(ix, iy), tke_pl%values(ix, iy)
+            enddo
+         enddo
+      else
+         write(u, '(A)') '# x,y,mean,rms'
+         do iy = 1_I4P, ny
+            do ix = 1_I4P, nx
+               write(u, '(4(ES24.16E3,:,","))') &
+                  mean_pl%lo(1) + (real(ix, R8P) - 0.5_R8P) * mean_pl%spacing(1), &
+                  mean_pl%lo(2) + (real(iy, R8P) - 0.5_R8P) * mean_pl%spacing(2), &
+                  mean_pl%values(ix, iy), rms_pl%values(ix, iy)
+            enddo
+         enddo
+      endif
+      close(u)
+   endif
+   endsubroutine run_temp_stats
+
+   subroutine run_temp_pod(words, i0, nw, iostat, iomsg)
+   character(len=*),              intent(in)  :: words(:)
+   integer(I4P),                  intent(in)  :: i0, nw
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+   character(len=:), allocatable              :: prefix, fexpr, outpref
+   character(len=FILE_NAME_LEN), allocatable  :: files(:)
+   integer(I8P),                 allocatable  :: iters(:)
+   real(R8P),                    allocatable  :: times(:), snaps(:,:)
+   type(mesh_object)                          :: mesh
+   type(xh5f_object)                          :: xh
+   type(mesh_plane)                           :: pl
+   type(pod_result_object)                    :: pod
+   integer(I4P)                               :: i, ax, stride, nmodes, ns, k, ndof, u, m
+   real(R8P)                                  :: spos
+
+   iostat = 0_I4P ; iomsg = ''
+   prefix = '' ; fexpr = '' ; outpref = 'pod' ; ax = 3_I4P ; spos = 0.0_R8P ; stride = 1_I4P ; nmodes = 0_I4P
+   i = i0
+   if (i <= nw) then
+      if (temp_lower(words(i)) /= 'run' .and. temp_lower(words(i)) /= 'prefix' .and. &
+          temp_lower(words(i)) /= 'field') then
+         prefix = trim(words(i)) ; i = i + 1_I4P
+      endif
+   endif
+   do while (i <= nw)
+      select case (temp_lower(words(i)))
+      case ('run', 'prefix') ; prefix  = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('field')         ; fexpr   = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('output', 'out') ; outpref = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('axis')
+         select case (temp_lower(words(min(i + 1_I4P, nw))))
+         case ('x', '1') ; ax = 1_I4P
+         case ('y', '2') ; ax = 2_I4P
+         case default    ; ax = 3_I4P
+         endselect
+         i = i + 2_I4P
+      case ('pos', 'at')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) spos ; i = i + 2_I4P
+      case ('stride')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) stride ; i = i + 2_I4P
+      case ('modes', 'n_modes')
+         read(words(min(i + 1_I4P, nw)), *, iostat=iostat) nmodes ; i = i + 2_I4P
+      case default ; i = i + 1_I4P
+      endselect
+      if (iostat /= 0_I4P) then
+         iomsg = 'temporal pod: invalid numeric argument' ; return
+      endif
+   enddo
+   if (len_trim(prefix) == 0 .or. len_trim(fexpr) == 0) then
+      iostat = 1_I4P ; iomsg = 'temporal pod: requires checkpoint prefix and field expression' ; return
+   endif
+   call discover_checkpoints(prefix, files, iters, times, iostat, iomsg, step_stride=max(stride, 1_I4P))
+   if (iostat /= 0_I4P) return
+   ns = size(files, kind=I4P)
+   if (ns < 2_I4P) then
+      iostat = 1_I4P ; iomsg = 'temporal pod: need at least 2 checkpoints' ; return
+   endif
+   do k = 1_I4P, ns
+      if (is_vtk_file(trim(files(k)))) then
+         call read_vtk(trim(files(k)), mesh, iostat, iomsg)
+      else
+         call xh%open(trim(files(k)), mesh, iostat=iostat, iomsg=iomsg)
+      endif
+      if (iostat /= 0_I4P) return
+      call slice_field(mesh, fexpr, pl, normal=ax, position=spos, iostat=iostat, iomsg=iomsg)
+      if (iostat /= 0_I4P) return
+      if (k == 1_I4P) then
+         ndof = size(pl%values, kind=I4P)
+         allocate(snaps(ndof, ns))
+      elseif (size(pl%values, kind=I4P) /= ndof) then
+         iostat = 1_I4P ; iomsg = 'temporal pod: snapshot grid size changed across series' ; return
+      endif
+      snaps(:, k) = reshape(pl%values, [ndof])
+   enddo
+   if (nmodes > 0_I4P) then
+      call pod_snapshots(snaps, pod, n_modes=nmodes)
+   else
+      call pod_snapshots(snaps, pod)
+   endif
+   if (len_trim(outpref) > 0) then
+      open(newunit=u, file=trim(outpref)//'_energy.csv', status='replace', action='write', iostat=iostat)
+      if (iostat /= 0_I4P) then
+         iomsg = 'temporal pod: cannot write '//trim(outpref)//'_energy.csv' ; return
+      endif
+      write(u, '(A)') '# mode,eigenvalue,energy,cum_energy'
+      do m = 1_I4P, pod%n_modes
+         write(u, '(I0,",",ES24.16E3,",",ES24.16E3,",",ES24.16E3)') m, pod%eigenvalues(m), pod%energy(m), pod%cum_energy(m)
+      enddo
+      close(u)
+      open(newunit=u, file=trim(outpref)//'_coeffs.csv', status='replace', action='write', iostat=iostat)
+      if (iostat /= 0_I4P) then
+         iomsg = 'temporal pod: cannot write '//trim(outpref)//'_coeffs.csv' ; return
+      endif
+      write(u, '(A)') '# snapshot,a1..ak'
+      do k = 1_I4P, pod%n_snap
+         write(u, '(I0)', advance='no') k
+         do m = 1_I4P, pod%n_modes
+            write(u, '(",",ES24.16E3)', advance='no') pod%coeffs(k, m)
+         enddo
+         write(u, '(A)') ''
+      enddo
+      close(u)
+   endif
+   call pod%free()
+   endsubroutine run_temp_pod
+
+   subroutine read_probe_column(path, col, values, iostat, iomsg)
+   !< Read numeric column `col` (1-based, whitespace or comma separated) from a probe log file.
+   character(len=*),              intent(in)  :: path
+   integer(I4P),                  intent(in)  :: col
+   real(R8P),        allocatable, intent(out) :: values(:)
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+   integer(I4P)                               :: u, ios, n, cap, c, i, ln, s, e, ic
+   character(len=2048)                        :: line
+   real(R8P), allocatable                     :: tmp(:)
+   real(R8P)                                  :: v
+
+   iostat = 0_I4P ; iomsg = '' ; c = max(col, 1_I4P)
+   open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
+   if (ios /= 0_I4P) then
+      iostat = 1_I4P ; iomsg = 'temporal psd: cannot open "'//trim(path)//'"' ; return
+   endif
+   cap = 1024_I4P ; n = 0_I4P
+   allocate(values(cap))
+   do
+      read(u, '(A)', iostat=ios) line
+      if (ios /= 0_I4P) exit
+      line = adjustl(line)
+      ln = len_trim(line)
+      if (ln == 0_I4P) cycle
+      if (line(1:1) == '#' .or. line(1:1) == '%') cycle
+      ic = 0_I4P ; i = 1_I4P ; ios = 1_I4P
+      do while (i <= ln)
+         do while (i <= ln)
+            if (line(i:i) /= ' ' .and. line(i:i) /= char(9) .and. line(i:i) /= ',') exit
+            i = i + 1_I4P
+         enddo
+         if (i > ln) exit
+         s = i
+         do while (i <= ln)
+            if (line(i:i) == ' ' .or. line(i:i) == char(9) .or. line(i:i) == ',') exit
+            i = i + 1_I4P
+         enddo
+         e = i - 1_I4P
+         ic = ic + 1_I4P
+         if (ic == c) then
+            read(line(s:e), *, iostat=ios) v
+            exit
+         endif
+      enddo
+      if (ios /= 0_I4P) cycle
+      if (n >= cap) then
+         cap = 2_I4P * cap
+         allocate(tmp(cap)) ; tmp(1:n) = values(1:n) ; call move_alloc(tmp, values)
+      endif
+      n = n + 1_I4P
+      values(n) = v
+   enddo
+   close(u)
+   if (n < 2_I4P) then
+      iostat = 1_I4P ; iomsg = 'temporal psd: fewer than 2 numeric samples in "'//trim(path)//'"' ; return
+   endif
+   allocate(tmp(n)) ; tmp = values(1:n) ; call move_alloc(tmp, values)
+   endsubroutine read_probe_column
+
+   subroutine split_temp_words(line, words, nw)
+   character(len=*),              intent(in)  :: line
+   character(len=:), allocatable, intent(out) :: words(:)
+   integer(I4P),                  intent(out) :: nw
+   character(len=256)                         :: buf(64)
+   integer(I4P)                               :: i, n, s, e
+   character(len=1)                           :: q, ch
+
+   nw = 0_I4P ; n = len_trim(line) ; i = 1_I4P
+   do while (i <= n .and. nw < 64_I4P)
+      do while (i <= n)
+         ch = line(i:i)
+         if (ch /= ' ' .and. ch /= char(9) .and. ch /= ',') exit
+         i = i + 1_I4P
+      enddo
+      if (i > n) exit
+      ch = line(i:i)
+      if (ch == '"' .or. ch == "'") then
+         q = ch ; i = i + 1_I4P ; s = i
+         do while (i <= n)
+            if (line(i:i) == q) exit
+            i = i + 1_I4P
+         enddo
+         e = i - 1_I4P
+         if (i <= n) i = i + 1_I4P
+      else
+         s = i
+         do while (i <= n)
+            ch = line(i:i)
+            if (ch == ' ' .or. ch == char(9) .or. ch == ',') exit
+            i = i + 1_I4P
+         enddo
+         e = i - 1_I4P
+      endif
+      nw = nw + 1_I4P
+      if (e >= s) then
+         buf(nw) = line(s:min(e, s + 255_I4P))
+      else
+         buf(nw) = ''
+      endif
+   enddo
+   allocate(character(len=256) :: words(max(nw, 1_I4P)))
+   do i = 1_I4P, nw
+      words(i) = buf(i)
+   enddo
+   endsubroutine split_temp_words
+
+   pure function temp_lower(s) result(r)
+   character(len=*), intent(in)  :: s
+   character(len=:), allocatable :: r
+   integer(I4P)                  :: i, n, c
+
+   n = len_trim(s)
+   allocate(character(len=n) :: r)
+   do i = 1_I4P, n
+      c = iachar(s(i:i))
+      if (c >= iachar('A') .and. c <= iachar('Z')) c = c + 32_I4P
+      r(i:i) = achar(c)
+   enddo
+   endfunction temp_lower
 endmodule foresight_temporal

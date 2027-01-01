@@ -10,8 +10,8 @@ program foresight_cli
 use, intrinsic :: iso_fortran_env, only : error_unit, output_unit
 use foresight, only : batch_manifest_object, build_scene_dsl, discover_checkpoints, encode_animation, file_fingerprint, &
                       find_step, FORESIGHT_VERSION, orbit_spec_object, parse_frame_range, parse_orbit_spec_str, &
-                      render_orbit, render_transient_script, scene3d_object, STEP_LAST, xh5f_swmr_probe, I4P, I8P, R8P, &
-                      script_object, sleep_ms, THEMES
+                      render_orbit, render_transient_script, run_temporal_command, scene3d_object, STEP_LAST, &
+                      xh5f_swmr_probe, I4P, I8P, R8P, script_object, sleep_ms, THEMES
 use foresight_mesh_xh5f, only : FILE_NAME_LEN
 
 implicit none
@@ -33,10 +33,28 @@ character(len=:), allocatable :: run_prefix  !< `--run` checkpoint prefix for `-
 character(len=:), allocatable :: orbit_spec  !< `--orbit` spec, empty if unused.
 character(len=:), allocatable :: out_dir     !< Batch frame directory (`--out-dir`).
 character(len=:), allocatable :: frame_pref  !< Frame filename prefix (`--prefix`).
-character(len=:), allocatable :: encode_file !< Optional `--encode` video/GIF path.
+character(len=:), allocatable :: encode_file !< Optional `--encode` video/GIF/APNG path.
 integer(I4P)                  :: fps         !< Frame rate for `--encode` (`--fps`).
+character(len=:), allocatable :: temp_mode   !< Temporal CLI mode (`stats`, `psd`, `pod`, empty if unused).
+character(len=:), allocatable :: temp_input  !< Temporal input prefix or probe file.
+character(len=:), allocatable :: temp_field  !< Temporal `--field` expression.
+character(len=:), allocatable :: temp_axis   !< Temporal `--axis` (`x|y|z`).
+character(len=:), allocatable :: temp_pos    !< Temporal `--pos` string.
+character(len=:), allocatable :: temp_col    !< Temporal `--col` string.
+character(len=:), allocatable :: temp_fs     !< Temporal `--fs` string.
+character(len=:), allocatable :: temp_seg    !< Temporal `--nperseg` string.
+character(len=:), allocatable :: temp_win    !< Temporal `--window` string.
+character(len=:), allocatable :: temp_modes  !< Temporal `--modes` string.
+character(len=:), allocatable :: temp_u      !< Temporal `--u` velocity expression.
+character(len=:), allocatable :: temp_v      !< Temporal `--v` velocity expression.
+character(len=:), allocatable :: temp_w      !< Temporal `--w` velocity expression.
 
 call parse_arguments
+if (len(temp_mode) > 0) then
+   status = run_temporal_cli()
+   if (status /= 0_I4P) stop 1, quiet=.true.
+   stop
+endif
 if (len(orbit_spec) > 0 .or. len(frames_spec) > 0) then
    status = run_batch()
    if (status /= 0_I4P) stop 1, quiet=.true.
@@ -86,6 +104,9 @@ contains
    frame_pref = 'frame'
    encode_file = ''
    fps = 24_I4P
+   temp_mode = '' ; temp_input = '' ; temp_field = '' ; temp_axis = 'z' ; temp_pos = '0.0'
+   temp_col = '2' ; temp_fs = '1.0' ; temp_seg = '' ; temp_win = 'hann' ; temp_modes = ''
+   temp_u = '' ; temp_v = '' ; temp_w = ''
    n = command_argument_count()
    a = 1_I4P
    do while (a <= n)
@@ -146,6 +167,34 @@ contains
          value = option_value(a)
          read(value, *, iostat=ios) fps
          if (ios /= 0_I4P .or. fps < 1_I4P) call usage_error('--fps needs a positive integer')
+      case ('--temporal-stats')
+         temp_mode = 'stats' ; temp_input = option_value(a)
+      case ('--welch-psd')
+         temp_mode = 'psd' ; temp_input = option_value(a)
+      case ('--pod')
+         temp_mode = 'pod' ; temp_input = option_value(a)
+      case ('--field')
+         temp_field = option_value(a)
+      case ('--axis')
+         temp_axis = option_value(a)
+      case ('--pos')
+         temp_pos = option_value(a)
+      case ('--col')
+         temp_col = option_value(a)
+      case ('--fs')
+         temp_fs = option_value(a)
+      case ('--nperseg')
+         temp_seg = option_value(a)
+      case ('--window')
+         temp_win = option_value(a)
+      case ('--modes')
+         temp_modes = option_value(a)
+      case ('--u')
+         temp_u = option_value(a)
+      case ('--v')
+         temp_v = option_value(a)
+      case ('--w')
+         temp_w = option_value(a)
       case default
          if (arg(1:1) == '-') call usage_error('unknown option "'//arg//'"')
          if (len(script) > 0) call usage_error('only one script can be given')
@@ -153,7 +202,7 @@ contains
       endselect
       a = a + 1_I4P
    enddo
-   if (len(script) == 0 .and. len(commands) == 0) then
+   if (len(script) == 0 .and. len(commands) == 0 .and. len(temp_mode) == 0) then
       call print_usage
       stop 1, quiet=.true.
    endif
@@ -181,6 +230,43 @@ contains
       write(output_unit, '(A)') 'foresight: '//interpreter%output
    endif
    endfunction run
+
+   function run_temporal_cli() result(status)
+   !< Dispatch `--temporal-stats`, `--welch-psd`, or `--pod` CLI flags via `run_temporal_command`.
+   integer(I4P)                  :: status
+   character(len=:), allocatable :: cmd, iomsg, out_p
+
+   status = 0_I4P ; iomsg = ''
+   out_p = output
+   if (out_p == 'foresight.html') then
+      select case (temp_mode)
+      case ('psd')   ; out_p = 'welch_psd.csv'
+      case ('stats') ; out_p = 'temporal_stats.csv'
+      case default   ; out_p = 'pod'
+      endselect
+   endif
+   select case (temp_mode)
+   case ('psd')
+      cmd = 'temporal psd "'//temp_input//'" col '//temp_col//' fs '//temp_fs//' window '//temp_win//' output "'//out_p//'"'
+      if (len(temp_seg) > 0) cmd = cmd//' nperseg '//temp_seg
+   case ('stats')
+      cmd = 'temporal stats "'//temp_input//'" field "'//temp_field//'" axis '//temp_axis//' pos '//temp_pos// &
+            ' output "'//out_p//'"'
+      if (len(temp_u) > 0 .and. len(temp_v) > 0 .and. len(temp_w) > 0) then
+         cmd = cmd//' u "'//temp_u//'" v "'//temp_v//'" w "'//temp_w//'"'
+      endif
+   case default ! 'pod'
+      cmd = 'temporal pod "'//temp_input//'" field "'//temp_field//'" axis '//temp_axis//' pos '//temp_pos// &
+            ' output "'//out_p//'"'
+      if (len(temp_modes) > 0) cmd = cmd//' modes '//temp_modes
+   endselect
+   call run_temporal_command(cmd, status, iomsg)
+   if (status /= 0_I4P) then
+      write(error_unit, '(A)') 'foresight: '//iomsg
+   else
+      write(output_unit, '(A)') 'foresight: '//out_p
+   endif
+   endfunction run_temporal_cli
 
    function run_batch() result(status)
    !< Execute `--orbit` or `--frames` batch animation pipeline (and optional `--encode`).
@@ -454,8 +540,11 @@ contains
    write(output_unit, '(A)') '      --orbit N[,EL[,R]]  render N-frame 360-deg camera orbit of a scene { ... } script'
    write(output_unit, '(A)') '      --out-dir DIR       output directory for numbered frames and frames.txt (default frames)'
    write(output_unit, '(A)') '      --prefix NAME       frame filename prefix (default frame)'
-   write(output_unit, '(A)') '      --encode FILE       encode frames via ffmpeg to .mp4 or .gif'
+   write(output_unit, '(A)') '      --encode FILE       encode frames to .gif/.apng (pure Fortran) or .mp4 (via ffmpeg)'
    write(output_unit, '(A)') '      --fps N             frame rate for --encode (default 24)'
+   write(output_unit, '(A)') '      --temporal-stats P  stream Chan-Welford mean/RMS/TKE across checkpoint series prefix P'
+   write(output_unit, '(A)') '      --welch-psd FILE    compute Welch one-sided PSD from 1D probe log FILE (--col, --fs, --nperseg)'
+   write(output_unit, '(A)') '      --pod PREFIX        compute Sirovich snapshot POD across checkpoint series (--field, --modes)'
    write(output_unit, '(A)') '  -V, --version           show the version'
    write(output_unit, '(A)') '  -h, --help              show this help'
    endsubroutine print_usage

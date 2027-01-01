@@ -855,6 +855,9 @@ contains
    case ('scene')
       call dispatch_scene_block(statement, iostat, iomsg)
       return
+   case ('temporal')
+      call dispatch_temporal_cmd(statement, iostat, iomsg)
+      return
    endselect
    ! gnuplot 6.0's `voxel(x,y,z) = value`, not a function definition
    block
@@ -1571,5 +1574,15 @@ contains
 
    call run_scene_dsl(statement, iostat, iomsg)
    endsubroutine dispatch_scene_block
+
+   subroutine dispatch_temporal_cmd(statement, iostat, iomsg)
+   !< Dispatch a `temporal psd|stats|pod ...` statement to `foresight_temporal::run_temporal_command`.
+   use foresight_temporal, only : run_temporal_command
+   character(len=*),              intent(in)  :: statement !< Raw statement text.
+   integer(I4P),                  intent(out) :: iostat    !< Status code.
+   character(len=:), allocatable, intent(out) :: iomsg     !< Error diagnostic.
+
+   call run_temporal_command(statement, iostat, iomsg)
+   endsubroutine dispatch_temporal_cmd
 
 endmodule foresight_script

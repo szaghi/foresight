@@ -5,16 +5,20 @@ module foresight_scene_dsl
 !< Parses and executes declarative `scene { ... }` blocks from `.gp` scripts (`foresight_script`), batch orbits
 !< (`foresight_batch`, `foresight_cli`, `foresight_mpi_cli`), or standalone Fortran (`run_scene_dsl` / `build_scene_dsl`).
 !< Extracted from `foresight_render3d` to keep every library module focused and well under the 3,500 LOC cap.
+use foresight_glyphs, only : mesh_sample_glyphs
 use foresight_io_vtk, only : is_unstructured_vtk, is_vtk_file, read_vtk, read_vtk_unstructured
 use foresight_isosurface, only : isosurface_object
+use foresight_lic, only : surface_aero_loads_t, surface_cp_cf, surface_to_indexed, trace_surface_streamlines
 use foresight_mesh, only : mesh_object
-use foresight_mesh_fields, only : slice_field, slice_oblique_field
+use foresight_mesh_fields, only : field_expression, slice_field, slice_oblique_field
 use foresight_mesh_slice, only : mesh_oblique_plane, mesh_plane
 use foresight_mesh_xh5f, only : xh5f_object
 use foresight_optical, only : bos_background_pattern, bos_from_deflections, interferogram_filter, schlieren_filter
 use foresight_optical_ray, only : optical_ray_result, optical_ray_spec, optical_raytrace_volume
 use foresight_png, only : png_write
 use foresight_render3d, only : build_palette_lut, parse_hex_rgb, scene3d_object, transfer_function_object
+use foresight_streamlines, only : mesh_streamlines_3d, streamline3d_set, streamlines_to_tubes, &
+                                  trace_unstructured_streamlines_3d
 use foresight_surface, only : surface_object
 use foresight_unstructured, only : unstructured_mesh_object
 use foresight_unstructured_ops, only : slice_oblique_unstructured, slice_unstructured
@@ -50,10 +54,10 @@ contains
    character(len=:), allocatable              :: inner, line, words(:), kw
    integer(I4P)                               :: p0, p1, pos, nlen, nw, i, w, h, ax
    real(R8P)                                  :: cpos(3), cfoc(3), cup(3), fov, oscale, lvl, spos, orig(3), norm(3)
-   real(R8P)                                  :: amb, dif, spc, shi, opac, clim(2), rad, str, lfrac, thick
+   real(R8P)                                  :: amb, dif, spc, shi, opac, clim(2), rad, str, lfrac, thick, ewid
    logical                                    :: ortho, has_clim, has_col, has_pal, has_cfield, rendered, do_render
-   logical                                    :: has_vert, vert_cb, pill_opt, has_pill
-   character(len=:), allocatable              :: path, fexpr, cexpr, pal, col, lbl, cpos_str
+   logical                                    :: has_vert, vert_cb, pill_opt, has_pill, do_edges
+   character(len=:), allocatable              :: path, fexpr, cexpr, pal, col, lbl, cpos_str, ecol
    type(surface_object)                       :: surf
    type(isosurface_object)                    :: iso
    type(mesh_object)                          :: mesh
@@ -63,7 +67,8 @@ contains
    type(volume_object)                        :: dvol
    type(transfer_function_object)             :: dtf
    real(R8P)                                  :: vsp, vcut_ang, vsmp, vmlo(3), vmhi(3), vgmax
-   real(R8P)                                  :: vrng(2), vsh_str, vscat_g, kl_dir(3)
+   real(R8P)                                  :: vrng(2), vsh_str, vscat_g, kl_dir(3), vg_op, vg_sc
+   integer(I4P)                               :: vamr
    logical                                    :: vcut, viris, vfp32, vhas_rng, vshad, vdo_shade
 
    iostat = 0_I4P
@@ -127,6 +132,26 @@ contains
 
       case ('ssaa')
          if (nw >= 2_I4P) sc%ssaa = (lower_str(words(2)) == 'on' .or. lower_str(words(2)) == 'true')
+
+      case ('clip', 'clip_plane')
+         if (nw >= 2_I4P) then
+            if (lower_str(words(2)) == 'off' .or. lower_str(words(2)) == 'false' .or. lower_str(words(2)) == 'clear') then
+               call sc%clear_clip_plane()
+            else
+               orig = 0.0_R8P ; norm = [1.0_R8P, 0.0_R8P, 0.0_R8P]
+               i = 2_I4P
+               do while (i <= nw)
+                  select case (lower_str(words(i)))
+                  case ('origin', 'pos', 'at')
+                     call parse_vec3(words, i + 1_I4P, nw, orig, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
+                  case ('normal', 'dir')
+                     call parse_vec3(words, i + 1_I4P, nw, norm, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
+                  case default ; i = i + 1_I4P
+                  endselect
+               enddo
+               call sc%set_clip_plane(origin=orig, normal=norm)
+            endif
+         endif
 
       case ('key_light', 'light')
          if (nw >= 2_I4P) then
@@ -353,6 +378,7 @@ contains
          endif
          path = trim(words(2))
          col = '#5a5a5a' ; amb = 0.28_R8P ; dif = 0.68_R8P ; spc = 0.35_R8P ; shi = 32.0_R8P ; opac = 1.0_R8P
+         do_edges = .false. ; ecol = '#14141a' ; ewid = 1.0_R8P
          i = 3_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
@@ -362,12 +388,24 @@ contains
             case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('shininess')        ; shi = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('edges')
+               do_edges = .true. ; i = i + 1_I4P
+               if (i <= nw) then
+                  if (lower_str(words(i)) == 'on' .or. lower_str(words(i)) == 'true') then
+                     do_edges = .true. ; i = i + 1_I4P
+                  elseif (lower_str(words(i)) == 'off' .or. lower_str(words(i)) == 'false') then
+                     do_edges = .false. ; i = i + 1_I4P
+                  endif
+               endif
+            case ('edge_color') ; ecol = trim(words(min(i + 1_I4P, nw))) ; do_edges = .true. ; i = i + 2_I4P
+            case ('edge_width') ; ewid = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; do_edges = .true. ; i = i + 2_I4P
             case default ; i = i + 1_I4P
             endselect
             if (iostat /= 0_I4P) return
          enddo
          call surf%load(path, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         call sc%add_surface(surf, color=col, ambient=amb, diffuse=dif, specular=spc, shininess=shi, opacity=opac)
+         call sc%add_surface(surf, color=col, ambient=amb, diffuse=dif, specular=spc, shininess=shi, opacity=opac, &
+                             edges=do_edges, edge_color=ecol, edge_width=ewid)
 
       case ('vtp')
          if (nw < 2_I4P) then
@@ -376,6 +414,7 @@ contains
          path = trim(words(2))
          has_col = .false. ; has_pal = .false. ; has_clim = .false.
          col = '#4c78a8' ; pal = 'viridis' ; spc = 0.25_R8P ; opac = 1.0_R8P ; clim = [0.0_R8P, 1.0_R8P]
+         do_edges = .false. ; ecol = '#14141a' ; ewid = 1.0_R8P
          i = 3_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
@@ -383,6 +422,17 @@ contains
             case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
             case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('edges')
+               do_edges = .true. ; i = i + 1_I4P
+               if (i <= nw) then
+                  if (lower_str(words(i)) == 'on' .or. lower_str(words(i)) == 'true') then
+                     do_edges = .true. ; i = i + 1_I4P
+                  elseif (lower_str(words(i)) == 'off' .or. lower_str(words(i)) == 'false') then
+                     do_edges = .false. ; i = i + 1_I4P
+                  endif
+               endif
+            case ('edge_color') ; ecol = trim(words(min(i + 1_I4P, nw))) ; do_edges = .true. ; i = i + 2_I4P
+            case ('edge_width') ; ewid = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; do_edges = .true. ; i = i + 2_I4P
             case ('clim')
                clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
@@ -392,12 +442,13 @@ contains
             if (iostat /= 0_I4P) return
          enddo
          call iso%read_vtp(path, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
+         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac, do_edges, ecol, ewid)
 
       case ('isosurface', 'iso')
          path = '' ; fexpr = '' ; cexpr = '' ; lvl = 0.0_R8P
          has_col = .false. ; has_pal = .false. ; has_clim = .false. ; has_cfield = .false.
          col = '#4c78a8' ; pal = 'viridis' ; spc = 0.25_R8P ; opac = 1.0_R8P ; clim = [0.0_R8P, 1.0_R8P]
+         do_edges = .false. ; ecol = '#14141a' ; ewid = 1.0_R8P
          i = 2_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
@@ -409,6 +460,17 @@ contains
             case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
             case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('edges')
+               do_edges = .true. ; i = i + 1_I4P
+               if (i <= nw) then
+                  if (lower_str(words(i)) == 'on' .or. lower_str(words(i)) == 'true') then
+                     do_edges = .true. ; i = i + 1_I4P
+                  elseif (lower_str(words(i)) == 'off' .or. lower_str(words(i)) == 'false') then
+                     do_edges = .false. ; i = i + 1_I4P
+                  endif
+               endif
+            case ('edge_color') ; ecol = trim(words(min(i + 1_I4P, nw))) ; do_edges = .true. ; i = i + 2_I4P
+            case ('edge_width') ; ewid = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; do_edges = .true. ; i = i + 2_I4P
             case ('clim')
                clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
@@ -433,12 +495,13 @@ contains
             endif
          endif
          if (iostat /= 0_I4P) return
-         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
+         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac, do_edges, ecol, ewid)
 
       case ('boundary')
          path = '' ; fexpr = ''
          has_col = .false. ; has_pal = .false. ; has_clim = .false. ; has_cfield = .false.
          col = '#5a5a5a' ; pal = 'viridis' ; spc = 0.25_R8P ; opac = 1.0_R8P ; clim = [0.0_R8P, 1.0_R8P]
+         do_edges = .false. ; ecol = '#14141a' ; ewid = 1.0_R8P
          i = 2_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
@@ -448,6 +511,17 @@ contains
             case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
             case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('edges')
+               do_edges = .true. ; i = i + 1_I4P
+               if (i <= nw) then
+                  if (lower_str(words(i)) == 'on' .or. lower_str(words(i)) == 'true') then
+                     do_edges = .true. ; i = i + 1_I4P
+                  elseif (lower_str(words(i)) == 'off' .or. lower_str(words(i)) == 'false') then
+                     do_edges = .false. ; i = i + 1_I4P
+                  endif
+               endif
+            case ('edge_color') ; ecol = trim(words(min(i + 1_I4P, nw))) ; do_edges = .true. ; i = i + 2_I4P
+            case ('edge_width') ; ewid = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; do_edges = .true. ; i = i + 2_I4P
             case ('clim')
                clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
@@ -466,10 +540,11 @@ contains
             call iso%extract_boundary(umesh, iostat, iomsg)
          endif
          if (iostat /= 0_I4P) return
-         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
+         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac, do_edges, ecol, ewid)
 
       case ('slice')
          path = '' ; fexpr = '' ; ax = 3_I4P ; spos = 0.0_R8P ; pal = 'magma' ; has_clim = .false. ; opac = 1.0_R8P
+         do_edges = .false. ; ecol = '#14141a' ; ewid = 1.0_R8P
          i = 2_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
@@ -485,6 +560,10 @@ contains
             case ('pos', 'at')        ; spos = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
             case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('edges')            ; do_edges = .true. ; i = i + 1_I4P
+            case ('edge_color')       ; ecol = trim(words(min(i + 1_I4P, nw))) ; do_edges = .true. ; i = i + 2_I4P
+            case ('edge_width')
+               ewid = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; do_edges = .true. ; i = i + 2_I4P
             case ('clim')
                clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
@@ -502,14 +581,15 @@ contains
          endif
          if (iostat /= 0_I4P) return
          if (has_clim) then
-            call sc%add_plane(mpl, palette=pal, clim=clim, opacity=opac)
+            call sc%add_plane(mpl, palette=pal, clim=clim, opacity=opac, edges=do_edges, edge_color=ecol, edge_width=ewid)
          else
-            call sc%add_plane(mpl, palette=pal, opacity=opac)
+            call sc%add_plane(mpl, palette=pal, opacity=opac, edges=do_edges, edge_color=ecol, edge_width=ewid)
          endif
 
       case ('oblique')
          path = '' ; fexpr = '' ; orig = 0.0_R8P ; norm = [0.0_R8P, 0.0_R8P, 1.0_R8P] ; pal = 'magma'
          has_clim = .false. ; opac = 1.0_R8P
+         do_edges = .false. ; ecol = '#14141a' ; ewid = 1.0_R8P
          i = 2_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
@@ -521,6 +601,10 @@ contains
                call parse_vec3(words, i + 1_I4P, nw, norm, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
             case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
             case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('edges')            ; do_edges = .true. ; i = i + 1_I4P
+            case ('edge_color')       ; ecol = trim(words(min(i + 1_I4P, nw))) ; do_edges = .true. ; i = i + 2_I4P
+            case ('edge_width')
+               ewid = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; do_edges = .true. ; i = i + 2_I4P
             case ('clim')
                clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
                clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
@@ -538,10 +622,26 @@ contains
          endif
          if (iostat /= 0_I4P) return
          if (has_clim) then
-            call sc%add_oblique(opl, palette=pal, clim=clim, opacity=opac)
+            call sc%add_oblique(opl, palette=pal, clim=clim, opacity=opac, edges=do_edges, edge_color=ecol, edge_width=ewid)
          else
-            call sc%add_oblique(opl, palette=pal, opacity=opac)
+            call sc%add_oblique(opl, palette=pal, opacity=opac, edges=do_edges, edge_color=ecol, edge_width=ewid)
          endif
+
+      case ('glyphs', 'glyph')
+         call dsl_glyphs(sc, words, nw, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+
+      case ('streamtubes', 'streamtube')
+         call dsl_streamtubes(sc, words, nw, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+
+      case ('wall_cp', 'wall_cf')
+         call dsl_wall_cp(sc, words, nw, iostat, iomsg)
+         if (iostat /= 0_I4P) return
+
+      case ('oilflow', 'oil_flow')
+         call dsl_oilflow(sc, words, nw, iostat, iomsg)
+         if (iostat /= 0_I4P) return
 
       case ('output', 'save')
          if (nw < 2_I4P) then
@@ -558,6 +658,7 @@ contains
          path = '' ; fexpr = '' ; pal = 'magma' ; vsp = 0.0_R8P ; vsmp = 0.5_R8P ; vcut = .false. ; vcut_ang = 90.0_R8P
          viris = .true. ; vfp32 = .false. ; vhas_rng = .false. ; vrng = [0.0_R8P, 1.0_R8P]
          vshad = .false. ; vsh_str = 0.75_R8P ; vscat_g = 0.0_R8P ; vdo_shade = .true.
+         vamr = 0_I4P ; vg_op = 0.0_R8P ; vg_sc = 0.0_R8P
          i = 2_I4P
          do while (i <= nw)
             select case (lower_str(words(i)))
@@ -566,6 +667,12 @@ contains
             case ('palette')  ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
             case ('spacing')  ; vsp = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('step')     ; vsmp = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('amr_level')
+               vamr = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; i = i + 2_I4P
+            case ('grad_opacity')
+               vg_op = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+            case ('grad_scale')
+               vg_sc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
             case ('cutaway')
                vcut = .true. ; i = i + 1_I4P
                if (i <= nw) then
@@ -625,11 +732,13 @@ contains
          if (vhas_rng) then
             call sc%add_volume(dvol, dtf, sample_step=vsmp, shade=vdo_shade, cutaway=vcut, cutaway_angle=vcut_ang, &
                                cutaway_bow_only=.false., use_fp32=.true., v_range=vrng, vol_shadows=vshad, &
-                               vol_shadow_strength=vsh_str, scattering_g=vscat_g)
+                               vol_shadow_strength=vsh_str, scattering_g=vscat_g, amr_level=vamr, &
+                               grad_opacity=vg_op, grad_scale=vg_sc)
          else
             call sc%add_volume(dvol, dtf, sample_step=vsmp, shade=vdo_shade, cutaway=vcut, cutaway_angle=vcut_ang, &
                                cutaway_bow_only=.false., use_fp32=vfp32, vol_shadows=vshad, &
-                               vol_shadow_strength=vsh_str, scattering_g=vscat_g)
+                               vol_shadow_strength=vsh_str, scattering_g=vscat_g, amr_level=vamr, &
+                               grad_opacity=vg_op, grad_scale=vg_sc)
          endif
 
       case ('optical_raytrace', 'optical_ray')
@@ -744,25 +853,403 @@ contains
    call ores%free()
    endsubroutine dsl_optical_raytrace
 
-   subroutine add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
-   type(scene3d_object),    intent(inout) :: sc
-   type(isosurface_object), intent(in)    :: iso
-   logical,                 intent(in)    :: has_col, has_pal, has_clim
-   character(len=*),        intent(in)    :: col, pal
-   real(R8P),               intent(in)    :: clim(2), spc, opac
+   subroutine add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac, edges, ecol, ewid)
+   type(scene3d_object),    intent(inout)        :: sc
+   type(isosurface_object), intent(in)           :: iso
+   logical,                 intent(in)           :: has_col, has_pal, has_clim
+   character(len=*),        intent(in)           :: col, pal
+   real(R8P),               intent(in)           :: clim(2), spc, opac
+   logical,                 intent(in), optional :: edges
+   character(len=*),        intent(in), optional :: ecol
+   real(R8P),               intent(in), optional :: ewid
 
    if (has_pal .and. has_clim) then
-      call sc%add_isosurface(iso, palette=pal, clim=clim, specular=spc, opacity=opac)
+      call sc%add_isosurface(iso, palette=pal, clim=clim, specular=spc, opacity=opac, &
+                             edges=edges, edge_color=ecol, edge_width=ewid)
    elseif (has_pal) then
-      call sc%add_isosurface(iso, palette=pal, specular=spc, opacity=opac)
+      call sc%add_isosurface(iso, palette=pal, specular=spc, opacity=opac, &
+                             edges=edges, edge_color=ecol, edge_width=ewid)
    elseif (has_col) then
-      call sc%add_isosurface(iso, color=col, specular=spc, opacity=opac)
+      call sc%add_isosurface(iso, color=col, specular=spc, opacity=opac, &
+                             edges=edges, edge_color=ecol, edge_width=ewid)
    elseif (has_clim) then
-      call sc%add_isosurface(iso, clim=clim, specular=spc, opacity=opac)
+      call sc%add_isosurface(iso, clim=clim, specular=spc, opacity=opac, &
+                             edges=edges, edge_color=ecol, edge_width=ewid)
    else
-      call sc%add_isosurface(iso, specular=spc, opacity=opac)
+      call sc%add_isosurface(iso, specular=spc, opacity=opac, &
+                             edges=edges, edge_color=ecol, edge_width=ewid)
    endif
    endsubroutine add_iso_opt
+
+   subroutine dsl_glyphs(sc, words, nw, iostat, iomsg)
+   !< Parse `glyphs mesh 'FILE' u 'U' v 'V' w 'W' [stride S] [kind arrow|cone|sphere] [scale L] ...`.
+   type(scene3d_object),          intent(inout) :: sc
+   character(len=*),              intent(in)    :: words(:)
+   integer(I4P),                  intent(in)    :: nw
+   integer(I4P),                  intent(out)   :: iostat
+   character(len=:), allocatable, intent(out)   :: iomsg
+   type(mesh_object)                            :: mesh
+   character(len=:), allocatable                :: path, ue, ve, we, ce, gkind, pal, col
+   integer(I4P)                                 :: i, stride
+   real(R8P)                                    :: gscale, grad, opac, clim(2)
+   logical                                      :: has_col, has_pal, has_clim, has_ce
+   real(R8P), allocatable                       :: pts(:,:), vecs(:,:), scs(:)
+
+   iostat = 0_I4P ; iomsg = ''
+   path = '' ; ue = 'u' ; ve = 'v' ; we = 'w' ; ce = '' ; gkind = 'arrow'
+   pal = 'plasma' ; col = '#e6c924' ; stride = 4_I4P ; gscale = 0.0_R8P ; grad = 0.075_R8P ; opac = 1.0_R8P
+   has_col = .false. ; has_pal = .false. ; has_clim = .false. ; has_ce = .false. ; clim = [0.0_R8P, 1.0_R8P]
+   i = 2_I4P
+   do while (i <= nw)
+      select case (lower_str(words(i)))
+      case ('mesh')             ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('u')                ; ue = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('v')                ; ve = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('w')                ; we = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('color_field')      ; ce = trim(words(min(i + 1_I4P, nw))) ; has_ce = .true. ; i = i + 2_I4P
+      case ('stride')           ; stride = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; i = i + 2_I4P
+      case ('kind', 'shape')    ; gkind = lower_str(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('scale')            ; gscale = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('radius')           ; grad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
+      case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
+      case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('clim')
+         clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+         clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+         has_clim = .true. ; i = i + 3_I4P
+      case default ; i = i + 1_I4P
+      endselect
+      if (iostat /= 0_I4P) return
+   enddo
+   if (len_trim(path) == 0) then
+      iostat = 1_I4P ; iomsg = 'scene: glyphs expects mesh path' ; return
+   endif
+   call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   if (has_ce) then
+      call mesh_sample_glyphs(mesh, ue, ve, we, stride, pts, vecs, iostat, iomsg, color_expr=ce, scalars=scs)
+   else
+      call mesh_sample_glyphs(mesh, ue, ve, we, stride, pts, vecs, iostat, iomsg, scalars=scs)
+   endif
+   if (iostat /= 0_I4P) return
+   if (has_col .and. .not. has_pal) then
+      call sc%add_glyphs(pts, vecs, kind=gkind, scale=gscale, radius=grad, color=col, opacity=opac)
+   elseif (has_clim) then
+      call sc%add_glyphs(pts, vecs, kind=gkind, scale=gscale, radius=grad, scalars=scs, palette=pal, clim=clim, opacity=opac)
+   else
+      call sc%add_glyphs(pts, vecs, kind=gkind, scale=gscale, radius=grad, scalars=scs, palette=pal, opacity=opac)
+   endif
+   endsubroutine dsl_glyphs
+
+   subroutine dsl_streamtubes(sc, words, nw, iostat, iomsg)
+   !< Parse `streamtubes mesh 'FILE' [u 'u' v 'v' w 'w'] [rake X0 Y0 Z0 X1 Y1 Z1 N | seed X Y Z] [radius R] ...`.
+   type(scene3d_object),          intent(inout) :: sc
+   character(len=*),              intent(in)    :: words(:)
+   integer(I4P),                  intent(in)    :: nw
+   integer(I4P),                  intent(out)   :: iostat
+   character(len=:), allocatable, intent(out)   :: iomsg
+   type(mesh_object)                            :: mesh
+   type(unstructured_mesh_object)               :: umesh
+   type(streamline3d_set)                       :: lines
+   type(isosurface_object)                      :: tubes
+   character(len=:), allocatable                :: path, ue, ve, we, dir_s, pal, col
+   integer(I4P)                                 :: i, nsides, msteps, nseed, k
+   real(R8P)                                    :: rad, step_s, spc, opac, clim(2), r0(3), r1(3), spt(3), tfrac
+   real(R8P), allocatable                       :: seeds(:,:)
+   logical                                      :: has_col, has_pal, has_clim, has_rake, has_seed
+
+   iostat = 0_I4P ; iomsg = ''
+   path = '' ; ue = 'u' ; ve = 'v' ; we = 'w' ; dir_s = 'both'
+   pal = 'plasma' ; col = '#4c78a8' ; rad = 0.04_R8P ; nsides = 10_I4P ; step_s = 0.05_R8P ; msteps = 400_I4P
+   spc = 0.30_R8P ; opac = 1.0_R8P ; clim = [0.0_R8P, 1.0_R8P]
+   has_col = .false. ; has_pal = .false. ; has_clim = .false. ; has_rake = .false. ; has_seed = .false.
+   r0 = 0.0_R8P ; r1 = 0.0_R8P ; spt = 0.0_R8P ; nseed = 8_I4P
+   i = 2_I4P
+   do while (i <= nw)
+      select case (lower_str(words(i)))
+      case ('mesh')             ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('u')                ; ue = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('v')                ; ve = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('w')                ; we = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('direction', 'dir') ; dir_s = lower_str(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('radius')           ; rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('sides')            ; nsides = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; i = i + 2_I4P
+      case ('step')             ; step_s = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('max_steps')        ; msteps = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; i = i + 2_I4P
+      case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
+      case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
+      case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('seed')
+         call parse_vec3(words, i + 1_I4P, nw, spt, iostat, iomsg) ; if (iostat /= 0_I4P) return
+         has_seed = .true. ; i = i + 4_I4P
+      case ('rake')
+         call parse_vec3(words, i + 1_I4P, nw, r0, iostat, iomsg) ; if (iostat /= 0_I4P) return
+         call parse_vec3(words, i + 4_I4P, nw, r1, iostat, iomsg) ; if (iostat /= 0_I4P) return
+         if (i + 7_I4P <= nw) then
+            nseed = max(nint(parse_num(words(i + 7_I4P), iostat, iomsg), I4P), 2_I4P) ; i = i + 8_I4P
+         else
+            nseed = 8_I4P ; i = i + 7_I4P
+         endif
+         has_rake = .true.
+      case ('clim')
+         clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+         clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+         has_clim = .true. ; i = i + 3_I4P
+      case default ; i = i + 1_I4P
+      endselect
+      if (iostat /= 0_I4P) return
+   enddo
+   if (len_trim(path) == 0) then
+      iostat = 1_I4P ; iomsg = 'scene: streamtubes expects mesh path' ; return
+   endif
+   if (has_rake) then
+      allocate(seeds(3, nseed))
+      do k = 1_I4P, nseed
+         tfrac = real(k - 1_I4P, R8P) / real(max(nseed - 1_I4P, 1_I4P), R8P)
+         seeds(:, k) = (1.0_R8P - tfrac) * r0 + tfrac * r1
+      enddo
+   elseif (has_seed) then
+      allocate(seeds(3, 1))
+      seeds(:, 1) = spt
+   else
+      allocate(seeds(3, 1))
+      seeds(:, 1) = sc%camera%focal
+   endif
+
+   if (is_unstructured_vtk(path)) then
+      call read_vtk_unstructured(path, umesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+      call trace_unstructured_streamlines_3d(umesh, ue, ve, we, seeds, lines, iostat, iomsg, &
+                                             direction=dir_s, step=step_s, max_steps=msteps)
+   else
+      call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+      call mesh_streamlines_3d(mesh, ue, ve, we, seeds, lines, iostat, iomsg, &
+                               direction=dir_s, step=step_s, max_steps=msteps)
+   endif
+   if (iostat /= 0_I4P) return
+   call streamlines_to_tubes(lines, rad, tubes, n_sides=nsides)
+   call add_iso_opt(sc, tubes, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
+   endsubroutine dsl_streamtubes
+
+   subroutine dsl_wall_cp(sc, words, nw, iostat, iomsg)
+   !< Parse `wall_cp surface 'body.stl' mesh 'flow.vti' [p_field 'p'] [u 'u' v 'v' w 'w'] [p_inf P0] [q_inf Q0] ...`.
+   type(scene3d_object),          intent(inout) :: sc
+   character(len=*),              intent(in)    :: words(:)
+   integer(I4P),                  intent(in)    :: nw
+   integer(I4P),                  intent(out)   :: iostat
+   character(len=:), allocatable, intent(out)   :: iomsg
+   type(surface_object)                         :: surf
+   type(mesh_object)                            :: mesh
+   type(surface_aero_loads_t)                   :: loads
+   type(isosurface_object)                      :: iso_cp, iso_cf
+   character(len=:), allocatable                :: spath, mpath, pe, ue, ve, we, pal, mode_f, ecol
+   real(R8P),    allocatable                    :: verts(:,:), vnorm(:,:), off_pts(:,:), p_v(:), u_v(:,:), uv(:), vv(:), wv(:)
+   integer(I4P), allocatable                    :: tris(:,:)
+   real(R8P)                                    :: p_inf, q_inf, mu, dn, spc, opac, clim(2), ewid
+   logical                                      :: has_clim, do_edges
+   integer(I4P)                                 :: i, nv
+
+   iostat = 0_I4P ; iomsg = ''
+   spath = '' ; mpath = '' ; pe = 'p' ; ue = 'u' ; ve = 'v' ; we = 'w' ; pal = 'vik'
+   mode_f = 'cp' ; if (lower_str(words(1)) == 'wall_cf') mode_f = 'cf'
+   p_inf = 0.0_R8P ; q_inf = 0.5_R8P ; mu = 1.8e-5_R8P ; dn = 0.01_R8P ; spc = 0.28_R8P ; opac = 1.0_R8P
+   has_clim = .false. ; clim = [-1.0_R8P, 1.0_R8P] ; do_edges = .false. ; ecol = '#14141a' ; ewid = 1.0_R8P
+   i = 2_I4P
+   do while (i <= nw)
+      select case (lower_str(words(i)))
+      case ('surface', 'stl')   ; spath = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('mesh')             ; mpath = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('p_field', 'p')     ; pe = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('u')                ; ue = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('v')                ; ve = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('w')                ; we = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('field')            ; mode_f = lower_str(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('p_inf')            ; p_inf = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('q_inf')            ; q_inf = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('mu')               ; mu = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('dn', 'delta_n')    ; dn = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('edges')            ; do_edges = .true. ; i = i + 1_I4P
+      case ('edge_color')       ; ecol = trim(words(min(i + 1_I4P, nw))) ; do_edges = .true. ; i = i + 2_I4P
+      case ('edge_width')       ; ewid = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; do_edges = .true. ; i = i + 2_I4P
+      case ('clim')
+         clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+         clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
+         has_clim = .true. ; i = i + 3_I4P
+      case default ; i = i + 1_I4P
+      endselect
+      if (iostat /= 0_I4P) return
+   enddo
+   if (len_trim(spath) == 0 .or. len_trim(mpath) == 0) then
+      iostat = 1_I4P ; iomsg = 'scene: wall_cp expects surface STL and mesh path' ; return
+   endif
+   call surf%load(spath, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call load_dsl_mesh(mpath, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call surface_to_indexed(surf, verts, tris)
+   nv = size(verts, 2, kind=I4P)
+   call compute_vertex_normals(verts, tris, vnorm)
+   allocate(off_pts(3, nv), u_v(3, nv))
+   off_pts = verts + dn * vnorm
+   call sample_mesh_points_3d(mesh, pe, off_pts, p_v, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call sample_mesh_points_3d(mesh, ue, off_pts, uv,  iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call sample_mesh_points_3d(mesh, ve, off_pts, vv,  iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call sample_mesh_points_3d(mesh, we, off_pts, wv,  iostat, iomsg) ; if (iostat /= 0_I4P) return
+   u_v(1, :) = uv ; u_v(2, :) = vv ; u_v(3, :) = wv
+   call surface_cp_cf(verts, tris, p_v, u_v, dn, p_inf, q_inf, mu, loads, iso_cp=iso_cp, iso_cf=iso_cf)
+   if (trim(mode_f) == 'cf') then
+      call add_iso_opt(sc, iso_cf, .false., '#4c78a8', .true., pal, has_clim, clim, spc, opac, do_edges, ecol, ewid)
+   else
+      call add_iso_opt(sc, iso_cp, .false., '#4c78a8', .true., pal, has_clim, clim, spc, opac, do_edges, ecol, ewid)
+   endif
+   endsubroutine dsl_wall_cp
+
+   subroutine dsl_oilflow(sc, words, nw, iostat, iomsg)
+   !< Parse `oilflow surface 'body.stl' mesh 'flow.vti' [u 'u' v 'v' w 'w'] [seeds N] [step DS] [width W] [color C]`.
+   type(scene3d_object),          intent(inout) :: sc
+   character(len=*),              intent(in)    :: words(:)
+   integer(I4P),                  intent(in)    :: nw
+   integer(I4P),                  intent(out)   :: iostat
+   character(len=:), allocatable, intent(out)   :: iomsg
+   type(surface_object)                         :: surf
+   type(mesh_object)                            :: mesh
+   type(streamline3d_set)                       :: lines
+   type(isosurface_object)                      :: ribbons
+   character(len=:), allocatable                :: spath, mpath, ue, ve, we, col, dir_s
+   real(R8P),    allocatable                    :: verts(:,:), vnorm(:,:), off_pts(:,:), tau_v(:,:), uv(:), vv(:), wv(:), seeds(:,:)
+   integer(I4P), allocatable                    :: tris(:,:)
+   real(R8P)                                    :: dn, step_s, rwid, noff, opac, vn
+   integer(I4P)                                 :: i, nv, nseeds, msteps, k, idx
+
+   iostat = 0_I4P ; iomsg = ''
+   spath = '' ; mpath = '' ; ue = 'u' ; ve = 'v' ; we = 'w' ; col = '#f7f3e3' ; dir_s = 'both'
+   dn = 0.01_R8P ; step_s = 0.04_R8P ; rwid = 0.012_R8P ; noff = 0.006_R8P ; opac = 1.0_R8P
+   nseeds = 24_I4P ; msteps = 120_I4P
+   i = 2_I4P
+   do while (i <= nw)
+      select case (lower_str(words(i)))
+      case ('surface', 'stl')   ; spath = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('mesh')             ; mpath = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('u')                ; ue = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('v')                ; ve = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('w')                ; we = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('dn', 'delta_n')    ; dn = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('seeds')
+         nseeds = max(nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P), 1_I4P) ; i = i + 2_I4P
+      case ('step')             ; step_s = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('max_steps')        ; msteps = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; i = i + 2_I4P
+      case ('width')            ; rwid = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('offset')           ; noff = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case ('direction', 'dir') ; dir_s = lower_str(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
+      case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
+      case default ; i = i + 1_I4P
+      endselect
+      if (iostat /= 0_I4P) return
+   enddo
+   if (len_trim(spath) == 0 .or. len_trim(mpath) == 0) then
+      iostat = 1_I4P ; iomsg = 'scene: oilflow expects surface STL and mesh path' ; return
+   endif
+   call surf%load(spath, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call load_dsl_mesh(mpath, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call surface_to_indexed(surf, verts, tris)
+   nv = size(verts, 2, kind=I4P)
+   call compute_vertex_normals(verts, tris, vnorm)
+   allocate(off_pts(3, nv), tau_v(3, nv))
+   off_pts = verts + dn * vnorm
+   call sample_mesh_points_3d(mesh, ue, off_pts, uv, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call sample_mesh_points_3d(mesh, ve, off_pts, vv, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   call sample_mesh_points_3d(mesh, we, off_pts, wv, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   do k = 1_I4P, nv
+      vn = uv(k) * vnorm(1, k) + vv(k) * vnorm(2, k) + wv(k) * vnorm(3, k)
+      tau_v(:, k) = [uv(k), vv(k), wv(k)] - vn * vnorm(:, k)
+   enddo
+   nseeds = min(nseeds, nv)
+   allocate(seeds(3, nseeds))
+   do k = 1_I4P, nseeds
+      idx = min(max(1_I4P + ((k - 1_I4P) * max(nv - 1_I4P, 1_I4P)) / max(nseeds - 1_I4P, 1_I4P), 1_I4P), nv)
+      seeds(:, k) = verts(:, idx)
+   enddo
+   call trace_surface_streamlines(verts, tris, tau_v, seeds, lines, ribbons=ribbons, step=step_s, max_steps=msteps, &
+                                  direction=dir_s, ribbon_width=rwid, normal_offset=noff)
+   if (ribbons%n_triangles > 0_I4P) then
+      call sc%add_isosurface(ribbons, color=col, ambient=0.45_R8P, diffuse=0.55_R8P, specular=0.15_R8P, opacity=opac)
+   endif
+   endsubroutine dsl_oilflow
+
+   pure subroutine compute_vertex_normals(verts, tris, vnorm)
+   !< Compute unit area-weighted vertex normals for an indexed triangle mesh.
+   real(R8P),              intent(in)  :: verts(:,:)
+   integer(I4P),           intent(in)  :: tris(:,:)
+   real(R8P), allocatable, intent(out) :: vnorm(:,:)
+   integer(I4P)                        :: nv, nt, t, i1, i2, i3, k
+   real(R8P)                           :: e1(3), e2(3), fn(3), nrm
+
+   nv = size(verts, 2, kind=I4P) ; nt = size(tris, 2, kind=I4P)
+   allocate(vnorm(3, nv)) ; vnorm = 0.0_R8P
+   do t = 1_I4P, nt
+      i1 = tris(1, t) ; i2 = tris(2, t) ; i3 = tris(3, t)
+      e1 = verts(:, i2) - verts(:, i1) ; e2 = verts(:, i3) - verts(:, i1)
+      fn = [e1(2)*e2(3) - e1(3)*e2(2), e1(3)*e2(1) - e1(1)*e2(3), e1(1)*e2(2) - e1(2)*e2(1)]
+      vnorm(:, i1) = vnorm(:, i1) + fn ; vnorm(:, i2) = vnorm(:, i2) + fn ; vnorm(:, i3) = vnorm(:, i3) + fn
+   enddo
+   do k = 1_I4P, nv
+      nrm = sqrt(sum(vnorm(:, k)**2))
+      if (nrm > 1.0e-30_R8P) then
+         vnorm(:, k) = vnorm(:, k) / nrm
+      else
+         vnorm(:, k) = [0.0_R8P, 0.0_R8P, 1.0_R8P]
+      endif
+   enddo
+   endsubroutine compute_vertex_normals
+
+   subroutine sample_mesh_points_3d(mesh, expr, pts, vals, iostat, iomsg)
+   !< Trilinearly sample derived field `expr` on `mesh` at arbitrary 3D query points `pts(3, np)`.
+   type(mesh_object),             intent(in)  :: mesh
+   character(len=*),              intent(in)  :: expr
+   real(R8P),                     intent(in)  :: pts(:,:)
+   real(R8P),        allocatable, intent(out) :: vals(:)
+   integer(I4P),                  intent(out) :: iostat
+   character(len=:), allocatable, intent(out) :: iomsg
+   type(field_expression)                     :: fe
+   real(R8P), allocatable                     :: fv(:,:,:)
+   integer(I4P)                               :: np, nb, b, ip, c(3), g1(3), win(2, 3), v_lo(3), layers(2, 3)
+   integer(I4P)                               :: i0, j0, k0, i1, j1, k1
+   real(R8P)                                  :: fx, fy, fz, tx, ty, tz, blo(3), bhi(3), bsp(3)
+
+   iostat = 0_I4P ; iomsg = ''
+   np = size(pts, 2, kind=I4P)
+   allocate(vals(np)) ; vals = 0.0_R8P
+   if (np < 1_I4P .or. .not. allocated(mesh%blocks)) return
+   call fe%compile(expr, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
+   nb = size(mesh%blocks, kind=I4P)
+   do b = 1_I4P, nb
+      c = mesh%blocks(b)%cells ; g1 = mesh%blocks(b)%ghosts(1, :)
+      if (any(c < 1_I4P)) cycle
+      blo = mesh%blocks(b)%lo ; bhi = mesh%blocks(b)%hi ; bsp = mesh%blocks(b)%spacing
+      win(1, :) = g1 + 1_I4P ; win(2, :) = g1 + c
+      call fe%on_block_window(mesh, b, win, fv, v_lo, layers, iostat, iomsg) ; if (iostat /= 0_I4P) return
+      do ip = 1_I4P, np
+         if (pts(1, ip) < blo(1) .or. pts(1, ip) > bhi(1) .or. &
+             pts(2, ip) < blo(2) .or. pts(2, ip) > bhi(2) .or. &
+             pts(3, ip) < blo(3) .or. pts(3, ip) > bhi(3)) cycle
+         fx = (pts(1, ip) - blo(1)) / bsp(1) + 0.5_R8P
+         fy = (pts(2, ip) - blo(2)) / bsp(2) + 0.5_R8P
+         fz = (pts(3, ip) - blo(3)) / bsp(3) + 0.5_R8P
+         i0 = min(max(int(floor(fx), I4P), 1_I4P), c(1)) ; i1 = min(i0 + 1_I4P, c(1))
+         j0 = min(max(int(floor(fy), I4P), 1_I4P), c(2)) ; j1 = min(j0 + 1_I4P, c(2))
+         k0 = min(max(int(floor(fz), I4P), 1_I4P), c(3)) ; k1 = min(k0 + 1_I4P, c(3))
+         tx = min(max(fx - real(i0, R8P), 0.0_R8P), 1.0_R8P)
+         ty = min(max(fy - real(j0, R8P), 0.0_R8P), 1.0_R8P)
+         tz = min(max(fz - real(k0, R8P), 0.0_R8P), 1.0_R8P)
+         vals(ip) = (1.0_R8P - tz) * ((1.0_R8P - ty) * ((1.0_R8P - tx) * fv(i0, j0, k0) + tx * fv(i1, j0, k0)) + &
+                                      ty             * ((1.0_R8P - tx) * fv(i0, j1, k0) + tx * fv(i1, j1, k0))) + &
+                    tz             * ((1.0_R8P - ty) * ((1.0_R8P - tx) * fv(i0, j0, k1) + tx * fv(i1, j0, k1)) + &
+                                      ty             * ((1.0_R8P - tx) * fv(i0, j1, k1) + tx * fv(i1, j1, k1)))
+      enddo
+   enddo
+   endsubroutine sample_mesh_points_3d
 
    subroutine load_dsl_mesh(path, mesh, iostat, iomsg)
    character(len=*),              intent(in)  :: path
