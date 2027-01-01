@@ -1564,7 +1564,7 @@ contains
 
    subroutine dispatch_scene_block(statement, iostat, iomsg)
    !< Dispatch a `scene { ... }` declarative 3D rendering block without pulling `foresight_render3d` into module scope.
-   use foresight_render3d, only : run_scene_dsl
+   use foresight_scene_dsl, only : run_scene_dsl
    character(len=*),              intent(in)  :: statement !< Raw statement text.
    integer(I4P),                  intent(out) :: iostat    !< Status code.
    character(len=:), allocatable, intent(out) :: iomsg     !< Error diagnostic.

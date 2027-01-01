@@ -1,36 +1,29 @@
-!< foresight_render3d, headless OpenMP-tiled 3D Z-buffer mesh rasterizer (Blinn-Phong + SSAO + 2x2 SSAA) and scene DSL.
+!< foresight_render3d, headless OpenMP-tiled 3D Z-buffer mesh rasterizer (Blinn-Phong + SSAO + 2x2 SSAA).
 module foresight_render3d
-!< foresight_render3d, headless OpenMP-tiled 3D Z-buffer mesh rasterizer (Blinn-Phong + SSAO + 2x2 SSAA) and scene DSL.
+!< foresight_render3d, headless OpenMP-tiled 3D Z-buffer mesh rasterizer (Blinn-Phong + SSAO + 2x2 SSAA).
 !<
 !< Renders multi-million-triangle CFD scenes (STL bodies, Q-criterion isosurfaces, oblique/ortho slices, 3D streamtubes)
-!< headlessly on CPU to standalone PNG (`png_write`) or `figure_object` panels (`embed_in_figure`) with zero OpenGL/EGL:
+!< headlessly on CPU/GPU to standalone PNG (`png_write`) or `figure_object` panels (`embed_in_figure`) with zero OpenGL/EGL:
 !< - Perspective and orthographic cameras (`camera3d_object`) with view-space near-plane clipping.
 !< - Deterministic 32x32 screen-space tile binning in ascending triangle order (100% bit-identical across 1..N threads).
 !< - Deferred tile rasterization in FP32 (`R4P`) with perspective-correct depth, smooth normals, and colormap LUTs.
 !< - Studio Blinn-Phong lighting (key + fill + rim) + deterministic hemisphere Screen-Space Ambient Occlusion (SSAO).
 !< - Optional 2x2 supersampling anti-aliasing (SSAA).
 !< - Exposes linear view-space depth buffer `zbuf` and camera basis for seamless Z-buffer interop with direct volume
-!<   raycasting (`foresight_volume_render`, step 6.4).
-!< - Declarative `scene { ... }` DSL (`run_scene_dsl`, per #16 decision D4) wired into `foresight_script`.
+!<   raycasting (`foresight_volume_render`).
+!< - Declarative `scene { ... }` DSL lives in sibling module `foresight_scene_dsl`.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use foresight_figure, only : figure_object
-use foresight_format, only : int_str, real_from_decimal
+use foresight_format, only : gnuplot_real
 use foresight_gpu, only : gpu_is_available
-use foresight_io_vtk, only : is_unstructured_vtk, is_vtk_file, read_vtk, read_vtk_unstructured
 use foresight_isosurface, only : isosurface_object
-use foresight_mesh, only : mesh_object
-use foresight_mesh_fields, only : slice_field, slice_oblique_field
 use foresight_mesh_slice, only : mesh_oblique_plane, mesh_plane
-use foresight_mesh_xh5f, only : STEP_LAST, xh5f_object
-use foresight_optical, only : bos_background_pattern, bos_from_deflections, interferogram_filter, schlieren_filter
-use foresight_optical_ray, only : optical_ray_result, optical_ray_spec, optical_raytrace_volume
 use foresight_palette, only : gnuplot_color, palette_object, palette_words
 use foresight_png, only : png_write
-use foresight_render3d_annot, only : axes_box3d_object, draw_scene3d_annotations, scalebar3d_object, triad3d_object
+use foresight_render3d_annot, only : MAX_COLORBARS3D, axes_box3d_object, colorbar3d_object, draw_scene3d_annotations, &
+                                     scalebar3d_object, title3d_object, triad3d_object
 use foresight_render3d_kernels, only : render3d_gpu_cache, render_opaque_gpu, render_translucent_gpu, shade_deferred_gpu
 use foresight_surface, only : surface_object
-use foresight_unstructured, only : unstructured_mesh_object
-use foresight_unstructured_ops, only : slice_oblique_unstructured, slice_unstructured
 use foresight_volume, only : oblique_to_mesh, plane_to_mesh, volume_object
 use foresight_volume_render, only : MAX_VOLUMES, hg_phase, raycast_multivolume_composite, raycast_multivolume_ray, &
                                     raycast_volume_composite, raycast_volume_ray, transfer_function_object, volume_render_item
@@ -41,16 +34,18 @@ use omp_lib, only : omp_get_max_threads
 
 implicit none
 private
+public :: MAX_COLORBARS3D
 public :: axes_box3d_object
-public :: build_scene_dsl
+public :: build_palette_lut
 public :: camera3d_object
+public :: colorbar3d_object
 public :: hg_phase
 public :: material3d_object
 public :: mesh3d_item
 public :: parse_hex_rgb
-public :: run_scene_dsl
 public :: scalebar3d_object
 public :: scene3d_object
+public :: title3d_object
 public :: transfer_function_object
 public :: triad3d_object
 
@@ -143,6 +138,9 @@ type :: scene3d_object
    type(axes_box3d_object)         :: axes_box
    type(triad3d_object)            :: triad
    type(scalebar3d_object)         :: scalebar
+   type(title3d_object)            :: title_hud
+   integer(I4P)                    :: n_colorbars = 0_I4P
+   type(colorbar3d_object)         :: colorbars(MAX_COLORBARS3D)
    ! Last rendered G-buffer (exposed for volume raycaster Z-buffer interop in step 6.4)
    real(R4P),          allocatable :: last_zbuf(:,:)    !< Linear view-space depth `(W, H)` (`Z_INF` on bg).
    real(R4P),          allocatable :: last_rgb(:,:,:)   !< Opaque shaded RGB `(3, W, H)` in `0..1`.
@@ -161,6 +159,10 @@ type :: scene3d_object
       procedure, pass(self) :: set_axes_box       !< Configure 3D bounding-box wireframe axes and automatic ticks.
       procedure, pass(self) :: set_triad          !< Configure corner XYZ orientation triad gizmo.
       procedure, pass(self) :: set_scalebar       !< Configure focal-plane physical scale bar.
+      procedure, pass(self) :: set_title          !< Configure native 3D HUD title banner.
+      procedure, pass(self) :: set_timestamp      !< Configure native 3D physical-time / iteration timestamp pill.
+      procedure, pass(self) :: add_colorbar       !< Add a native 3D scalar colorbar overlay (up to `MAX_COLORBARS3D`).
+      procedure, pass(self) :: clear_colorbars    !< Remove all native 3D colorbars.
       procedure, pass(self) :: add_surface     !< Add an opaque STL `surface_object` mesh.
       procedure, pass(self) :: add_isosurface  !< Add an `isosurface_object` (solid or scalar-colored).
       procedure, pass(self) :: add_plane       !< Add an axis-aligned `mesh_plane` as a colored 3D sheet.
@@ -239,6 +241,9 @@ contains
    self%axes_box = axes_box3d_object()
    self%triad = triad3d_object()
    self%scalebar = scalebar3d_object()
+   self%title_hud = title3d_object()
+   self%n_colorbars = 0_I4P
+   self%colorbars = colorbar3d_object()
    if (allocated(self%meshes)) deallocate(self%meshes)
    if (allocated(self%last_zbuf)) deallocate(self%last_zbuf)
    if (allocated(self%last_rgb)) deallocate(self%last_rgb)
@@ -396,6 +401,118 @@ contains
    if (present(color)) self%scalebar%color = trim(color)
    if (present(font_size)) self%scalebar%font_size = max(font_size, 8.0_R8P)
    endsubroutine set_scalebar
+
+   pure subroutine set_title(self, text, corner, color, font_size, pill, on)
+   !< Configure native 3D HUD title banner.
+   class(scene3d_object), intent(inout)        :: self      !< Scene.
+   character(len=*),      intent(in), optional :: text      !< Title string.
+   character(len=*),      intent(in), optional :: corner    !< `'top-center'`, `'top-left'`, `'top-right'`, `'bottom-center'`.
+   character(len=*),      intent(in), optional :: color     !< Ink color (empty = auto contrast).
+   real(R8P),             intent(in), optional :: font_size !< Font size [px].
+   logical,               intent(in), optional :: pill      !< Translucent backing pill (default `.true.`).
+   logical,               intent(in), optional :: on        !< Enable/disable title.
+
+   if (present(text)) then
+      self%title_hud%text = trim(text)
+      self%title_hud%active = (len_trim(text) > 0)
+   endif
+   if (present(on)) self%title_hud%active = on
+   if (present(corner)) self%title_hud%corner = trim(corner)
+   if (present(color)) self%title_hud%color = trim(color)
+   if (present(font_size)) self%title_hud%font_size = max(font_size, 10.0_R8P)
+   if (present(pill)) self%title_hud%pill = pill
+   endsubroutine set_title
+
+   pure subroutine set_timestamp(self, text, time, unit, corner, color, font_size, pill, on)
+   !< Configure native 3D HUD physical-time / iteration timestamp pill.
+   class(scene3d_object), intent(inout)        :: self      !< Scene.
+   character(len=*),      intent(in), optional :: text      !< Explicit timestamp string (e.g. `'t = 1.25 s'`).
+   real(R8P),             intent(in), optional :: time      !< Numeric physical time formatted automatically as `'t = ...'`.
+   character(len=*),      intent(in), optional :: unit      !< Optional time unit suffix when `time` is passed (e.g. `'s'`).
+   character(len=*),      intent(in), optional :: corner    !< `'top-right'`, `'top-left'`, `'bottom-right'`, `'bottom-left'`.
+   character(len=*),      intent(in), optional :: color     !< Ink color (empty = auto contrast).
+   real(R8P),             intent(in), optional :: font_size !< Font size [px].
+   logical,               intent(in), optional :: pill      !< Translucent backing pill (default `.true.`).
+   logical,               intent(in), optional :: on        !< Enable/disable timestamp.
+
+   if (present(text)) then
+      self%title_hud%timestamp = trim(text)
+      self%title_hud%ts_active = (len_trim(text) > 0)
+   elseif (present(time)) then
+      if (present(unit)) then
+         if (len_trim(unit) > 0) then
+            self%title_hud%timestamp = 't = '//trim(gnuplot_real(time))//' '//trim(unit)
+         else
+            self%title_hud%timestamp = 't = '//trim(gnuplot_real(time))
+         endif
+      else
+         self%title_hud%timestamp = 't = '//trim(gnuplot_real(time))
+      endif
+      self%title_hud%ts_active = .true.
+   endif
+   if (present(on)) self%title_hud%ts_active = on
+   if (present(corner)) self%title_hud%ts_corner = trim(corner)
+   if (present(color)) self%title_hud%ts_color = trim(color)
+   if (present(font_size)) self%title_hud%ts_font_size = max(font_size, 9.0_R8P)
+   if (present(pill)) self%title_hud%ts_pill = pill
+   endsubroutine set_timestamp
+
+   pure subroutine add_colorbar(self, palette, clim, label, position, vertical, color, font_size, length_frac, thickness_px, pill)
+   !< Append a native 3D scalar colorbar overlay (up to `MAX_COLORBARS3D = 4` per scene).
+   class(scene3d_object), intent(inout)        :: self         !< Scene.
+   character(len=*),      intent(in), optional :: palette      !< Named foresight palette (default `'viridis'`).
+   real(R8P),             intent(in), optional :: clim(2)      !< Scalar range `[vmin, vmax]` (default `[0, 1]`).
+   character(len=*),      intent(in), optional :: label        !< Scalar label / unit.
+   character(len=*),      intent(in), optional :: position     !< `'right'`, `'left'`, `'bottom'`, `'top'`, `'bottom-right'`, `'bottom-left'`, `'top-right'`, `'top-left'`.
+   logical,               intent(in), optional :: vertical     !< Explicit orientation (auto-inferred from `position` if omitted).
+   character(len=*),      intent(in), optional :: color        !< Ink color (empty = auto contrast).
+   real(R8P),             intent(in), optional :: font_size    !< Tick & label font size [px].
+   real(R8P),             intent(in), optional :: length_frac  !< Ramp length fraction of canvas height/width.
+   real(R8P),             intent(in), optional :: thickness_px !< Ramp thickness [px].
+   logical,               intent(in), optional :: pill         !< Translucent backing pill (default `.true.`).
+   integer(I4P)                                :: slot
+   character(len=16)                           :: pos_s
+
+   if (self%n_colorbars < MAX_COLORBARS3D) then
+      self%n_colorbars = self%n_colorbars + 1_I4P
+      slot = self%n_colorbars
+   else
+      slot = MAX_COLORBARS3D
+   endif
+   self%colorbars(slot) = colorbar3d_object()
+   self%colorbars(slot)%active = .true.
+   if (present(palette)) then
+      if (len_trim(palette) > 0) self%colorbars(slot)%palette = trim(palette)
+   endif
+   if (present(clim)) then
+      self%colorbars(slot)%vmin = clim(1)
+      self%colorbars(slot)%vmax = clim(2)
+   endif
+   if (present(label)) self%colorbars(slot)%label = trim(label)
+   pos_s = 'right'
+   if (present(position)) then
+      if (len_trim(position) > 0) pos_s = trim(adjustl(position))
+   endif
+   self%colorbars(slot)%position = pos_s
+   if (present(vertical)) then
+      self%colorbars(slot)%vertical = vertical
+   else
+      self%colorbars(slot)%vertical = (trim(pos_s) == 'right' .or. trim(pos_s) == 'left')
+   endif
+   if (present(color)) self%colorbars(slot)%color = trim(color)
+   if (present(font_size)) self%colorbars(slot)%font_size = max(font_size, 9.0_R8P)
+   if (present(length_frac)) self%colorbars(slot)%length_frac = min(max(length_frac, 0.12_R8P), 0.72_R8P)
+   if (present(thickness_px)) self%colorbars(slot)%thickness_px = min(max(thickness_px, 8.0_R8P), 36.0_R8P)
+   if (present(pill)) self%colorbars(slot)%pill = pill
+   endsubroutine add_colorbar
+
+   pure subroutine clear_colorbars(self)
+   !< Remove all native 3D colorbars from `self`.
+   class(scene3d_object), intent(inout) :: self
+
+   self%n_colorbars = 0_I4P
+   self%colorbars = colorbar3d_object()
+   endsubroutine clear_colorbars
 
    pure subroutine set_camera(self, position, focal, up, fov_deg, orthographic, ortho_scale, near_plane, far_plane)
    !< Configure camera position, focal target, up vector, vertical FOV, and projection mode.
@@ -1904,7 +2021,8 @@ contains
       !$omp end parallel do
    endif
 
-   if (self%axes_box%active .or. self%triad%active .or. self%scalebar%active) then
+   if (self%axes_box%active .or. self%triad%active .or. self%scalebar%active .or. &
+       self%title_hud%active .or. self%title_hud%ts_active .or. self%n_colorbars > 0_I4P) then
       sbmin = huge(1.0_R8P) ; sbmax = -huge(1.0_R8P) ; has_bnds = .false.
       do m = 1_I4P, self%n_meshes
          do iv = 1_I4P, self%meshes(m)%n_vertices
@@ -1932,7 +2050,8 @@ contains
       call draw_scene3d_annotations(rgba, w, h, self%camera%position, self%camera%focal, self%camera%right, &
                                     self%camera%cam_up, self%camera%forward, self%camera%fov_deg, &
                                     self%camera%orthographic, self%camera%eff_ortho, self%camera%eff_near, &
-                                    self%background, sbmin, sbmax, self%axes_box, self%triad, self%scalebar)
+                                    self%background, sbmin, sbmax, self%axes_box, self%triad, self%scalebar, &
+                                    title_hud=self%title_hud, n_colorbars=self%n_colorbars, colorbars=self%colorbars)
    endif
 
    if (allocated(self%last_rgb)) deallocate(self%last_rgb)
@@ -2268,669 +2387,7 @@ contains
    enddo
    endsubroutine clip_near_plane
 
-   !--- Declarative `scene { ... }` DSL (Decision D4) ------------------------------------------------------------------
-
-   subroutine run_scene_dsl(body, iostat, iomsg)
-   !< Execute a declarative `scene { ... }` block (or its inner body) and save the rendered PNG(s).
-   character(len=*),              intent(in)  :: body   !< Full `scene { ... }` or inner statements.
-   integer(I4P),                  intent(out) :: iostat !< 0 on success.
-   character(len=:), allocatable, intent(out) :: iomsg  !< Error message.
-   type(scene3d_object)                       :: sc
-   character(len=:), allocatable              :: out_file
-
-   call build_scene_dsl(body, sc, out_file, iostat, iomsg, render_output=.true.)
-   call sc%free()
-   endsubroutine run_scene_dsl
-
-   subroutine build_scene_dsl(body, sc, out_file, iostat, iomsg, render_output)
-   !< Parse a declarative `scene { ... }` block into `sc`, optionally saving on `output` directives.
-   !<
-   !< Supported directives (one per line or `;`-separated; `#` starts a comment):
-   !< - `size W, H`
-   !< - `background '#ffffff'`
-   !< - `ssao on|off [radius R] [strength S]`
-   !< - `ssaa on|off`
-   !< - `camera pos X,Y,Z focal FX,FY,FZ [up UX,UY,UZ] [fov DEG] [ortho [SCALE]]`
-   !< - `surface 'file.stl' [color '#5a5a5a'] [ambient A] [diffuse D] [specular S] [shininess P]`
-   !< - `vtp 'file.vtp' [palette 'viridis'] [clim LO,HI] [color '#hex'] [specular S]`
-   !< - `isosurface mesh 'file' field 'expr' level L [color_field 'cexpr'] [palette 'viridis'] [clim LO,HI] [color '#hex']`
-   !< - `slice mesh 'file' field 'expr' axis x|y|z pos P [palette 'magma'] [clim LO,HI]`
-   !< - `oblique mesh 'file' field 'expr' origin X,Y,Z normal NX,NY,NZ [palette 'magma'] [clim LO,HI]`
-   !< - `boundary mesh 'file' [field 'expr'] [palette 'viridis'] [clim LO,HI] [color '#hex'] [specular S]`
-   !< - `key_light X Y Z` (or `key_light reset`)
-   !< - `volume mesh 'file' field 'expr' [palette 'magma'] [spacing S] [step DS] [cutaway [ANG]] [linear]`
-   !<            `[fp32] [range LO HI] [vol_shadows on|off] [shadow_strength S] [scattering G] [shade on|off]`
-   !< - `optical_raytrace mesh 'file' field 'expr' [origin X Y Z] [dir DX DY DZ] [up UX UY UZ] [width W] [height H]`
-   !<            `[nu NU] [nv NV] [spacing S] [gd K] [ref R0] [step DS] [screen L] [paraxial]`
-   !<            `[mode irradiance|schlieren|interferogram|bos] [palette 'inferno'] [output 'out.png']`
-   !< - `output 'scene.png'`
-   character(len=*),              intent(in)           :: body          !< Full `scene { ... }` or inner statements.
-   type(scene3d_object),          intent(out)          :: sc            !< Populated 3D scene.
-   character(len=:), allocatable, intent(out)          :: out_file      !< Last `output` filename (empty if none).
-   integer(I4P),                  intent(out)          :: iostat        !< 0 on success.
-   character(len=:), allocatable, intent(out)          :: iomsg         !< Error message.
-   logical,                       intent(in), optional :: render_output !< Save on `output` directive (default `.false.`).
-   character(len=:), allocatable              :: inner, line, words(:), kw
-   integer(I4P)                               :: p0, p1, pos, nlen, nw, i, w, h, ax
-   real(R8P)                                  :: cpos(3), cfoc(3), cup(3), fov, oscale, lvl, spos, orig(3), norm(3)
-   real(R8P)                                  :: amb, dif, spc, shi, opac, clim(2), rad, str
-   logical                                    :: ortho, has_clim, has_col, has_pal, has_cfield, rendered, do_render
-   character(len=:), allocatable              :: path, fexpr, cexpr, pal, col
-   type(surface_object)                       :: surf
-   type(isosurface_object)                    :: iso
-   type(mesh_object)                          :: mesh
-   type(unstructured_mesh_object)             :: umesh
-   type(mesh_plane)                           :: mpl
-   type(mesh_oblique_plane)                   :: opl
-   type(volume_object)                        :: dvol
-   type(transfer_function_object)             :: dtf
-   real(R8P)                                  :: vsp, vcut_ang, vsmp, vmlo(3), vmhi(3), vgmax
-   real(R8P)                                  :: vrng(2), vsh_str, vscat_g, kl_dir(3)
-   logical                                    :: vcut, viris, vfp32, vhas_rng, vshad, vdo_shade
-
-   iostat = 0_I4P
-   iomsg = ''
-   out_file = ''
-   do_render = .false.
-   if (present(render_output)) do_render = render_output
-   call sc%init()
-   cpos = sc%camera%position ; cfoc = sc%camera%focal ; cup = sc%camera%up
-   fov = sc%camera%fov_deg ; ortho = .false. ; oscale = 0.0_R8P
-   rendered = .false.
-
-   ! Strip optional outer `scene { ... }`
-   p0 = index(body, '{')
-   p1 = index(body, '}', back=.true.)
-   if (p0 > 0_I4P .and. p1 > p0) then
-      inner = body(p0 + 1_I4P:p1 - 1_I4P)
-   else
-      inner = body
-   endif
-
-   nlen = len(inner)
-   pos = 1_I4P
-   do while (pos <= nlen)
-      call next_dsl_line(inner, pos, line)
-      if (len_trim(line) == 0) cycle
-      call split_dsl_words(line, words, nw)
-      if (nw < 1_I4P) cycle
-      kw = lower_str(words(1))
-
-      select case (kw)
-      case ('size')
-         if (nw < 3_I4P) then
-            iostat = 1_I4P ; iomsg = 'scene: size expects W H' ; return
-         endif
-         w = nint(parse_num(words(2), iostat, iomsg), I4P) ; if (iostat /= 0_I4P) return
-         h = nint(parse_num(words(3), iostat, iomsg), I4P) ; if (iostat /= 0_I4P) return
-         sc%width = max(w, 1_I4P) ; sc%height = max(h, 1_I4P)
-
-      case ('background', 'bg')
-         if (nw < 2_I4P) then
-            iostat = 1_I4P ; iomsg = 'scene: background expects a color' ; return
-         endif
-         sc%background = parse_hex_rgb(words(2))
-
-      case ('ssao')
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('on', 'true', '1')  ; sc%ssao = .true.  ; i = i + 1_I4P
-            case ('off', 'false', '0'); sc%ssao = .false. ; i = i + 1_I4P
-            case ('radius')
-               rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               sc%ssao_radius = real(max(rad, 0.0_R8P), R4P) ; i = i + 2_I4P
-            case ('strength')
-               str = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               sc%ssao_strength = real(min(max(str, 0.0_R8P), 1.0_R8P), R4P) ; i = i + 2_I4P
-            case default ; i = i + 1_I4P
-            endselect
-         enddo
-
-      case ('ssaa')
-         if (nw >= 2_I4P) sc%ssaa = (lower_str(words(2)) == 'on' .or. lower_str(words(2)) == 'true')
-
-      case ('key_light', 'light')
-         if (nw >= 2_I4P) then
-            if (lower_str(words(2)) == 'reset' .or. lower_str(words(2)) == 'default') then
-               call sc%set_key_light(reset=.true.)
-            elseif (nw >= 4_I4P) then
-               kl_dir(1) = parse_num(words(2), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               kl_dir(2) = parse_num(words(3), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               kl_dir(3) = parse_num(words(4), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               call sc%set_key_light(dir=kl_dir)
-            else
-               iostat = 1_I4P ; iomsg = 'scene: key_light expects X Y Z or reset' ; return
-            endif
-         endif
-
-      case ('shadows', 'shadow')
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('on', 'true', '1')   ; sc%shadows = .true.  ; i = i + 1_I4P
-            case ('off', 'false', '0') ; sc%shadows = .false. ; i = i + 1_I4P
-            case ('size', 'res', 'resolution')
-               w = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; if (iostat /= 0_I4P) return
-               call sc%set_shadows(size=w) ; i = i + 2_I4P
-            case ('bias')
-               rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               call sc%set_shadows(bias=rad) ; i = i + 2_I4P
-            case ('strength')
-               str = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               call sc%set_shadows(strength=str) ; i = i + 2_I4P
-            case default ; i = i + 1_I4P
-            endselect
-         enddo
-
-      case ('axes', 'axes_box')
-         sc%axes_box%active = .true.
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('on', 'true', '1')   ; sc%axes_box%active = .true.  ; i = i + 1_I4P
-            case ('off', 'false', '0') ; sc%axes_box%active = .false. ; i = i + 1_I4P
-            case ('xlabel') ; sc%axes_box%xlabel = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('ylabel') ; sc%axes_box%ylabel = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('zlabel') ; sc%axes_box%zlabel = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('color')  ; sc%axes_box%color  = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('font', 'fontsize')
-               rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               sc%axes_box%font_size = max(rad, 8.0_R8P) ; i = i + 2_I4P
-            case ('ticks')
-               sc%axes_box%ticks = (lower_str(words(min(i + 1_I4P, nw))) /= 'off' .and. &
-                                    lower_str(words(min(i + 1_I4P, nw))) /= 'false')
-               i = i + 2_I4P
-            case ('bounds')
-               call parse_vec3(words, i + 1_I4P, nw, vmlo, iostat, iomsg) ; if (iostat /= 0_I4P) return
-               call parse_vec3(words, i + 4_I4P, nw, vmhi, iostat, iomsg) ; if (iostat /= 0_I4P) return
-               call sc%set_axes_box(on=sc%axes_box%active, bmin=vmlo, bmax=vmhi)
-               i = i + 7_I4P
-            case default ; i = i + 1_I4P
-            endselect
-         enddo
-
-      case ('triad')
-         sc%triad%active = .true.
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('on', 'true', '1')   ; sc%triad%active = .true.  ; i = i + 1_I4P
-            case ('off', 'false', '0') ; sc%triad%active = .false. ; i = i + 1_I4P
-            case ('corner', 'at') ; sc%triad%corner = trim(lower_str(words(min(i + 1_I4P, nw)))) ; i = i + 2_I4P
-            case ('size')
-               rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               sc%triad%size_px = max(rad, 16.0_R8P) ; i = i + 2_I4P
-            case default ; i = i + 1_I4P
-            endselect
-         enddo
-
-      case ('scalebar', 'scale_bar')
-         sc%scalebar%active = .true.
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('on', 'true', '1')   ; sc%scalebar%active = .true.  ; i = i + 1_I4P
-            case ('off', 'false', '0') ; sc%scalebar%active = .false. ; i = i + 1_I4P
-            case ('length', 'len')
-               rad = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               sc%scalebar%length = max(rad, 0.0_R8P) ; i = i + 2_I4P
-            case ('unit')   ; sc%scalebar%unit   = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('corner', 'at') ; sc%scalebar%corner = trim(lower_str(words(min(i + 1_I4P, nw)))) ; i = i + 2_I4P
-            case ('color')  ; sc%scalebar%color  = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case default ; i = i + 1_I4P
-            endselect
-         enddo
-
-      case ('camera')
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('pos', 'position')
-               call parse_vec3(words, i + 1_I4P, nw, cpos, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
-            case ('focal', 'target', 'at')
-               call parse_vec3(words, i + 1_I4P, nw, cfoc, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
-            case ('up')
-               call parse_vec3(words, i + 1_I4P, nw, cup, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
-            case ('fov')
-               fov = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 2_I4P
-            case ('ortho', 'orthographic')
-               ortho = .true. ; i = i + 1_I4P
-               if (i <= nw) then
-                  if (is_numeric_word(words(i))) then
-                     oscale = parse_num(words(i), iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 1_I4P
-                  endif
-               endif
-            case default ; i = i + 1_I4P
-            endselect
-         enddo
-         call sc%set_camera(cpos, cfoc, up=cup, fov_deg=fov, orthographic=ortho, ortho_scale=oscale)
-
-      case ('surface', 'stl')
-         if (nw < 2_I4P) then
-            iostat = 1_I4P ; iomsg = 'scene: surface expects STL path' ; return
-         endif
-         path = trim(words(2))
-         col = '#5a5a5a' ; amb = 0.28_R8P ; dif = 0.68_R8P ; spc = 0.35_R8P ; shi = 32.0_R8P ; opac = 1.0_R8P
-         i = 3_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('ambient')          ; amb = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('diffuse')          ; dif = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('shininess')        ; shi = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case default ; i = i + 1_I4P
-            endselect
-            if (iostat /= 0_I4P) return
-         enddo
-         call surf%load(path, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         call sc%add_surface(surf, color=col, ambient=amb, diffuse=dif, specular=spc, shininess=shi, opacity=opac)
-
-      case ('vtp')
-         if (nw < 2_I4P) then
-            iostat = 1_I4P ; iomsg = 'scene: vtp expects .vtp path' ; return
-         endif
-         path = trim(words(2))
-         has_col = .false. ; has_pal = .false. ; has_clim = .false.
-         col = '#4c78a8' ; pal = 'viridis' ; spc = 0.25_R8P ; opac = 1.0_R8P ; clim = [0.0_R8P, 1.0_R8P]
-         i = 3_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
-            case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
-            case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('clim')
-               clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               has_clim = .true. ; i = i + 3_I4P
-            case default ; i = i + 1_I4P
-            endselect
-            if (iostat /= 0_I4P) return
-         enddo
-         call iso%read_vtp(path, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
-
-      case ('isosurface', 'iso')
-         path = '' ; fexpr = '' ; cexpr = '' ; lvl = 0.0_R8P
-         has_col = .false. ; has_pal = .false. ; has_clim = .false. ; has_cfield = .false.
-         col = '#4c78a8' ; pal = 'viridis' ; spc = 0.25_R8P ; opac = 1.0_R8P ; clim = [0.0_R8P, 1.0_R8P]
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('mesh')             ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('field')            ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('level')            ; lvl = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('color_field')      ; cexpr = trim(words(min(i + 1_I4P, nw))) ; has_cfield = .true. ; i = i + 2_I4P
-            case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
-            case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
-            case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('clim')
-               clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               has_clim = .true. ; i = i + 3_I4P
-            case default ; i = i + 1_I4P
-            endselect
-            if (iostat /= 0_I4P) return
-         enddo
-         if (is_unstructured_vtk(path)) then
-            call read_vtk_unstructured(path, umesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-            if (has_cfield) then
-               call iso%extract_unstructured(umesh, fexpr, lvl, iostat, iomsg, color_expr=cexpr)
-            else
-               call iso%extract_unstructured(umesh, fexpr, lvl, iostat, iomsg)
-            endif
-         else
-            call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-            if (has_cfield) then
-               call iso%extract_mesh(mesh, fexpr, lvl, iostat, iomsg, color_expr=cexpr)
-            else
-               call iso%extract_mesh(mesh, fexpr, lvl, iostat, iomsg)
-            endif
-         endif
-         if (iostat /= 0_I4P) return
-         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
-
-      case ('boundary')
-         path = '' ; fexpr = ''
-         has_col = .false. ; has_pal = .false. ; has_clim = .false. ; has_cfield = .false.
-         col = '#5a5a5a' ; pal = 'viridis' ; spc = 0.25_R8P ; opac = 1.0_R8P ; clim = [0.0_R8P, 1.0_R8P]
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('mesh')             ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('field')            ; fexpr = trim(words(min(i + 1_I4P, nw))) ; has_cfield = .true. ; i = i + 2_I4P
-            case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; has_pal = .true. ; i = i + 2_I4P
-            case ('color')            ; col = trim(words(min(i + 1_I4P, nw))) ; has_col = .true. ; i = i + 2_I4P
-            case ('specular')         ; spc = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('clim')
-               clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               has_clim = .true. ; i = i + 3_I4P
-            case default ; i = i + 1_I4P
-            endselect
-            if (iostat /= 0_I4P) return
-         enddo
-         if (len_trim(path) == 0) then
-            iostat = 1_I4P ; iomsg = 'scene: boundary expects mesh path' ; return
-         endif
-         call read_vtk_unstructured(path, umesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         if (has_cfield) then
-            call iso%extract_boundary(umesh, iostat, iomsg, expr=fexpr)
-         else
-            call iso%extract_boundary(umesh, iostat, iomsg)
-         endif
-         if (iostat /= 0_I4P) return
-         call add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
-
-      case ('slice')
-         path = '' ; fexpr = '' ; ax = 3_I4P ; spos = 0.0_R8P ; pal = 'magma' ; has_clim = .false. ; opac = 1.0_R8P
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('mesh')    ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('field')   ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('axis')
-               select case (lower_str(words(min(i + 1_I4P, nw))))
-               case ('x', '1') ; ax = 1_I4P
-               case ('y', '2') ; ax = 2_I4P
-               case default    ; ax = 3_I4P
-               endselect
-               i = i + 2_I4P
-            case ('pos', 'at')        ; spos = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('clim')
-               clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               has_clim = .true. ; i = i + 3_I4P
-            case default ; i = i + 1_I4P
-            endselect
-            if (iostat /= 0_I4P) return
-         enddo
-         if (is_unstructured_vtk(path)) then
-            call read_vtk_unstructured(path, umesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-            call slice_unstructured(umesh, fexpr, mpl, normal=ax, position=spos, iostat=iostat, iomsg=iomsg)
-         else
-            call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-            call slice_field(mesh, fexpr, mpl, normal=ax, position=spos, iostat=iostat, iomsg=iomsg)
-         endif
-         if (iostat /= 0_I4P) return
-         if (has_clim) then
-            call sc%add_plane(mpl, palette=pal, clim=clim, opacity=opac)
-         else
-            call sc%add_plane(mpl, palette=pal, opacity=opac)
-         endif
-
-      case ('oblique')
-         path = '' ; fexpr = '' ; orig = 0.0_R8P ; norm = [0.0_R8P, 0.0_R8P, 1.0_R8P] ; pal = 'magma'
-         has_clim = .false. ; opac = 1.0_R8P
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('mesh')    ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('field')   ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('origin')
-               call parse_vec3(words, i + 1_I4P, nw, orig, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
-            case ('normal')
-               call parse_vec3(words, i + 1_I4P, nw, norm, iostat, iomsg) ; if (iostat /= 0_I4P) return ; i = i + 4_I4P
-            case ('palette')          ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('opacity', 'alpha') ; opac = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('clim')
-               clim(1) = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               clim(2) = parse_num(words(min(i + 2_I4P, nw)), iostat, iomsg) ; if (iostat /= 0_I4P) return
-               has_clim = .true. ; i = i + 3_I4P
-            case default ; i = i + 1_I4P
-            endselect
-            if (iostat /= 0_I4P) return
-         enddo
-         if (is_unstructured_vtk(path)) then
-            call read_vtk_unstructured(path, umesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-            call slice_oblique_unstructured(umesh, fexpr, opl, origin=orig, normal=norm, iostat=iostat, iomsg=iomsg)
-         else
-            call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-            call slice_oblique_field(mesh, fexpr, orig, norm, opl, iostat, iomsg)
-         endif
-         if (iostat /= 0_I4P) return
-         if (has_clim) then
-            call sc%add_oblique(opl, palette=pal, clim=clim, opacity=opac)
-         else
-            call sc%add_oblique(opl, palette=pal, opacity=opac)
-         endif
-
-      case ('output', 'save')
-         if (nw < 2_I4P) then
-            iostat = 1_I4P ; iomsg = 'scene: output expects a PNG filename' ; return
-         endif
-         out_file = trim(words(2))
-         if (do_render) then
-            call sc%save(out_file, iostat, iomsg)
-            if (iostat /= 0_I4P) return
-         endif
-         rendered = .true.
-
-      case ('volume')
-         path = '' ; fexpr = '' ; pal = 'magma' ; vsp = 0.0_R8P ; vsmp = 0.5_R8P ; vcut = .false. ; vcut_ang = 90.0_R8P
-         viris = .true. ; vfp32 = .false. ; vhas_rng = .false. ; vrng = [0.0_R8P, 1.0_R8P]
-         vshad = .false. ; vsh_str = 0.75_R8P ; vscat_g = 0.0_R8P ; vdo_shade = .true.
-         i = 2_I4P
-         do while (i <= nw)
-            select case (lower_str(words(i)))
-            case ('mesh')     ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('field')    ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('palette')  ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-            case ('spacing')  ; vsp = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('step')     ; vsmp = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('cutaway')
-               vcut = .true. ; i = i + 1_I4P
-               if (i <= nw) then
-                  if (is_numeric_word(words(i))) then
-                     vcut_ang = parse_num(words(i), iostat, iomsg) ; i = i + 1_I4P
-                  endif
-               endif
-            case ('linear')   ; viris = .false. ; i = i + 1_I4P
-            case ('fp32')     ; vfp32 = .true. ; i = i + 1_I4P
-            case ('range')
-               if (i + 2_I4P <= nw) then
-                  vrng(1) = parse_num(words(i + 1_I4P), iostat, iomsg) ; if (iostat /= 0_I4P) return
-                  vrng(2) = parse_num(words(i + 2_I4P), iostat, iomsg) ; if (iostat /= 0_I4P) return
-                  vhas_rng = .true. ; vfp32 = .true. ; i = i + 3_I4P
-               else
-                  iostat = 1_I4P ; iomsg = 'scene: volume range expects LO HI' ; return
-               endif
-            case ('vol_shadows', 'vol_shadow')
-               vshad = .true. ; i = i + 1_I4P
-               if (i <= nw) then
-                  select case (lower_str(words(i)))
-                  case ('on', 'true', '1')   ; vshad = .true.  ; i = i + 1_I4P
-                  case ('off', 'false', '0') ; vshad = .false. ; i = i + 1_I4P
-                  endselect
-               endif
-            case ('shadow_strength')
-               vsh_str = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('scattering', 'scattering_g')
-               vscat_g = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-            case ('shade')
-               i = i + 1_I4P
-               if (i <= nw) then
-                  select case (lower_str(words(i)))
-                  case ('on', 'true', '1')   ; vdo_shade = .true.  ; i = i + 1_I4P
-                  case ('off', 'false', '0') ; vdo_shade = .false. ; i = i + 1_I4P
-                  endselect
-               endif
-            case default ; i = i + 1_I4P
-            endselect
-            if (iostat /= 0_I4P) return
-         enddo
-         call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-         call mesh%bounds(vmlo, vmhi)
-         if (vsp <= 0.0_R8P) vsp = maxval(vmhi - vmlo) / 64.0_R8P
-         call dvol%pool_mesh(mesh, fexpr, vmlo, vmhi, [vsp, vsp, vsp], iostat, iomsg, mode='max')
-         if (iostat /= 0_I4P) return
-         if (.not. vfp32) then
-            vgmax = dvol%percentile(99.8_R8P, positive_only=.true.)
-            call dvol%to_u8(max(vgmax, 1.0e-12_R8P), k_log=20.0_R8P)
-         endif
-         if (viris) then
-            call dtf%set_iris_shock_preset(palette=pal)
-         else
-            call dtf%init(palette=pal, unit_distance=0.25_R8P)
-            call dtf%set_piecewise([0.0_R8P, 0.2_R8P, 1.0_R8P], [0.0_R8P, 0.05_R8P, 0.6_R8P])
-         endif
-         if (vhas_rng) then
-            call sc%add_volume(dvol, dtf, sample_step=vsmp, shade=vdo_shade, cutaway=vcut, cutaway_angle=vcut_ang, &
-                               cutaway_bow_only=.false., use_fp32=.true., v_range=vrng, vol_shadows=vshad, &
-                               vol_shadow_strength=vsh_str, scattering_g=vscat_g)
-         else
-            call sc%add_volume(dvol, dtf, sample_step=vsmp, shade=vdo_shade, cutaway=vcut, cutaway_angle=vcut_ang, &
-                               cutaway_bow_only=.false., use_fp32=vfp32, vol_shadows=vshad, &
-                               vol_shadow_strength=vsh_str, scattering_g=vscat_g)
-         endif
-
-      case ('optical_raytrace', 'optical_ray')
-         block
-            type(optical_ray_spec)        :: osp
-            type(optical_ray_result)      :: ores
-            character(len=:), allocatable :: omode, oout
-            real(R8P), allocatable        :: img_o(:,:), bg_o(:,:), sc_o(:,:)
-            integer(I4P), allocatable     :: rgba_o(:,:,:)
-            real(R4P)                     :: lut_o(3, 0:255)
-            real(R8P)                     :: vmin_o, vmax_o, val_o, du_o, dv_o, l_stand
-            integer(I4P)                  :: px, py, idx_c
-            path = '' ; fexpr = '' ; pal = 'inferno' ; omode = 'irradiance' ; oout = '' ; vsp = 0.0_R8P
-            l_stand = 1.0_R8P
-            i = 2_I4P
-            do while (i <= nw)
-               select case (lower_str(words(i)))
-               case ('mesh')     ; path = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-               case ('field')    ; fexpr = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-               case ('palette')  ; pal = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-               case ('mode')     ; omode = lower_str(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-               case ('output')   ; oout = trim(words(min(i + 1_I4P, nw))) ; i = i + 2_I4P
-               case ('spacing')  ; vsp = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-               case ('origin')
-                  call parse_vec3(words, i + 1_I4P, nw, osp%origin, iostat, iomsg) ; i = i + 4_I4P
-               case ('dir', 'view_dir')
-                  call parse_vec3(words, i + 1_I4P, nw, osp%view_dir, iostat, iomsg) ; i = i + 4_I4P
-               case ('up')
-                  call parse_vec3(words, i + 1_I4P, nw, osp%up, iostat, iomsg) ; i = i + 4_I4P
-               case ('width')    ; osp%width = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-               case ('height')   ; osp%height = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-               case ('nu')       ; osp%nu = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; i = i + 2_I4P
-               case ('nv')       ; osp%nv = nint(parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg), I4P) ; i = i + 2_I4P
-               case ('gd', 'k')  ; osp%gladstone_dale = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-               case ('ref')      ; osp%rho_ref = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-               case ('step')     ; osp%step_scale = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-               case ('screen')   ; osp%screen_distance = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-               case ('standoff') ; l_stand = parse_num(words(min(i + 1_I4P, nw)), iostat, iomsg) ; i = i + 2_I4P
-               case ('paraxial') ; osp%paraxial = .true. ; i = i + 1_I4P
-               case default      ; i = i + 1_I4P
-               endselect
-               if (iostat /= 0_I4P) return
-            enddo
-            call load_dsl_mesh(path, mesh, iostat, iomsg) ; if (iostat /= 0_I4P) return
-            call mesh%bounds(vmlo, vmhi)
-            if (vsp <= 0.0_R8P) vsp = maxval(vmhi - vmlo) / 64.0_R8P
-            call dvol%pool_mesh(mesh, fexpr, vmlo, vmhi, [vsp, vsp, vsp], iostat, iomsg, mode='avg')
-            if (iostat /= 0_I4P) return
-            call optical_raytrace_volume(dvol, osp, ores, iostat, iomsg)
-            if (iostat /= 0_I4P) return
-            if (do_render .and. len_trim(oout) > 0) then
-               select case (trim(omode))
-               case ('schlieren')
-                  call schlieren_filter(hypot(ores%eps_u, ores%eps_v), img_o, &
-                                        exp_map=.true., gain=5.0_R8P, invert=.true.)
-                  vmin_o = 0.0_R8P ; vmax_o = 1.0_R8P
-               case ('interferogram')
-                  vmin_o = max(maxval(abs(ores%opl)) / 8.0_R8P, 1.0e-8_R8P)
-                  call interferogram_filter(ores%opl, vmin_o, 0.0_R8P, img_o)
-                  vmin_o = 0.0_R8P ; vmax_o = 1.0_R8P
-               case ('bos')
-                  du_o = osp%width / real(max(osp%nu, 1_I4P), R8P)
-                  dv_o = osp%height / real(max(osp%nv, 1_I4P), R8P)
-                  call bos_background_pattern(osp%nu, osp%nv, bg_o)
-                  call bos_from_deflections(ores%eps_u, ores%eps_v, l_stand, du_o, dv_o, bg_o, sc_o)
-                  img_o = sc_o ; vmin_o = 0.0_R8P ; vmax_o = 1.0_R8P
-               case default ! 'irradiance'
-                  img_o = ores%irradiance
-                  vmin_o = 0.0_R8P ; vmax_o = max(3.0_R8P, maxval(img_o))
-               endselect
-               call build_palette_lut(trim(pal), lut_o)
-               allocate(rgba_o(4, osp%nu, osp%nv))
-               do py = 1_I4P, osp%nv
-                  do px = 1_I4P, osp%nu
-                     val_o = (img_o(px, osp%nv - py + 1_I4P) - vmin_o) / max(vmax_o - vmin_o, 1.0e-30_R8P)
-                     idx_c = min(max(nint(255.0_R8P * val_o, I4P), 0_I4P), 255_I4P)
-                     rgba_o(1, px, py) = nint(255.0_R4P * lut_o(1, idx_c), I4P)
-                     rgba_o(2, px, py) = nint(255.0_R4P * lut_o(2, idx_c), I4P)
-                     rgba_o(3, px, py) = nint(255.0_R4P * lut_o(3, idx_c), I4P)
-                     rgba_o(4, px, py) = 255_I4P
-                  enddo
-               enddo
-               call png_write(trim(oout), rgba_o, iostat=iostat, iomsg=iomsg)
-               if (iostat /= 0_I4P) return
-               out_file = trim(oout) ; rendered = .true.
-            endif
-            call ores%free()
-         endblock
-
-      case default
-         iostat = 1_I4P ; iomsg = 'scene: unknown directive "'//trim(words(1))//'"' ; return
-      endselect
-   enddo
-   if (do_render .and. .not. rendered) then
-      iostat = 1_I4P ; iomsg = 'scene: missing "output" directive'
-   endif
-   endsubroutine build_scene_dsl
-
    !--- Internal Helpers -----------------------------------------------------------------------------------------------
-
-   subroutine add_iso_opt(sc, iso, has_col, col, has_pal, pal, has_clim, clim, spc, opac)
-   type(scene3d_object),    intent(inout) :: sc
-   type(isosurface_object), intent(in)    :: iso
-   logical,                 intent(in)    :: has_col, has_pal, has_clim
-   character(len=*),        intent(in)    :: col, pal
-   real(R8P),               intent(in)    :: clim(2), spc, opac
-
-   if (has_pal .and. has_clim) then
-      call sc%add_isosurface(iso, palette=pal, clim=clim, specular=spc, opacity=opac)
-   elseif (has_pal) then
-      call sc%add_isosurface(iso, palette=pal, specular=spc, opacity=opac)
-   elseif (has_col) then
-      call sc%add_isosurface(iso, color=col, specular=spc, opacity=opac)
-   elseif (has_clim) then
-      call sc%add_isosurface(iso, clim=clim, specular=spc, opacity=opac)
-   else
-      call sc%add_isosurface(iso, specular=spc, opacity=opac)
-   endif
-   endsubroutine add_iso_opt
-
-   subroutine load_dsl_mesh(path, mesh, iostat, iomsg)
-   character(len=*),              intent(in)  :: path
-   type(mesh_object),             intent(out) :: mesh
-   integer(I4P),                  intent(out) :: iostat
-   character(len=:), allocatable, intent(out) :: iomsg
-   type(xh5f_object)                          :: xh
-   integer(I4P), allocatable                  :: fids(:)
-   logical,      allocatable                  :: blks(:)
-   integer(I4P)                               :: k
-
-   if (is_vtk_file(path)) then
-      call read_vtk(path, mesh, iostat, iomsg)
-   else
-      call xh%open(path, mesh, iostat=iostat, iomsg=iomsg)
-      if (iostat == 0_I4P .and. allocated(mesh%field_names) .and. allocated(mesh%blocks)) then
-         allocate(fids(size(mesh%field_names)), blks(size(mesh%blocks)))
-         fids = [(k, k = 1_I4P, size(mesh%field_names, kind=I4P))]
-         blks = .true.
-         call xh%load(mesh, fids, blks, iostat, iomsg)
-      endif
-   endif
-   endsubroutine load_dsl_mesh
 
    subroutine push_mesh(self, item)
    type(scene3d_object), intent(inout) :: self
@@ -3047,155 +2504,4 @@ contains
    c = [a(2)*b(3) - a(3)*b(2), a(3)*b(1) - a(1)*b(3), a(1)*b(2) - a(2)*b(1)]
    endfunction cross3_r8
 
-   subroutine next_dsl_line(text, pos, line)
-   character(len=*),              intent(in)    :: text
-   integer(I4P),                  intent(inout) :: pos
-   character(len=:), allocatable, intent(out)   :: line
-   integer(I4P)                                 :: n, start, i
-   character(len=1)                             :: q, ch
-
-   n = len(text) ; start = pos ; q = ' '
-   do i = pos, n
-      ch = text(i:i)
-      if (q /= ' ') then
-         if (ch == q) q = ' '
-      else
-         if (ch == '"' .or. ch == "'") then
-            q = ch
-         elseif (ch == new_line('a') .or. ch == ';') then
-            line = strip_dsl_comment(text(start:i - 1_I4P))
-            pos = i + 1_I4P
-            return
-         endif
-      endif
-   enddo
-   line = strip_dsl_comment(text(start:n))
-   pos = n + 1_I4P
-   endsubroutine next_dsl_line
-
-   pure function strip_dsl_comment(s) result(out_s)
-   character(len=*), intent(in)  :: s
-   character(len=:), allocatable :: out_s
-   integer(I4P)                  :: i, n
-   character(len=1)              :: q, ch
-
-   n = len(s) ; q = ' '
-   do i = 1_I4P, n
-      ch = s(i:i)
-      if (q /= ' ') then
-         if (ch == q) q = ' '
-      else
-         if (ch == '"' .or. ch == "'") then
-            q = ch
-         elseif (ch == '#') then
-            out_s = trim(adjustl(s(1:i - 1_I4P)))
-            return
-         endif
-      endif
-   enddo
-   out_s = trim(adjustl(s))
-   endfunction strip_dsl_comment
-
-   subroutine split_dsl_words(line, words, nw)
-   character(len=*),              intent(in)  :: line
-   character(len=:), allocatable, intent(out) :: words(:)
-   integer(I4P),                  intent(out) :: nw
-   character(len=256)                         :: buf(64)
-   integer(I4P)                               :: i, n, s, e
-   character(len=1)                           :: q, ch
-
-   nw = 0_I4P ; n = len_trim(line) ; i = 1_I4P
-   do while (i <= n .and. nw < 64_I4P)
-      do while (i <= n)
-         ch = line(i:i)
-         if (ch /= ' ' .and. ch /= char(9) .and. ch /= ',') exit
-         i = i + 1_I4P
-      enddo
-      if (i > n) exit
-      ch = line(i:i)
-      if (ch == '"' .or. ch == "'") then
-         q = ch ; i = i + 1_I4P ; s = i
-         do while (i <= n)
-            if (line(i:i) == q) exit
-            i = i + 1_I4P
-         enddo
-         e = i - 1_I4P
-         if (i <= n) i = i + 1_I4P
-      else
-         s = i
-         do while (i <= n)
-            ch = line(i:i)
-            if (ch == ' ' .or. ch == char(9) .or. ch == ',') exit
-            i = i + 1_I4P
-         enddo
-         e = i - 1_I4P
-      endif
-      nw = nw + 1_I4P
-      if (e >= s) then
-         buf(nw) = line(s:min(e, s + 255_I4P))
-      else
-         buf(nw) = ''
-      endif
-   enddo
-   allocate(character(len=256) :: words(max(nw, 1_I4P)))
-   do i = 1_I4P, nw
-      words(i) = buf(i)
-   enddo
-   endsubroutine split_dsl_words
-
-   pure function lower_str(s) result(r)
-   character(len=*), intent(in)  :: s
-   character(len=:), allocatable :: r
-   integer(I4P)                  :: i, n, c
-
-   n = len_trim(s)
-   allocate(character(len=n) :: r)
-   do i = 1_I4P, n
-      c = iachar(s(i:i))
-      if (c >= iachar('A') .and. c <= iachar('Z')) c = c + 32_I4P
-      r(i:i) = achar(c)
-   enddo
-   endfunction lower_str
-
-   pure function is_numeric_word(w) result(yes)
-   character(len=*), intent(in) :: w
-   logical                      :: yes
-   real(R8P)                    :: v
-   integer(I4P)                 :: ios
-
-   yes = .false.
-   if (len_trim(w) == 0) return
-   read(w, *, iostat=ios) v
-   yes = (ios == 0_I4P)
-   endfunction is_numeric_word
-
-   function parse_num(w, iostat, iomsg) result(v)
-   character(len=*),              intent(in)  :: w
-   integer(I4P),                  intent(out) :: iostat
-   character(len=:), allocatable, intent(out) :: iomsg
-   real(R8P)                                  :: v
-   integer(I4P)                               :: ios
-
-   iostat = 0_I4P ; iomsg = '' ; v = 0.0_R8P
-   read(w, *, iostat=ios) v
-   if (ios /= 0_I4P) then
-      iostat = 1_I4P ; iomsg = 'scene: expected number, got "'//trim(w)//'"'
-   endif
-   endfunction parse_num
-
-   subroutine parse_vec3(words, i0, nw, vec, iostat, iomsg)
-   character(len=*),              intent(in)  :: words(:)
-   integer(I4P),                  intent(in)  :: i0, nw
-   real(R8P),                     intent(out) :: vec(3)
-   integer(I4P),                  intent(out) :: iostat
-   character(len=:), allocatable, intent(out) :: iomsg
-
-   iostat = 0_I4P ; iomsg = '' ; vec = 0.0_R8P
-   if (i0 + 2_I4P > nw) then
-      iostat = 1_I4P ; iomsg = 'scene: expected 3 coordinates' ; return
-   endif
-   vec(1) = parse_num(words(i0), iostat, iomsg) ; if (iostat /= 0_I4P) return
-   vec(2) = parse_num(words(i0 + 1_I4P), iostat, iomsg) ; if (iostat /= 0_I4P) return
-   vec(3) = parse_num(words(i0 + 2_I4P), iostat, iomsg)
-   endsubroutine parse_vec3
 endmodule foresight_render3d

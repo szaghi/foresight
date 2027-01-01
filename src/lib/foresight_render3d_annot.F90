@@ -1,6 +1,6 @@
-!< foresight_render3d_annot, 3D scene annotations: bounding-box axes + ticks, XYZ triad gizmo, and physical scale bar.
+!< foresight_render3d_annot, 3D scene annotations: bounding-box axes + ticks, XYZ triad gizmo, scale bar, title/timestamp, and colorbars.
 module foresight_render3d_annot
-!< foresight_render3d_annot, 3D scene annotations: bounding-box axes + ticks, XYZ triad gizmo, and physical scale bar.
+!< foresight_render3d_annot, 3D scene annotations: bounding-box axes + ticks, XYZ triad gizmo, scale bar, title/timestamp, and colorbars.
 !<
 !< Composites crisp vector-quality overlays directly onto `scene3d_object`'s rendered `rgba(4, w, h)` framebuffer using
 !< `backend_png`'s anti-aliased SDF capsule strokes, 4x4 SSAA polygons, and compiled-in vector font/TeX-math outlines
@@ -11,19 +11,27 @@ module foresight_render3d_annot
 !<   bold labels.
 !< - `scalebar3d_object`: physical-length scale bar calibrated at the camera focal plane (perspective or orthographic)
 !<   with automatic nice rounding (`1, 2, 5 x 10^k`), end-caps, translucent backing pill, and unit label.
+!< - `title3d_object`: publication title banner and/or physical-time / iteration timestamp HUD pill.
+!< - `colorbar3d_object`: up to `MAX_COLORBARS3D = 4` vertical or horizontal scalar colorbar pills with named foresight
+!<   palettes, automatic `linear_ticks`, border, and bold label.
 use foresight_backend_png, only : backend_png
 use foresight_format, only : gnuplot_real
+use foresight_palette, only : palette_object, palette_words
 use foresight_ticks, only : linear_ticks, tick_object
 use penf, only : I4P, R4P, R8P
 
 implicit none
 private
+public :: MAX_COLORBARS3D
 public :: axes_box3d_object
+public :: colorbar3d_object
 public :: draw_scene3d_annotations
 public :: scalebar3d_object
+public :: title3d_object
 public :: triad3d_object
 
-real(R8P), parameter :: PI_R8 = acos(-1.0_R8P)
+integer(I4P), parameter :: MAX_COLORBARS3D = 4_I4P
+real(R8P),    parameter :: PI_R8 = acos(-1.0_R8P)
 
 type :: axes_box3d_object
    !< 3D bounding-box wireframe axes with automatic ticks and labels.
@@ -59,32 +67,75 @@ type :: scalebar3d_object
    real(R8P)         :: font_size = 13.0_R8P       !< Label font size [px].
 endtype scalebar3d_object
 
+type :: title3d_object
+   !< Native 3D title banner and/or physical-time / iteration timestamp HUD pill.
+   logical            :: active       = .false.      !< Draw title text if `.true.` and non-empty.
+   character(len=160) :: text         = ''           !< Main title text.
+   character(len=16)  :: corner       = 'top-center' !< `'top-center'`, `'top-left'`, `'top-right'`, `'bottom-center'`.
+   character(len=24)  :: color        = ''           !< Title ink color (empty = auto contrast).
+   real(R8P)          :: font_size    = 18.0_R8P     !< Title font size [px].
+   logical            :: pill         = .true.       !< Draw translucent backing pill behind title.
+   logical            :: ts_active    = .false.      !< Draw timestamp pill if `.true.` and non-empty.
+   character(len=80)  :: timestamp    = ''           !< Timestamp / iteration readout string.
+   character(len=16)  :: ts_corner    = 'top-right'  !< `'top-right'`, `'top-left'`, `'bottom-right'`, `'bottom-left'`.
+   character(len=24)  :: ts_color     = ''           !< Timestamp ink color (empty = auto contrast).
+   real(R8P)          :: ts_font_size = 13.0_R8P     !< Timestamp font size [px].
+   logical            :: ts_pill      = .true.       !< Draw translucent backing pill behind timestamp.
+endtype title3d_object
+
+type :: colorbar3d_object
+   !< Native 3D scalar colorbar overlay with named foresight palette and automatic ticks.
+   logical           :: active       = .false.   !< Draw this colorbar if `.true.`.
+   character(len=32) :: palette      = 'viridis' !< Named foresight colormap.
+   real(R8P)         :: vmin         = 0.0_R8P   !< Lower scalar limit.
+   real(R8P)         :: vmax         = 1.0_R8P   !< Upper scalar limit.
+   character(len=80) :: label        = ''        !< Scalar field label / unit.
+   character(len=16) :: position     = 'right'   !< `'right'`, `'left'`, `'bottom'`, `'top'`, `'bottom-right'`, `'bottom-left'`, `'top-right'`, `'top-left'`.
+   logical           :: vertical     = .true.    !< Vertical ramp if `.true.`, horizontal if `.false.`.
+   character(len=24) :: color        = ''        !< Ink color (empty = auto contrast).
+   real(R8P)         :: font_size    = 12.0_R8P  !< Tick & label font size [px].
+   real(R8P)         :: length_frac  = 0.34_R8P  !< Ramp length fraction of image height (vertical) or width (horizontal).
+   real(R8P)         :: thickness_px = 16.0_R8P  !< Ramp bar thickness [px].
+   logical           :: pill         = .true.    !< Draw translucent backing pill behind colorbar.
+endtype colorbar3d_object
+
 contains
    subroutine draw_scene3d_annotations(rgba, w, h, cam_pos, cam_focal, cam_right, cam_up, cam_fwd, fov_deg, ortho, &
-                                       eff_ortho, eff_near, bg_rgb, scene_bmin, scene_bmax, axes_box, triad, scalebar)
-   !< Composite enabled 3D annotations (bounding-box axes, triad gizmo, scale bar) onto `rgba(4, w, h)`.
-   integer(I4P), allocatable, intent(inout) :: rgba(:,:,:)      !< Framebuffer `(4, w, h)` (`0..255`).
-   integer(I4P),              intent(in)    :: w, h             !< Framebuffer dimensions [px].
-   real(R8P),                 intent(in)    :: cam_pos(3)       !< Camera position.
-   real(R8P),                 intent(in)    :: cam_focal(3)     !< Camera focal point.
-   real(R8P),                 intent(in)    :: cam_right(3)     !< Camera right basis vector.
-   real(R8P),                 intent(in)    :: cam_up(3)        !< Camera up basis vector.
-   real(R8P),                 intent(in)    :: cam_fwd(3)       !< Camera forward basis vector.
-   real(R8P),                 intent(in)    :: fov_deg          !< Vertical FOV [deg].
-   logical,                   intent(in)    :: ortho            !< Orthographic projection flag.
-   real(R8P),                 intent(in)    :: eff_ortho        !< Effective orthographic half-height.
-   real(R8P),                 intent(in)    :: eff_near         !< Effective near clip plane.
-   real(R4P),                 intent(in)    :: bg_rgb(3)        !< Background RGB (`0..1`) for contrast choice.
-   real(R8P),                 intent(in)    :: scene_bmin(3)    !< Scene geometry AABB minimum.
-   real(R8P),                 intent(in)    :: scene_bmax(3)    !< Scene geometry AABB maximum.
-   type(axes_box3d_object),   intent(in)    :: axes_box         !< Bounding-box axes settings.
-   type(triad3d_object),      intent(in)    :: triad            !< Orientation triad settings.
-   type(scalebar3d_object),   intent(in)    :: scalebar         !< Physical scale bar settings.
-   type(backend_png)                        :: dev              !< Pure-Fortran AA line/glyph rasterizer.
-   logical                                  :: dark_bg          !< True when background luminance < 0.45.
-   character(len=24)                        :: fg_def, dim_col, pill_bg, pill_bd !< Auto-contrasted palette.
+                                       eff_ortho, eff_near, bg_rgb, scene_bmin, scene_bmax, axes_box, triad, scalebar, &
+                                       title_hud, n_colorbars, colorbars)
+   !< Composite enabled 3D annotations (axes, triad, scale bar, title/timestamp, colorbars) onto `rgba(4, w, h)`.
+   integer(I4P), allocatable, intent(inout)        :: rgba(:,:,:)      !< Framebuffer `(4, w, h)` (`0..255`).
+   integer(I4P),              intent(in)           :: w, h             !< Framebuffer dimensions [px].
+   real(R8P),                 intent(in)           :: cam_pos(3)       !< Camera position.
+   real(R8P),                 intent(in)           :: cam_focal(3)     !< Camera focal point.
+   real(R8P),                 intent(in)           :: cam_right(3)     !< Camera right basis vector.
+   real(R8P),                 intent(in)           :: cam_up(3)        !< Camera up basis vector.
+   real(R8P),                 intent(in)           :: cam_fwd(3)       !< Camera forward basis vector.
+   real(R8P),                 intent(in)           :: fov_deg          !< Vertical FOV [deg].
+   logical,                   intent(in)           :: ortho            !< Orthographic projection flag.
+   real(R8P),                 intent(in)           :: eff_ortho        !< Effective orthographic half-height.
+   real(R8P),                 intent(in)           :: eff_near         !< Effective near clip plane.
+   real(R4P),                 intent(in)           :: bg_rgb(3)        !< Background RGB (`0..1`) for contrast choice.
+   real(R8P),                 intent(in)           :: scene_bmin(3)    !< Scene geometry AABB minimum.
+   real(R8P),                 intent(in)           :: scene_bmax(3)    !< Scene geometry AABB maximum.
+   type(axes_box3d_object),   intent(in)           :: axes_box         !< Bounding-box axes settings.
+   type(triad3d_object),      intent(in)           :: triad            !< Orientation triad settings.
+   type(scalebar3d_object),   intent(in)           :: scalebar         !< Physical scale bar settings.
+   type(title3d_object),      intent(in), optional :: title_hud        !< Optional title/timestamp HUD settings.
+   integer(I4P),              intent(in), optional :: n_colorbars      !< Number of active colorbars (`0..MAX_COLORBARS3D`).
+   type(colorbar3d_object),   intent(in), optional :: colorbars(:)     !< Colorbar specifications.
+   type(backend_png)                               :: dev              !< Pure-Fortran AA line/glyph rasterizer.
+   logical                                         :: dark_bg, any_title, any_cb !< Activity flags.
+   integer(I4P)                                    :: ncb, icb, stack_idx, jcb
+   character(len=24)                               :: fg_def, dim_col, pill_bg, pill_bd !< Auto-contrasted palette.
 
-   if (.not. (axes_box%active .or. triad%active .or. scalebar%active)) return
+   any_title = .false.
+   if (present(title_hud)) any_title = title_hud%active .or. title_hud%ts_active
+   ncb = 0_I4P
+   if (present(n_colorbars) .and. present(colorbars)) ncb = min(max(n_colorbars, 0_I4P), size(colorbars, kind=I4P))
+   any_cb = (ncb > 0_I4P)
+
+   if (.not. (axes_box%active .or. triad%active .or. scalebar%active .or. any_title .or. any_cb)) return
    if (.not. allocated(rgba)) return
    if (w < 4_I4P .or. h < 4_I4P) return
 
@@ -117,6 +168,21 @@ contains
    endif
    if (scalebar%active) then
       call draw_scalebar3d(dev, w, h, cam_pos, cam_focal, fov_deg, ortho, eff_ortho, scalebar, fg_def, pill_bg, pill_bd)
+   endif
+   if (any_cb) then
+      do icb = 1_I4P, ncb
+         if (.not. colorbars(icb)%active) cycle
+         stack_idx = 0_I4P
+         do jcb = 1_I4P, icb - 1_I4P
+            if (colorbars(jcb)%active .and. trim(colorbars(jcb)%position) == trim(colorbars(icb)%position)) then
+               stack_idx = stack_idx + 1_I4P
+            endif
+         enddo
+         call draw_colorbar3d(dev, w, h, colorbars(icb), stack_idx, fg_def, pill_bg, pill_bd)
+      enddo
+   endif
+   if (any_title) then
+      call draw_title3d(dev, w, h, title_hud, fg_def, pill_bg, pill_bd)
    endif
 
    call move_alloc(dev%fb, rgba)
@@ -469,6 +535,223 @@ contains
    call dev%text(0.5_R8P * (x0 + x1), y_bar - cap_h - 4.0_R8P, trim(lbl), 'middle', color=trim(ink_col))
    dev%font%bold = .false.
    endsubroutine draw_scalebar3d
+
+   !--- Native 3D Title & Timestamp HUD --------------------------------------------------------------------------------
+
+   subroutine draw_title3d(dev, w, h, th, fg_def, pill_bg, pill_bd)
+   !< Draw native 3D title banner and/or physical timestamp pill directly on the framebuffer.
+   type(backend_png),    intent(inout) :: dev
+   integer(I4P),         intent(in)    :: w, h
+   type(title3d_object), intent(in)    :: th
+   character(len=*),     intent(in)    :: fg_def, pill_bg, pill_bd
+   real(R8P)                           :: fsz, pad_x, pad_y, est_w, box_h, x_t, y_t, px_l, px_r, py_t, py_b
+   real(R8P)                           :: pill_x(4), pill_y(4)
+   character(len=24)                   :: ink_col
+   character(len=6)                    :: anch
+
+   if (th%active .and. len_trim(th%text) > 0) then
+      fsz = max(th%font_size, 10.0_R8P)
+      ink_col = trim(th%color) ; if (len_trim(ink_col) == 0) ink_col = trim(fg_def)
+      dev%text_size = fsz ; dev%font%size = fsz ; dev%font%bold = .true.
+      est_w = max(40.0_R8P, 0.58_R8P * fsz * real(len_trim(th%text), R8P))
+      pad_x = 14.0_R8P ; pad_y = 14.0_R8P ; box_h = fsz + 14.0_R8P
+      select case (trim(adjustl(th%corner)))
+      case ('top-left')
+         x_t = 20.0_R8P + pad_x ; y_t = pad_y + 0.5_R8P * box_h + 0.34_R8P * fsz ; anch = 'start '
+         px_l = x_t - pad_x ; px_r = x_t + est_w + pad_x
+      case ('top-right')
+         x_t = real(w, R8P) - 20.0_R8P - pad_x ; y_t = pad_y + 0.5_R8P * box_h + 0.34_R8P * fsz ; anch = 'end   '
+         px_l = x_t - est_w - pad_x ; px_r = x_t + pad_x
+      case ('bottom-center')
+         x_t = 0.5_R8P * real(w, R8P) ; y_t = real(h, R8P) - pad_y - 0.5_R8P * box_h + 0.34_R8P * fsz ; anch = 'middle'
+         px_l = x_t - 0.5_R8P * est_w - pad_x ; px_r = x_t + 0.5_R8P * est_w + pad_x
+      case default ! 'top-center'
+         x_t = 0.5_R8P * real(w, R8P) ; y_t = pad_y + 0.5_R8P * box_h + 0.34_R8P * fsz ; anch = 'middle'
+         px_l = x_t - 0.5_R8P * est_w - pad_x ; px_r = x_t + 0.5_R8P * est_w + pad_x
+      endselect
+      py_t = y_t - 0.34_R8P * fsz - 0.5_R8P * box_h
+      py_b = py_t + box_h
+      if (th%pill) then
+         pill_x = [px_l, px_r, px_r, px_l]
+         pill_y = [py_t, py_t, py_b, py_b]
+         call dev%polygon(pill_x, pill_y, trim(pill_bg), 0.80_R8P, trim(pill_bd), 1.0_R8P)
+      endif
+      call dev%text(x_t, y_t, trim(th%text), trim(anch), color=trim(ink_col))
+      dev%font%bold = .false.
+   endif
+
+   if (th%ts_active .and. len_trim(th%timestamp) > 0) then
+      fsz = max(th%ts_font_size, 9.0_R8P)
+      ink_col = trim(th%ts_color) ; if (len_trim(ink_col) == 0) ink_col = trim(fg_def)
+      dev%text_size = fsz ; dev%font%size = fsz ; dev%font%bold = .false.
+      est_w = max(36.0_R8P, 0.58_R8P * fsz * real(len_trim(th%timestamp), R8P))
+      pad_x = 10.0_R8P ; pad_y = 14.0_R8P ; box_h = fsz + 10.0_R8P
+      select case (trim(adjustl(th%ts_corner)))
+      case ('top-left')
+         x_t = 20.0_R8P + pad_x ; y_t = pad_y + 0.5_R8P * box_h + 0.34_R8P * fsz ; anch = 'start '
+         px_l = x_t - pad_x ; px_r = x_t + est_w + pad_x
+      case ('bottom-left')
+         x_t = 20.0_R8P + pad_x ; y_t = real(h, R8P) - pad_y - 0.5_R8P * box_h + 0.34_R8P * fsz ; anch = 'start '
+         px_l = x_t - pad_x ; px_r = x_t + est_w + pad_x
+      case ('bottom-right')
+         x_t = real(w, R8P) - 20.0_R8P - pad_x ; y_t = real(h, R8P) - pad_y - 0.5_R8P * box_h + 0.34_R8P * fsz ; anch = 'end   '
+         px_l = x_t - est_w - pad_x ; px_r = x_t + pad_x
+      case default ! 'top-right'
+         x_t = real(w, R8P) - 20.0_R8P - pad_x ; y_t = pad_y + 0.5_R8P * box_h + 0.34_R8P * fsz ; anch = 'end   '
+         px_l = x_t - est_w - pad_x ; px_r = x_t + pad_x
+      endselect
+      py_t = y_t - 0.34_R8P * fsz - 0.5_R8P * box_h
+      py_b = py_t + box_h
+      if (th%ts_pill) then
+         pill_x = [px_l, px_r, px_r, px_l]
+         pill_y = [py_t, py_t, py_b, py_b]
+         call dev%polygon(pill_x, pill_y, trim(pill_bg), 0.78_R8P, trim(pill_bd), 1.0_R8P)
+      endif
+      call dev%text(x_t, y_t, trim(th%timestamp), trim(anch), color=trim(ink_col))
+   endif
+   endsubroutine draw_title3d
+
+   !--- Native 3D Scalar Colorbar Overlay ------------------------------------------------------------------------------
+
+   subroutine draw_colorbar3d(dev, w, h, cb, stack_idx, fg_def, pill_bg, pill_bd)
+   !< Draw a native vertical or horizontal scalar colorbar with named foresight palette and automatic ticks.
+   type(backend_png),       intent(inout) :: dev
+   integer(I4P),            intent(in)    :: w, h, stack_idx
+   type(colorbar3d_object), intent(in)    :: cb
+   character(len=*),        intent(in)    :: fg_def, pill_bg, pill_bd
+   type(palette_object)                   :: pal
+   type(tick_object), allocatable         :: ticks(:)
+   character(len=:), allocatable          :: err
+   integer(I4P)                           :: i, k, nt, ramp_v(4, 1, 256), ramp_h(4, 256, 1)
+   real(R8P)                              :: rgb(3), lo, hi, span, fsz, bar_len, thick
+   real(R8P)                              :: bx0, bx1, by0, by1, px_l, px_r, py_t, py_b
+   real(R8P)                              :: pill_x(4), pill_y(4), tf, tpos, last_pos, margin_x, margin_y, shift
+   character(len=24)                      :: ink_col
+
+   lo = cb%vmin ; hi = cb%vmax
+   if (hi <= lo) hi = lo + 1.0_R8P
+   span = hi - lo
+   fsz = max(cb%font_size, 9.0_R8P)
+   thick = min(max(cb%thickness_px, 8.0_R8P), 36.0_R8P)
+   ink_col = trim(cb%color) ; if (len_trim(ink_col) == 0) ink_col = trim(fg_def)
+
+   call palette_words(trim(cb%palette), pal, err)
+   do i = 1_I4P, 256_I4P
+      tf = real(i - 1_I4P, R8P) / 255.0_R8P
+      rgb = pal%rgb1(tf)
+      ramp_h(1, i, 1) = nint(255.0_R8P * rgb(1), I4P)
+      ramp_h(2, i, 1) = nint(255.0_R8P * rgb(2), I4P)
+      ramp_h(3, i, 1) = nint(255.0_R8P * rgb(3), I4P)
+      ramp_h(4, i, 1) = 255_I4P
+      ! Vertical ramp: row 1 is top (vmax -> tf=1), row 256 is bottom (vmin -> tf=0)
+      rgb = pal%rgb1(1.0_R8P - tf)
+      ramp_v(1, 1, i) = nint(255.0_R8P * rgb(1), I4P)
+      ramp_v(2, 1, i) = nint(255.0_R8P * rgb(2), I4P)
+      ramp_v(3, 1, i) = nint(255.0_R8P * rgb(3), I4P)
+      ramp_v(4, 1, i) = 255_I4P
+   enddo
+
+   margin_x = 22.0_R8P ; margin_y = 22.0_R8P
+   dev%text_size = fsz ; dev%font%size = fsz ; dev%font%bold = .false.
+
+   if (cb%vertical) then
+      bar_len = min(max(cb%length_frac * real(h, R8P), 80.0_R8P), 0.72_R8P * real(h, R8P))
+      shift = real(stack_idx, R8P) * (thick + 76.0_R8P)
+      by0 = 0.5_R8P * (real(h, R8P) - bar_len) + 10.0_R8P
+      by1 = by0 + bar_len
+      if (trim(adjustl(cb%position)) == 'left' .or. trim(adjustl(cb%position)) == 'top-left' .or. &
+          trim(adjustl(cb%position)) == 'bottom-left') then
+         bx0 = margin_x + 12.0_R8P + shift
+         bx1 = bx0 + thick
+      else
+         bx1 = real(w, R8P) - margin_x - 54.0_R8P - shift
+         bx0 = bx1 - thick
+      endif
+      px_l = bx0 - 12.0_R8P
+      px_r = bx1 + 54.0_R8P
+      py_t = by0 - merge(fsz + 20.0_R8P, 14.0_R8P, len_trim(cb%label) > 0)
+      py_b = by1 + 14.0_R8P
+      if (cb%pill) then
+         pill_x = [px_l, px_r, px_r, px_l]
+         pill_y = [py_t, py_t, py_b, py_b]
+         call dev%polygon(pill_x, pill_y, trim(pill_bg), 0.80_R8P, trim(pill_bd), 1.0_R8P)
+      endif
+      call dev%image(bx0, by0, bx1, by1, ramp_v)
+      call dev%polyline([bx0, bx1, bx1, bx0, bx0], [by0, by0, by1, by1, by0], trim(ink_col), 1.0_R8P, '')
+      call linear_ticks(lo, hi, bar_len, .false., .false., ticks)
+      nt = 0_I4P ; if (allocated(ticks)) nt = size(ticks, kind=I4P)
+      last_pos = -1.0e9_R8P
+      do k = 1_I4P, nt
+         if (.not. ticks(k)%major) cycle
+         if (ticks(k)%value < lo - 1.0e-9_R8P * span .or. ticks(k)%value > hi + 1.0e-9_R8P * span) cycle
+         tf = (ticks(k)%value - lo) / span
+         tpos = by1 - tf * bar_len
+         call dev%polyline([bx1, bx1 + 4.5_R8P], [tpos, tpos], trim(ink_col), 1.1_R8P, '')
+         if (abs(tpos - last_pos) < 1.5_R8P * fsz) cycle
+         last_pos = tpos
+         call dev%text(bx1 + 7.5_R8P, tpos + 0.34_R8P * fsz, trim(ticks(k)%label), 'start', color=trim(ink_col))
+      enddo
+      if (allocated(ticks)) deallocate(ticks)
+      if (len_trim(cb%label) > 0) then
+         dev%font%bold = .true.
+         call dev%text(0.5_R8P * (px_l + px_r), by0 - 10.0_R8P, trim(cb%label), 'middle', color=trim(ink_col))
+         dev%font%bold = .false.
+      endif
+   else
+      bar_len = min(max(cb%length_frac * real(w, R8P), 110.0_R8P), 0.56_R8P * real(w, R8P))
+      shift = real(stack_idx, R8P) * (thick + 56.0_R8P)
+      select case (trim(adjustl(cb%position)))
+      case ('top')
+         bx0 = 0.5_R8P * (real(w, R8P) - bar_len) ; bx1 = bx0 + bar_len
+         by0 = margin_y + 24.0_R8P + shift ; by1 = by0 + thick
+      case ('top-left')
+         bx0 = margin_x + 14.0_R8P ; bx1 = bx0 + bar_len
+         by0 = margin_y + 24.0_R8P + shift ; by1 = by0 + thick
+      case ('top-right')
+         bx1 = real(w, R8P) - margin_x - 14.0_R8P ; bx0 = bx1 - bar_len
+         by0 = margin_y + 24.0_R8P + shift ; by1 = by0 + thick
+      case ('bottom-left')
+         bx0 = margin_x + 14.0_R8P ; bx1 = bx0 + bar_len
+         by1 = real(h, R8P) - margin_y - 24.0_R8P - shift ; by0 = by1 - thick
+      case ('bottom-right')
+         bx1 = real(w, R8P) - margin_x - 14.0_R8P ; bx0 = bx1 - bar_len
+         by1 = real(h, R8P) - margin_y - 24.0_R8P - shift ; by0 = by1 - thick
+      case default ! 'bottom'
+         bx0 = 0.5_R8P * (real(w, R8P) - bar_len) ; bx1 = bx0 + bar_len
+         by1 = real(h, R8P) - margin_y - 24.0_R8P - shift ; by0 = by1 - thick
+      endselect
+      px_l = bx0 - 16.0_R8P
+      px_r = bx1 + 16.0_R8P
+      py_t = by0 - merge(fsz + 16.0_R8P, 10.0_R8P, len_trim(cb%label) > 0)
+      py_b = by1 + fsz + 14.0_R8P
+      if (cb%pill) then
+         pill_x = [px_l, px_r, px_r, px_l]
+         pill_y = [py_t, py_t, py_b, py_b]
+         call dev%polygon(pill_x, pill_y, trim(pill_bg), 0.80_R8P, trim(pill_bd), 1.0_R8P)
+      endif
+      call dev%image(bx0, by0, bx1, by1, ramp_h)
+      call dev%polyline([bx0, bx1, bx1, bx0, bx0], [by0, by0, by1, by1, by0], trim(ink_col), 1.0_R8P, '')
+      call linear_ticks(lo, hi, bar_len, .false., .false., ticks)
+      nt = 0_I4P ; if (allocated(ticks)) nt = size(ticks, kind=I4P)
+      last_pos = -1.0e9_R8P
+      do k = 1_I4P, nt
+         if (.not. ticks(k)%major) cycle
+         if (ticks(k)%value < lo - 1.0e-9_R8P * span .or. ticks(k)%value > hi + 1.0e-9_R8P * span) cycle
+         tf = (ticks(k)%value - lo) / span
+         tpos = bx0 + tf * bar_len
+         call dev%polyline([tpos, tpos], [by1, by1 + 4.5_R8P], trim(ink_col), 1.1_R8P, '')
+         if (abs(tpos - last_pos) < 2.6_R8P * fsz) cycle
+         last_pos = tpos
+         call dev%text(tpos, by1 + 6.5_R8P + 0.85_R8P * fsz, trim(ticks(k)%label), 'middle', color=trim(ink_col))
+      enddo
+      if (allocated(ticks)) deallocate(ticks)
+      if (len_trim(cb%label) > 0) then
+         dev%font%bold = .true.
+         call dev%text(0.5_R8P * (bx0 + bx1), by0 - 8.0_R8P, trim(cb%label), 'middle', color=trim(ink_col))
+         dev%font%bold = .false.
+      endif
+   endif
+   endsubroutine draw_colorbar3d
 
    !--- Projection & Rounding Helpers ----------------------------------------------------------------------------------
 

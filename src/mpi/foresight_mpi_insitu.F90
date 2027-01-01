@@ -1128,14 +1128,16 @@ contains
          enddo
          !$omp end parallel do
       endif
-      if (local_scene%axes_box%active .or. local_scene%triad%active .or. local_scene%scalebar%active) then
+      if (local_scene%axes_box%active .or. local_scene%triad%active .or. local_scene%scalebar%active .or. &
+          local_scene%title_hud%active .or. local_scene%title_hud%ts_active .or. local_scene%n_colorbars > 0_I4P) then
          if (any_bnds_i == 0) then ; gbmin = 0.0_R8P ; gbmax = 1.0_R8P ; endif
          call draw_scene3d_annotations(rgba_global, w, h, local_scene%camera%position, local_scene%camera%focal, &
                                        local_scene%camera%right, local_scene%camera%cam_up, local_scene%camera%forward, &
                                        local_scene%camera%fov_deg, local_scene%camera%orthographic, &
                                        local_scene%camera%eff_ortho, local_scene%camera%eff_near, &
                                        local_scene%background, gbmin, gbmax, local_scene%axes_box, local_scene%triad, &
-                                       local_scene%scalebar)
+                                       local_scene%scalebar, title_hud=local_scene%title_hud, &
+                                       n_colorbars=local_scene%n_colorbars, colorbars=local_scene%colorbars)
       endif
    else
       allocate(rgba_global(4, 0, 0))

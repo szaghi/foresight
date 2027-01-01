@@ -13,7 +13,8 @@ use foresight_io_vtk, only : read_vtk, write_vtk
 use foresight_isosurface, only : isosurface_object
 use foresight_mesh, only : mesh_object
 use foresight_png, only : png_read
-use foresight_render3d, only : build_scene_dsl, hg_phase, scene3d_object, transfer_function_object
+use foresight_render3d, only : hg_phase, scene3d_object, transfer_function_object
+use foresight_scene_dsl, only : build_scene_dsl
 use foresight_script, only : script_object
 use foresight_surface, only : surface_object
 use foresight_volume, only : volume_object
@@ -44,12 +45,13 @@ call check_fp32_volume_raycast(nfail)
 call check_multivolume_scene(nfail)
 call check_volumetric_shadows_scattering(nfail)
 call check_scene_dsl_volume_upgrades(nfail)
+call check_3d_hud_title_colorbar(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 16 checks passed.'
+print '(A)', 'foresight_render3d_test: all 17 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -1337,6 +1339,95 @@ contains
             ' opt_px=', size(dec_opt, 2), 'x', size(dec_opt, 3), ' live_allocs=', n_live
    endif
    endsubroutine check_scene_dsl_volume_upgrades
+
+   subroutine check_3d_hud_title_colorbar(nfail)
+   !< Verify native 3D title, timestamp, and vertical/horizontal colorbars (API + `scene { ... }` DSL parity).
+   integer(I4P), intent(inout) :: nfail
+   integer(I4P), parameter     :: W = 480_I4P, H = 320_I4P
+   type(scene3d_object)        :: sc_base, sc_hud, sc_dsl
+   type(surface_object)        :: box
+   real(R8P),    allocatable   :: tv(:,:,:)
+   integer(I4P), allocatable   :: rgb_base(:,:,:), rgb_hud(:,:,:), rgb_dsl(:,:,:)
+   character(len=:), allocatable :: msg, dsl_txt, out_f
+   integer(I4P)                :: ios, n_top, n_right, n_bot, ndiff, px, py
+   logical                     :: ok_c
+
+   call make_box_surface([-0.4_R8P, -0.4_R8P, -0.4_R8P], [0.4_R8P, 0.4_R8P, 0.4_R8P], tv)
+   call box%set_triangles(tv, ios, msg)
+
+   call sc_base%init(width=W, height=H, background='#f8fafc', ssao=.false.)
+   call sc_base%set_camera([2.8_R8P, -2.8_R8P, 1.8_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=34.0_R8P)
+   call sc_base%add_surface(box, color='#4c78a8')
+   call sc_base%render(rgb_base, ios, msg)
+   if (ios /= 0_I4P) then
+      print '(A)', 'FAIL check_3d_hud_title_colorbar (base): '//trim(msg)
+      nfail = nfail + 1_I4P ; return
+   endif
+
+   call sc_hud%init(width=W, height=H, background='#f8fafc', ssao=.false.)
+   call sc_hud%set_camera([2.8_R8P, -2.8_R8P, 1.8_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=34.0_R8P)
+   call sc_hud%add_surface(box, color='#4c78a8')
+   call sc_hud%set_title('Native 3D HUD', corner='top-center', font_size=16.0_R8P)
+   call sc_hud%set_timestamp(time=1.25_R8P, unit='s', corner='top-right')
+   call sc_hud%add_colorbar(palette='vik', clim=[-1.0_R8P, 1.0_R8P], label='Cp', position='right')
+   call sc_hud%add_colorbar(palette='magma', clim=[0.0_R8P, 5.0_R8P], label='Mach', position='bottom')
+   call sc_hud%render(rgb_hud, ios, msg)
+
+   ! Count pixels modified by title/timestamp (top band), right vertical colorbar, and bottom horizontal colorbar
+   n_top = 0_I4P ; n_right = 0_I4P ; n_bot = 0_I4P
+   if (ios == 0_I4P) then
+      do py = 1_I4P, 52_I4P
+         do px = 1_I4P, W
+            if (any(rgb_hud(1:3, px, py) /= rgb_base(1:3, px, py))) n_top = n_top + 1_I4P
+         enddo
+      enddo
+      do py = 60_I4P, H - 60_I4P
+         do px = W - 110_I4P, W
+            if (any(rgb_hud(1:3, px, py) /= rgb_base(1:3, px, py))) n_right = n_right + 1_I4P
+         enddo
+      enddo
+      do py = H - 70_I4P, H
+         do px = 80_I4P, W - 80_I4P
+            if (any(rgb_hud(1:3, px, py) /= rgb_base(1:3, px, py))) n_bot = n_bot + 1_I4P
+         enddo
+      enddo
+   endif
+
+   ! DSL parity: build identical HUD via `scene { ... }` (without the box) and verify 0-byte diff vs API
+   call sc_hud%init(width=W, height=H, background='#0d131a', ssao=.false.)
+   call sc_hud%set_camera([2.8_R8P, -2.8_R8P, 1.8_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=34.0_R8P)
+   call sc_hud%set_title('DSL HUD Test', corner='top-left', font_size=16.0_R8P)
+   call sc_hud%set_timestamp(text='t = 2.5 s', corner='top-right')
+   call sc_hud%add_colorbar(palette='inferno', clim=[0.0_R8P, 10.0_R8P], label='Q', position='right')
+   call sc_hud%render(rgb_base, ios, msg)
+
+   dsl_txt = 'scene {' // new_line('a') // &
+             '   size 480 320' // new_line('a') // &
+             '   background "#0d131a"' // new_line('a') // &
+             '   ssao off' // new_line('a') // &
+             '   camera pos 2.8 -2.8 1.8 focal 0 0 0 up 0 0 1 fov 34' // new_line('a') // &
+             '   title "DSL HUD Test" corner top-left size 16' // new_line('a') // &
+             '   timestamp "t = 2.5 s" corner top-right' // new_line('a') // &
+             '   colorbar palette "inferno" clim 0 10 label "Q" position right' // new_line('a') // &
+             '}'
+   call build_scene_dsl(dsl_txt, sc_dsl, out_f, ios, msg, render_output=.false.)
+   if (ios == 0_I4P) call sc_dsl%render(rgb_dsl, ios, msg)
+
+   ndiff = -1_I4P
+   if (ios == 0_I4P .and. allocated(rgb_base) .and. allocated(rgb_dsl)) ndiff = count(rgb_base /= rgb_dsl)
+
+   call sc_hud%clear_colorbars()
+   ok_c = (sc_hud%n_colorbars == 0_I4P)
+   call sc_base%free() ; call sc_hud%free() ; call sc_dsl%free()
+
+   if (ios /= 0_I4P .or. n_top < 200_I4P .or. n_right < 400_I4P .or. n_bot < 400_I4P .or. ndiff /= 0_I4P .or. .not. ok_c) then
+      print '(A,5I8)', 'FAIL check_3d_hud_title_colorbar: '//trim(msg), ios, n_top, n_right, n_bot, ndiff
+      nfail = nfail + 1_I4P
+   else
+      print '(A,4I7)', '  ok native 3D HUD (title+timestamp+2 colorbars+DSL parity): top,right,bot,diff=', &
+            n_top, n_right, n_bot, ndiff
+   endif
+   endsubroutine check_3d_hud_title_colorbar
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)

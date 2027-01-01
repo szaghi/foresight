@@ -17,7 +17,8 @@ module foresight_batch
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_quiet_nan, ieee_value
 use foresight_format, only : int_str
 use foresight_mesh_xh5f, only : FILE_NAME_LEN
-use foresight_render3d, only : build_scene_dsl, camera3d_object, scene3d_object
+use foresight_render3d, only : camera3d_object, scene3d_object
+use foresight_scene_dsl, only : build_scene_dsl
 use foresight_script, only : script_object
 use foresight_sort, only : sorted
 use foresight_sys, only : list_directory
