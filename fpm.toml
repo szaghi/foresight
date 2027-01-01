@@ -254,3 +254,28 @@ main = "foresight_unstructured_test.F90"
 name = "foresight_gpu_bench"
 source-dir = "src/tests"
 main = "foresight_gpu_bench.F90"
+
+[[test]]
+name = "foresight_lic_test"
+source-dir = "src/tests"
+main = "foresight_lic_test.F90"
+
+[[test]]
+name = "foresight_temporal_test"
+source-dir = "src/tests"
+main = "foresight_temporal_test.F90"
+
+[[test]]
+name = "foresight_scene_dsl_test"
+source-dir = "src/tests"
+main = "foresight_scene_dsl_test.F90"
+
+[[test]]
+name = "foresight_render3d_html_test"
+source-dir = "src/tests"
+main = "foresight_render3d_html_test.F90"
+
+[[test]]
+name = "foresight_anim_test"
+source-dir = "src/tests"
+main = "foresight_anim_test.F90"

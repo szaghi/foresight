@@ -15,6 +15,7 @@ module foresight_batch
 !<   substituting `{{FRAME}}`, `{{FILE}}`, `{{ITERATION}}`, `{{TIME}}`, and `{{OUT}}`.
 !< - `encode_animation`: optional `ffmpeg` hook writing H.264 `.mp4` (`yuv420p`) or two-pass palette `.gif`.
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_quiet_nan, ieee_value
+use foresight_anim, only : apng_write_from_pngs, gif_write_from_pngs
 use foresight_checkpoints, only : discover_checkpoints
 use foresight_format, only : int_str
 use foresight_mesh_xh5f, only : FILE_NAME_LEN
@@ -506,7 +507,8 @@ contains
    !--- Optional ffmpeg Encoder ----------------------------------------------------------------------------------------
 
    subroutine encode_animation(out_dir, prefix, out_video, iostat, iomsg, fps, ext)
-   !< Encode numbered frames `<out_dir>/<prefix>_%04d.<ext>` into `.mp4` (H.264) or `.gif` via `ffmpeg`.
+   !< Encode numbered frames `<out_dir>/<prefix>_%04d.<ext>` into `.gif`/`.apng` (pure Fortran, zero external tools)
+   !< or `.mp4`/`.mkv`/`.mov` (via `ffmpeg`).
    character(len=*),              intent(in)           :: out_dir
    character(len=*),              intent(in)           :: prefix
    character(len=*),              intent(in)           :: out_video
@@ -514,8 +516,9 @@ contains
    character(len=:), allocatable, intent(out)          :: iomsg
    integer(I4P),                  intent(in), optional :: fps
    character(len=*),              intent(in), optional :: ext
-   integer(I4P)                                        :: rate, rc, cstat
-   character(len=:), allocatable                       :: e, pat, lo, cmd, fps_s
+   integer(I4P)                                        :: rate, rc, cstat, nf, k, max_len
+   character(len=:), allocatable                       :: e, pat, lo, cmd, fps_s, fn
+   character(len=:), allocatable                       :: fpaths(:)
    logical                                             :: ex
 
    iostat = 0_I4P
@@ -528,7 +531,7 @@ contains
    fps_s = int_str(int(rate, I8P))
    pat = join_path(out_dir, trim(prefix)//'_%04d.'//e)
 
-   ! Verify first frame exists before invoking ffmpeg
+   ! Verify first frame exists before encoding
    inquire(file=frame_filename(out_dir, prefix, 1_I4P, e), exist=ex)
    if (.not. ex) then
       iostat = 1_I4P
@@ -537,7 +540,27 @@ contains
    endif
 
    lo = lower_ascii(trim(out_video))
-   if (ends_with_str(lo, '.gif')) then
+   if ((ends_with_str(lo, '.gif') .or. ends_with_str(lo, '.apng')) .and. lower_ascii(e) == 'png') then
+      ! Pure-Fortran GIF89a / lossless APNG encoder (zero ffmpeg dependency)
+      nf = 0_I4P ; max_len = 0_I4P
+      do
+         fn = frame_filename(out_dir, prefix, nf + 1_I4P, e)
+         inquire(file=fn, exist=ex)
+         if (.not. ex) exit
+         nf = nf + 1_I4P
+         max_len = max(max_len, len(fn, kind=I4P))
+      enddo
+      allocate(character(len=max(max_len, 1_I4P)) :: fpaths(nf))
+      do k = 1_I4P, nf
+         fpaths(k) = frame_filename(out_dir, prefix, k, e)
+      enddo
+      if (ends_with_str(lo, '.gif')) then
+         call gif_write_from_pngs(trim(out_video), fpaths, rate, iostat, iomsg)
+      else
+         call apng_write_from_pngs(trim(out_video), fpaths, rate, iostat, iomsg)
+      endif
+      return
+   elseif (ends_with_str(lo, '.gif')) then
       cmd = 'ffmpeg -y -v error -framerate '//fps_s//' -i "'//pat//'" -vf '// &
             '"split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" "'// &
             trim(out_video)//'"'
@@ -546,7 +569,7 @@ contains
             '" -c:v libx264 -pix_fmt yuv420p -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" "'//trim(out_video)//'"'
    else
       iostat = 1_I4P
-      iomsg = 'batch: unsupported video extension for "'//trim(out_video)//'" (expected .mp4 or .gif)'
+      iomsg = 'batch: unsupported video extension for "'//trim(out_video)//'" (expected .gif, .apng, or .mp4)'
       return
    endif
 

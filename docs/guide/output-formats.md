@@ -11,6 +11,7 @@ The format follows the output name, in the library (`fig%save(file)`) and in scr
 | `*.html`, `*.htm` | interactive 2D SVG viewer ([viewer](viewer)) or self-contained zero-CDN WebGL 3D scene (`scene3d_object%save('scene.html')`) |
 | `*.svg` | static SVG |
 | `*.png` | standalone pure-Fortran raster PNG (anti-aliased lines, polygons, images, compiled-in fonts & TeX math) |
+| `*.gif`, `*.apng` | zero-dependency pure-Fortran animated GIF89a (median-cut 256-color + LZW) and lossless 24-bit RGBA APNG ([animations](animations)) |
 | `*.pdf` | PDF, one page |
 | `*.tex` | a LaTeX picture whose texts LaTeX sets, and its graphics as PDF (gnuplot's cairolatex) |
 | `*.txt` | text, the gnuplot `dumb` or `block` terminal |

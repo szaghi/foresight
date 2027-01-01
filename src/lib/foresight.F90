@@ -3,6 +3,7 @@ module foresight
 !< foresight, FORtran Engine for Scientific Imaging, Graphics & HPC Tooling.
 !<
 !< Library entry point: re-exports the public API of all foresight modules.
+use foresight_anim, only : apng_write_animation, apng_write_from_pngs, gif_write_animation, gif_write_from_pngs
 use foresight_backend, only : axes_view, backend_object
 use foresight_figure, only : figure_info, figure_object
 use foresight_fit, only : fit, fit_report, fit_result, fit_settings, model_function
@@ -57,6 +58,11 @@ implicit none
 private
 ! expose foresight version (kept in sync with VERSION by scripts/release_hook.sh)
 character(len=*), parameter, public :: FORESIGHT_VERSION = 'v0.28.0'
+! expose pure-Fortran GIF89a and lossless APNG animation encoders
+public :: apng_write_animation
+public :: apng_write_from_pngs
+public :: gif_write_animation
+public :: gif_write_from_pngs
 ! expose foresight figure (gnuplot-like API)
 public :: figure_info
 public :: figure_object
