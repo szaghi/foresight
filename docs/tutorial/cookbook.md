@@ -2702,3 +2702,44 @@ from an unsteady shedding wake in pure Fortran with zero external linear-algebra
 <<< @/examples/snippets/cb_temporal_pod_psd-temporal.f90{fortran}
 
 <Plot name="cb_temporal_pod_psd" png dark :width="1080" :height="680" caption="Sirovich snapshot POD spatial modes, cumulative modal energy, and Welch PSD of a synthetic von Karman wake" />
+
+### Two-probe Cross-PSD, coherence, and convective phase
+
+Compute Welch auto-PSDs, magnitude-squared coherence $\gamma^2(f)$, and unwrapped cross-phase $\arg S_{xy}(f)$ between
+two streamwise wake pressure probes in pure Fortran (`welch_psd`, `coherence_1d`). See
+[Temporal Statistics, Welch PSD, Coherence & POD](/guide/animations#temporal-statistics-welch-psd-and-snapshot-pod).
+
+<<< @/examples/snippets/cb_temporal_coherence-coherence.f90{fortran}
+
+<Plot name="cb_temporal_coherence" png dark :width="1020" :height="400" caption="Two-probe wake diagnostics: Welch auto-PSD, magnitude-squared coherence, and convective cross-phase" />
+
+### Spectral Proper Orthogonal Decomposition (SPOD)
+
+Separate frequency-resolved traveling coherent structures and rank-1 spectral eigenvalues from a 2D unsteady shear wake
+using pure-Fortran Towne–Schmidt–Colonius SPOD (`spod_snapshots`). See
+[Spectral POD (SPOD)](/guide/animations#spectral-pod-foresight-modal-spod-snapshots).
+
+<<< @/examples/snippets/cb_modal_spod-spod.f90{fortran}
+
+<Plot name="cb_modal_spod" png dark :width="1080" :height="380" caption="Spectral POD (SPOD) eigenvalue spectrum and rank-1 coherent traveling-wave modes at 10 Hz and 22 Hz" />
+
+### Exact Dynamic Mode Decomposition (DMD)
+
+Extract discrete Ritz eigenvalues $\mu_k$, continuous growth rates $\sigma_k$, oscillation frequencies $f_k$, and
+complex spatial modes from a transient wake without LAPACK using pure-Fortran Exact DMD (`dmd_snapshots`). See
+[Exact & Projected DMD](/guide/animations#exact-projected-dmd-foresight-modal-dmd-snapshots).
+
+<<< @/examples/snippets/cb_modal_dmd-dmd.f90{fortran}
+
+<Plot name="cb_modal_dmd" png dark :width="1080" :height="380" caption="Exact DMD discrete Ritz spectrum on the unit circle and real spatial modes" />
+
+### Multi-view 3D CFD plate & synchronized WebGL HTML
+
+Compose four camera angles (Isometric, Top, Side, Downstream) of a 3D vortex wake into a single publication-ready PNG
+plate with a shared colorbar and export a single-context zero-CDN WebGL HTML viewer with **Link Cameras** (`scene3d_grid_object`).
+See [Native Multi-View 3D Plates](/guide/cfd-3d#native-multi-view-3d-plates-scene3d-grid-object) and
+[Interactive 3D HTML](/tutorial/08-cfd-3d-rendering/05-interactive-3d-html).
+
+<<< @/examples/snippets/cb_3d_multiview-multiview_3d.f90{fortran}
+
+<Plot name="cb_3d_multiview" png :width="1160" :height="740" caption="2×2 multi-view 3D CFD plate (Isometric, Top, Side, Downstream) with shared colorbar and synchronized WebGL HTML export" />
