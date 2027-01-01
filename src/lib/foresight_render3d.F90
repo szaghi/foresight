@@ -15,6 +15,7 @@ module foresight_render3d
 use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 use foresight_figure, only : figure_object
 use foresight_format, only : gnuplot_real
+use foresight_glyphs, only : glyphs_to_mesh
 use foresight_gpu, only : gpu_is_available
 use foresight_isosurface, only : isosurface_object
 use foresight_mesh_slice, only : mesh_oblique_plane, mesh_plane
@@ -88,6 +89,9 @@ type :: material3d_object
    real(R4P) :: lut(3, 0:255) = 0.7_R4P !< Precomputed 256-color RGB LUT (`0..1`).
    logical   :: two_sided   = .true.   !< Flip normal toward viewer for open isosurfaces/slices.
    real(R4P) :: opacity     = 1.0_R4P  !< Surface opacity in `[0, 1]` (`1.0` opaque; `< 1.0` alpha-blended translucent).
+   logical   :: show_edges  = .false.  !< Overlay anti-aliased triangle wireframe edges on the surface.
+   real(R4P) :: edge_color(3) = [0.08_R4P, 0.08_R4P, 0.10_R4P] !< Wireframe edge RGB (`0..1`).
+   real(R4P) :: edge_width  = 1.0_R4P  !< Wireframe edge half-width in screen pixels.
 endtype material3d_object
 
 type :: mesh3d_item
@@ -129,6 +133,9 @@ type :: scene3d_object
    real(R4P)                       :: shadow_strength = 0.65_R4P !< Shadow attenuation strength (`0..1`).
    logical                         :: custom_light = .false. !< Override studio key light with `custom_light_dir`.
    real(R4P)                       :: custom_light_dir(3) = [0.0_R4P, 0.0_R4P, 1.0_R4P] !< World vector toward light.
+   logical                         :: clip_active = .false.  !< Enable geometric 3D clip plane (`(p-origin).normal >= 0`).
+   real(R8P)                       :: clip_origin(3) = 0.0_R8P !< Clip-plane origin point (world space).
+   real(R8P)                       :: clip_normal(3) = [1.0_R8P, 0.0_R8P, 0.0_R8P] !< Unit normal into kept half-space.
    type(camera3d_object)           :: camera
    integer(I4P)                    :: n_meshes = 0_I4P
    type(mesh3d_item),  allocatable :: meshes(:)
@@ -163,10 +170,13 @@ type :: scene3d_object
       procedure, pass(self) :: set_timestamp      !< Configure native 3D physical-time / iteration timestamp pill.
       procedure, pass(self) :: add_colorbar       !< Add a native 3D scalar colorbar overlay (up to `MAX_COLORBARS3D`).
       procedure, pass(self) :: clear_colorbars    !< Remove all native 3D colorbars.
+      procedure, pass(self) :: set_clip_plane     !< Configure geometric 3D half-space clip plane (meshes & volumes).
+      procedure, pass(self) :: clear_clip_plane   !< Disable geometric 3D clip plane.
       procedure, pass(self) :: add_surface     !< Add an opaque STL `surface_object` mesh.
       procedure, pass(self) :: add_isosurface  !< Add an `isosurface_object` (solid or scalar-colored).
       procedure, pass(self) :: add_plane       !< Add an axis-aligned `mesh_plane` as a colored 3D sheet.
       procedure, pass(self) :: add_oblique     !< Add an arbitrary `mesh_oblique_plane` as a colored 3D sheet.
+      procedure, pass(self) :: add_glyphs      !< Add 3D vector glyphs (`arrow`, `cone`, `sphere`) to the scene.
       procedure, pass(self) :: add_volume            !< Attach a 3D translucent `volume_object` (up to `MAX_VOLUMES`).
       procedure, pass(self) :: upload_volumes_device !< Upload all active volumes to GPU via FUNDAL (no-op on CPU).
       procedure, pass(self) :: render_opaque      !< Rasterize opaque meshes into `rgb(3,w,h)` and `zbuf(w,h)`.
@@ -250,6 +260,9 @@ contains
    if (allocated(self%last_smap)) deallocate(self%last_smap)
    self%has_last_smap = .false.
    self%custom_light = .false.
+   self%clip_active = .false.
+   self%clip_origin = 0.0_R8P
+   self%clip_normal = [1.0_R8P, 0.0_R8P, 0.0_R8P]
    endsubroutine free
 
    impure elemental subroutine scene3d_finalize(self)
@@ -514,6 +527,30 @@ contains
    self%colorbars = colorbar3d_object()
    endsubroutine clear_colorbars
 
+   pure subroutine set_clip_plane(self, origin, normal, on)
+   !< Configure a geometric 3D clip plane keeping half-space `(p - origin) . normal >= 0` for meshes and volumes.
+   class(scene3d_object), intent(inout)        :: self
+   real(R8P),             intent(in), optional :: origin(3)
+   real(R8P),             intent(in), optional :: normal(3)
+   logical,               intent(in), optional :: on
+   real(R8P)                                   :: nrm
+
+   self%clip_active = .true.
+   if (present(origin)) self%clip_origin = origin
+   if (present(normal)) then
+      nrm = sqrt(dot_product(normal, normal))
+      if (nrm > 1.0e-20_R8P) self%clip_normal = normal / nrm
+   endif
+   if (present(on)) self%clip_active = on
+   endsubroutine set_clip_plane
+
+   pure subroutine clear_clip_plane(self)
+   !< Disable the geometric 3D clip plane.
+   class(scene3d_object), intent(inout) :: self
+
+   self%clip_active = .false.
+   endsubroutine clear_clip_plane
+
    pure subroutine set_camera(self, position, focal, up, fov_deg, orthographic, ortho_scale, near_plane, far_plane)
    !< Configure camera position, focal target, up vector, vertical FOV, and projection mode.
    class(scene3d_object), intent(inout)        :: self         !< Scene.
@@ -537,16 +574,20 @@ contains
    call self%camera%compute_basis()
    endsubroutine set_camera
 
-   subroutine add_surface(self, surf, color, ambient, diffuse, specular, shininess, two_sided, opacity)
+   subroutine add_surface(self, surf, color, ambient, diffuse, specular, shininess, two_sided, opacity, &
+                          edges, edge_color, edge_width)
    !< Add a triangulated STL `surface_object` to the scene (opaque by default, or alpha-blended if `opacity < 1`).
-   class(scene3d_object), intent(inout)        :: self      !< Scene.
-   type(surface_object),  intent(in)           :: surf      !< 3D STL surface.
-   character(len=*),      intent(in), optional :: color     !< Hex/named color (default `'#5a5a5a'`).
+   class(scene3d_object), intent(inout)        :: self       !< Scene.
+   type(surface_object),  intent(in)           :: surf       !< 3D STL surface.
+   character(len=*),      intent(in), optional :: color      !< Hex/named color (default `'#5a5a5a'`).
    real(R8P),             intent(in), optional :: ambient, diffuse, specular, shininess !< Blinn-Phong params.
-   logical,               intent(in), optional :: two_sided !< Two-sided lighting (default `.true.`).
-   real(R8P),             intent(in), optional :: opacity   !< Surface opacity `0..1` (default `1.0`).
-   type(mesh3d_item)                           :: item      !< Scene mesh item.
-   integer(I4P)                                :: nt, t, iv !< Counters.
+   logical,               intent(in), optional :: two_sided  !< Two-sided lighting (default `.true.`).
+   real(R8P),             intent(in), optional :: opacity    !< Surface opacity `0..1` (default `1.0`).
+   logical,               intent(in), optional :: edges      !< Draw triangle wireframe edge overlay (default `.false.`).
+   character(len=*),      intent(in), optional :: edge_color !< Edge color (default `'#14141a'`).
+   real(R8P),             intent(in), optional :: edge_width !< Edge thickness [px] (default `1.0`).
+   type(mesh3d_item)                           :: item       !< Scene mesh item.
+   integer(I4P)                                :: nt, t, iv  !< Counters.
 
    nt = surf%n_triangles
    if (nt < 1_I4P) return
@@ -572,23 +613,30 @@ contains
    if (present(shininess)) item%mat%shininess = real(shininess, R4P)
    if (present(two_sided)) item%mat%two_sided = two_sided
    if (present(opacity)) item%mat%opacity = real(min(max(opacity, 0.0_R8P), 1.0_R8P), R4P)
+   if (present(edges)) item%mat%show_edges = edges
+   if (present(edge_color)) item%mat%edge_color = parse_hex_rgb(edge_color)
+   if (present(edge_width)) item%mat%edge_width = real(max(edge_width, 0.25_R8P), R4P)
    call push_mesh(self, item)
    endsubroutine add_surface
 
-   subroutine add_isosurface(self, iso, color, palette, clim, ambient, diffuse, specular, shininess, two_sided, opacity)
+   subroutine add_isosurface(self, iso, color, palette, clim, ambient, diffuse, specular, shininess, two_sided, opacity, &
+                             edges, edge_color, edge_width)
    !< Add an indexed `isosurface_object` (Q-isosurface, streamtubes, slice sheet) to the scene.
-   class(scene3d_object),   intent(inout)        :: self    !< Scene.
-   type(isosurface_object), intent(in)           :: iso     !< Indexed triangle mesh.
-   character(len=*),        intent(in), optional :: color   !< Solid color (used if no scalars or no palette).
-   character(len=*),        intent(in), optional :: palette !< Named foresight palette for `iso%scalars`.
-   real(R8P),               intent(in), optional :: clim(2) !< Scalar color range `[vmin, vmax]` (auto if omitted).
+   class(scene3d_object),   intent(inout)        :: self       !< Scene.
+   type(isosurface_object), intent(in)           :: iso        !< Indexed triangle mesh.
+   character(len=*),        intent(in), optional :: color      !< Solid color (used if no scalars or no palette).
+   character(len=*),        intent(in), optional :: palette    !< Named foresight palette for `iso%scalars`.
+   real(R8P),               intent(in), optional :: clim(2)    !< Scalar color range `[vmin, vmax]` (auto if omitted).
    real(R8P),               intent(in), optional :: ambient, diffuse, specular, shininess !< Blinn-Phong params.
-   logical,                 intent(in), optional :: two_sided !< Two-sided lighting (default `.true.`).
-   real(R8P),               intent(in), optional :: opacity !< Surface opacity `0..1` (default `1.0`).
-   type(mesh3d_item)                             :: item    !< Scene mesh item.
-   real(R8P)                                     :: lo, hi  !< Auto clim bounds.
-   integer(I4P)                                  :: nv, nt  !< Counts.
-   character(len=:), allocatable                 :: pname   !< Palette name.
+   logical,                 intent(in), optional :: two_sided  !< Two-sided lighting (default `.true.`).
+   real(R8P),               intent(in), optional :: opacity    !< Surface opacity `0..1` (default `1.0`).
+   logical,                 intent(in), optional :: edges      !< Draw triangle wireframe edge overlay (default `.false.`).
+   character(len=*),        intent(in), optional :: edge_color !< Edge color (default `'#14141a'`).
+   real(R8P),               intent(in), optional :: edge_width !< Edge thickness [px] (default `1.0`).
+   type(mesh3d_item)                             :: item       !< Scene mesh item.
+   real(R8P)                                     :: lo, hi     !< Auto clim bounds.
+   integer(I4P)                                  :: nv, nt     !< Counts.
+   character(len=:), allocatable                 :: pname      !< Palette name.
 
    nv = iso%n_vertices ; nt = iso%n_triangles
    if (nv < 1_I4P .or. nt < 1_I4P) return
@@ -607,6 +655,9 @@ contains
    if (present(shininess)) item%mat%shininess = real(shininess, R4P)
    if (present(two_sided)) item%mat%two_sided = two_sided
    if (present(opacity)) item%mat%opacity = real(min(max(opacity, 0.0_R8P), 1.0_R8P), R4P)
+   if (present(edges)) item%mat%show_edges = edges
+   if (present(edge_color)) item%mat%edge_color = parse_hex_rgb(edge_color)
+   if (present(edge_width)) item%mat%edge_width = real(max(edge_width, 0.25_R8P), R4P)
 
    if (allocated(iso%scalars) .and. (present(palette) .or. .not. present(color))) then
       allocate(item%scalars(nv))
@@ -631,15 +682,18 @@ contains
    call push_mesh(self, item)
    endsubroutine add_isosurface
 
-   subroutine add_plane(self, plane, palette, clim, ambient, diffuse, specular, opacity)
+   subroutine add_plane(self, plane, palette, clim, ambient, diffuse, specular, opacity, edges, edge_color, edge_width)
    !< Convert an axis-aligned `mesh_plane` into a 3D sheet and add it to the scene.
-   class(scene3d_object), intent(inout)        :: self    !< Scene.
-   type(mesh_plane),      intent(in)           :: plane   !< Axis-aligned slice.
-   character(len=*),      intent(in), optional :: palette !< Named palette (default `'magma'`).
-   real(R8P),             intent(in), optional :: clim(2) !< Scalar color range.
+   class(scene3d_object), intent(inout)        :: self       !< Scene.
+   type(mesh_plane),      intent(in)           :: plane      !< Axis-aligned slice.
+   character(len=*),      intent(in), optional :: palette    !< Named palette (default `'magma'`).
+   real(R8P),             intent(in), optional :: clim(2)    !< Scalar color range.
    real(R8P),             intent(in), optional :: ambient, diffuse, specular !< Material params.
-   real(R8P),             intent(in), optional :: opacity !< Sheet opacity `0..1` (default `1.0`).
-   type(isosurface_object)                     :: sheet   !< Triangulated sheet.
+   real(R8P),             intent(in), optional :: opacity    !< Sheet opacity `0..1` (default `1.0`).
+   logical,               intent(in), optional :: edges      !< Draw mesh edge overlay (default `.false.`).
+   character(len=*),      intent(in), optional :: edge_color !< Edge color.
+   real(R8P),             intent(in), optional :: edge_width !< Edge thickness [px].
+   type(isosurface_object)                     :: sheet      !< Triangulated sheet.
    real(R8P)                                   :: amb, dif, spc
 
    call plane_to_mesh(plane, sheet)
@@ -647,21 +701,26 @@ contains
    dif = 0.35_R8P ; if (present(diffuse)) dif = diffuse
    spc = 0.05_R8P ; if (present(specular)) spc = specular
    if (present(palette)) then
-      call self%add_isosurface(sheet, palette=palette, clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity)
+      call self%add_isosurface(sheet, palette=palette, clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity, &
+                               edges=edges, edge_color=edge_color, edge_width=edge_width)
    else
-      call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity)
+      call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity, &
+                               edges=edges, edge_color=edge_color, edge_width=edge_width)
    endif
    endsubroutine add_plane
 
-   subroutine add_oblique(self, oplane, palette, clim, ambient, diffuse, specular, opacity)
+   subroutine add_oblique(self, oplane, palette, clim, ambient, diffuse, specular, opacity, edges, edge_color, edge_width)
    !< Convert an arbitrary `mesh_oblique_plane` into a 3D sheet and add it to the scene.
-   class(scene3d_object),    intent(inout)        :: self    !< Scene.
-   type(mesh_oblique_plane), intent(in)           :: oplane  !< Oblique slice.
-   character(len=*),         intent(in), optional :: palette !< Named palette (default `'magma'`).
-   real(R8P),                intent(in), optional :: clim(2) !< Scalar color range.
+   class(scene3d_object),    intent(inout)        :: self       !< Scene.
+   type(mesh_oblique_plane), intent(in)           :: oplane     !< Oblique slice.
+   character(len=*),         intent(in), optional :: palette    !< Named palette (default `'magma'`).
+   real(R8P),                intent(in), optional :: clim(2)    !< Scalar color range.
    real(R8P),                intent(in), optional :: ambient, diffuse, specular !< Material params.
-   real(R8P),                intent(in), optional :: opacity !< Sheet opacity `0..1` (default `1.0`).
-   type(isosurface_object)                        :: sheet   !< Triangulated sheet.
+   real(R8P),                intent(in), optional :: opacity    !< Sheet opacity `0..1` (default `1.0`).
+   logical,                  intent(in), optional :: edges      !< Draw mesh edge overlay (default `.false.`).
+   character(len=*),         intent(in), optional :: edge_color !< Edge color.
+   real(R8P),                intent(in), optional :: edge_width !< Edge thickness [px].
+   type(isosurface_object)                        :: sheet      !< Triangulated sheet.
    real(R8P)                                      :: amb, dif, spc
 
    call oblique_to_mesh(oplane, sheet)
@@ -669,15 +728,42 @@ contains
    dif = 0.35_R8P ; if (present(diffuse)) dif = diffuse
    spc = 0.05_R8P ; if (present(specular)) spc = specular
    if (present(palette)) then
-      call self%add_isosurface(sheet, palette=palette, clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity)
+      call self%add_isosurface(sheet, palette=palette, clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity, &
+                               edges=edges, edge_color=edge_color, edge_width=edge_width)
    else
-      call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity)
+      call self%add_isosurface(sheet, palette='magma', clim=clim, ambient=amb, diffuse=dif, specular=spc, opacity=opacity, &
+                               edges=edges, edge_color=edge_color, edge_width=edge_width)
    endif
    endsubroutine add_oblique
 
+   subroutine add_glyphs(self, pts, vecs, kind, scale, radius, scalars, n_sides, min_mag, color, palette, clim, &
+                         ambient, diffuse, specular, shininess, opacity)
+   !< Generate and add 3D vector glyphs (`'arrow'`, `'cone'`, `'sphere'`) to `self`.
+   class(scene3d_object), intent(inout)        :: self       !< Scene.
+   real(R8P),             intent(in)           :: pts(:,:)   !< Anchor positions `(3, n)`.
+   real(R8P),             intent(in)           :: vecs(:,:)  !< Vectors `(3, n)`.
+   character(len=*),      intent(in), optional :: kind       !< `'arrow'` (default), `'cone'`, or `'sphere'`.
+   real(R8P),             intent(in), optional :: scale      !< Length scale (`<=0` auto).
+   real(R8P),             intent(in), optional :: radius     !< Shaft/base radius ratio.
+   real(R8P),             intent(in), optional :: scalars(:) !< Optional per-glyph scalar coloring.
+   integer(I4P),          intent(in), optional :: n_sides    !< Circumferential facets (default `8`).
+   real(R8P),             intent(in), optional :: min_mag    !< Minimum magnitude threshold.
+   character(len=*),      intent(in), optional :: color      !< Solid glyph color.
+   character(len=*),      intent(in), optional :: palette    !< Named palette for scalar coloring.
+   real(R8P),             intent(in), optional :: clim(2)    !< Scalar range.
+   real(R8P),             intent(in), optional :: ambient, diffuse, specular, shininess, opacity
+   type(isosurface_object)                     :: gmesh
+
+   call glyphs_to_mesh(pts, vecs, gmesh, kind=kind, scale=scale, radius=radius, scalars=scalars, &
+                       n_sides=n_sides, min_mag=min_mag)
+   if (gmesh%n_triangles < 1_I4P) return
+   call self%add_isosurface(gmesh, color=color, palette=palette, clim=clim, ambient=ambient, diffuse=diffuse, &
+                            specular=specular, shininess=shininess, opacity=opacity)
+   endsubroutine add_glyphs
+
    subroutine add_volume(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
                          cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only, use_fp32, v_range, &
-                         vol_shadows, vol_shadow_strength, scattering_g, amr_level)
+                         vol_shadows, vol_shadow_strength, scattering_g, amr_level, grad_opacity, grad_scale)
    !< Attach a 3D translucent `volume_object` (8-bit `u8` or direct FP32 `v` via `use_fp32=.true.`) for raycasting.
    !< Multiple calls append up to `MAX_VOLUMES` simultaneous overlapping volumes with additive Beer-Lambert mixing.
    class(scene3d_object),          intent(inout)        :: self
@@ -697,6 +783,8 @@ contains
    real(R8P),                      intent(in), optional :: vol_shadow_strength
    real(R8P),                      intent(in), optional :: scattering_g
    integer(I4P),                   intent(in), optional :: amr_level
+   real(R8P),                      intent(in), optional :: grad_opacity
+   real(R8P),                      intent(in), optional :: grad_scale
    integer(I4P)                                         :: slot
 
    if (.not. allocated(self%volumes)) allocate(self%volumes(MAX_VOLUMES))
@@ -710,7 +798,8 @@ contains
                                  specular=specular, shininess=shininess, jitter=jitter, cutaway=cutaway, &
                                  cutaway_axis=cutaway_axis, cutaway_angle=cutaway_angle, cutaway_bow_only=cutaway_bow_only, &
                                  use_fp32=use_fp32, v_range=v_range, vol_shadows=vol_shadows, &
-                                 vol_shadow_strength=vol_shadow_strength, scattering_g=scattering_g, amr_level=amr_level)
+                                 vol_shadow_strength=vol_shadow_strength, scattering_g=scattering_g, amr_level=amr_level, &
+                                 grad_opacity=grad_opacity, grad_scale=grad_scale)
    endsubroutine add_volume
 
    subroutine upload_volumes_device(self)
@@ -761,7 +850,8 @@ contains
    real(R4P),    allocatable             :: mat_props(:,:), mat_col(:,:), mat_clim(:,:), mat_lut(:,:,:)
    integer(I4P), allocatable             :: mat_usesc(:), sm_toff(:), sm_ttris(:)
    real(R4P),    allocatable             :: tri_xy(:,:), tri_attr(:,:), sm_tri(:,:)
-   logical                               :: shaded_gpu
+   real(R4P)                             :: e0_raw, e1_raw, e2_raw, inv_l0, inv_l1, inv_l2, d_edge, ew_px, ef_w
+   logical                               :: shaded_gpu, any_edges, do_edge_m
    real(R4P), parameter                  :: SSAO_ANG(12) = [ &
       0.000_R4P, 0.524_R4P, 1.047_R4P, 1.571_R4P, 2.094_R4P, 2.618_R4P, &
       3.142_R4P, 3.665_R4P, 4.189_R4P, 4.712_R4P, 5.236_R4P, 5.760_R4P]
@@ -885,8 +975,12 @@ contains
    need_smap = do_shad .or. need_smap_host
 
    ! 2b. Full GPU path: rasterize tiles + optional shadow map + deferred shade entirely on device
+   any_edges = .false.
+   do m = 1_I4P, self%n_meshes
+      if (self%meshes(m)%mat%opacity >= 0.999_R4P .and. self%meshes(m)%mat%show_edges) any_edges = .true.
+   enddo
    shaded_gpu = .false.
-   if (gpu_is_available() .and. self%n_meshes > 0_I4P) then
+   if (gpu_is_available() .and. self%n_meshes > 0_I4P .and. .not. any_edges) then
       allocate(tri_xy(7, pt%n), tri_attr(15, pt%n))
       !$omp parallel do default(none) shared(pt, tri_xy, tri_attr) private(it) schedule(static)
       do it = 1_I4P, pt%n
@@ -974,7 +1068,8 @@ contains
    !$omp shared(ntiles, ntx, w, h, tile_off, tile_tris, pt, self, is_ortho, zbuf, nbuf, abuf, mbuf) &
    !$omp private(tid, tx, ty, x0, x1, y0, y1, tz, tn, ta, tm, t0, t1, k, t_idx, &
    !$omp         sx0, sy0, sx1, sy1, sx2, sy2, inv_a, bx0, bx1, by0, by1, px, py, lx, ly, &
-   !$omp         px_c, py_c, w0, w1, w2, iz, zv, nxv, nyv, nzv, nrm, mid, sc, fidx, lut_i) &
+   !$omp         px_c, py_c, w0, w1, w2, e0_raw, e1_raw, e2_raw, inv_l0, inv_l1, inv_l2, d_edge, ew_px, ef_w, do_edge_m, &
+   !$omp         iz, zv, nxv, nyv, nzv, nrm, mid, sc, fidx, lut_i) &
    !$omp schedule(dynamic, 1)
    do tid = 1_I4P, ntiles
       t0 = tile_off(tid)
@@ -999,6 +1094,15 @@ contains
          sx2 = pt%sx2(t_idx) ; sy2 = pt%sy2(t_idx)
          inv_a = pt%inv_area(t_idx)
          mid = pt%mat_id(t_idx)
+         do_edge_m = self%meshes(mid)%mat%show_edges
+         if (do_edge_m) then
+            inv_l0 = 1.0_R4P / max(sqrt((sx2 - sx1)**2 + (sy2 - sy1)**2), 1.0e-6_R4P)
+            inv_l1 = 1.0_R4P / max(sqrt((sx0 - sx2)**2 + (sy0 - sy2)**2), 1.0e-6_R4P)
+            inv_l2 = 1.0_R4P / max(sqrt((sx1 - sx0)**2 + (sy1 - sy0)**2), 1.0e-6_R4P)
+            ew_px = self%meshes(mid)%mat%edge_width
+         else
+            inv_l0 = 0.0_R4P ; inv_l1 = 0.0_R4P ; inv_l2 = 0.0_R4P ; ew_px = 0.0_R4P
+         endif
 
          bx0 = max(x0, int(floor(min(sx0, min(sx1, sx2))), I4P) + 1_I4P)
          bx1 = min(x1, int(ceiling(max(sx0, max(sx1, sx2))), I4P))
@@ -1011,14 +1115,14 @@ contains
             py_c = real(py, R4P) - 0.5_R4P
             do px = bx0, bx1
                px_c = real(px, R4P) - 0.5_R4P
-               w0 = (sx2 - sx1) * (py_c - sy1) - (sy2 - sy1) * (px_c - sx1)
-               if (w0 < 0.0_R4P) cycle
-               w1 = (sx0 - sx2) * (py_c - sy2) - (sy0 - sy2) * (px_c - sx2)
-               if (w1 < 0.0_R4P) cycle
-               w2 = (sx1 - sx0) * (py_c - sy0) - (sy1 - sy0) * (px_c - sx0)
-               if (w2 < 0.0_R4P) cycle
+               e0_raw = (sx2 - sx1) * (py_c - sy1) - (sy2 - sy1) * (px_c - sx1)
+               if (e0_raw < 0.0_R4P) cycle
+               e1_raw = (sx0 - sx2) * (py_c - sy2) - (sy0 - sy2) * (px_c - sx2)
+               if (e1_raw < 0.0_R4P) cycle
+               e2_raw = (sx1 - sx0) * (py_c - sy0) - (sy1 - sy0) * (px_c - sx0)
+               if (e2_raw < 0.0_R4P) cycle
 
-               w0 = w0 * inv_a ; w1 = w1 * inv_a ; w2 = w2 * inv_a
+               w0 = e0_raw * inv_a ; w1 = e1_raw * inv_a ; w2 = e2_raw * inv_a
                if (is_ortho) then
                   zv = w0 * pt%iz0(t_idx) + w1 * pt%iz1(t_idx) + w2 * pt%iz2(t_idx)
                else
@@ -1060,6 +1164,13 @@ contains
                   ta(:, lx, ly) = self%meshes(mid)%mat%lut(:, lut_i)
                else
                   ta(:, lx, ly) = self%meshes(mid)%mat%color
+               endif
+               if (do_edge_m) then
+                  d_edge = min(e0_raw * inv_l0, min(e1_raw * inv_l1, e2_raw * inv_l2))
+                  if (d_edge < ew_px + 0.35_R4P) then
+                     ef_w = min(1.0_R4P, max(0.0_R4P, (ew_px + 0.35_R4P - d_edge) / 0.85_R4P))
+                     ta(:, lx, ly) = (1.0_R4P - ef_w) * ta(:, lx, ly) + ef_w * self%meshes(mid)%mat%edge_color
+                  endif
                endif
             enddo
          enddo
@@ -1302,6 +1413,11 @@ contains
       !$omp end parallel do
       do t = 1_I4P, nt
          i1 = scene%meshes(m)%triangles(1, t) ; i2 = scene%meshes(m)%triangles(2, t) ; i3 = scene%meshes(m)%triangles(3, t)
+         if (scene%clip_active) then
+            if (dot_product(real(scene%meshes(m)%vertices(:, i1), R8P) - scene%clip_origin, scene%clip_normal) < 0.0_R8P .and. &
+                dot_product(real(scene%meshes(m)%vertices(:, i2), R8P) - scene%clip_origin, scene%clip_normal) < 0.0_R8P .and. &
+                dot_product(real(scene%meshes(m)%vertices(:, i3), R8P) - scene%clip_origin, scene%clip_normal) < 0.0_R8P) cycle
+         endif
          sx0 = vu(i1) ; sy0 = vv(i1) ; dd0 = vd(i1)
          sx1 = vu(i2) ; sy1 = vv(i2) ; dd1 = vd(i2)
          sx2 = vu(i3) ; sy2 = vv(i3) ; dd2 = vd(i3)
@@ -1573,6 +1689,12 @@ contains
    endif
 
    ! GPU K-buffer (`K = 8`) + optional inline FP32/u8 volume raycasting path
+   if (self%clip_active) use_gpu = .false.
+   if (do_vol .and. allocated(self%volumes)) then
+      do m = 1_I4P, self%n_volumes
+         if (self%volumes(m)%grad_opacity > 1.0e-5_R4P) use_gpu = .false.
+      enddo
+   endif
    if (use_gpu .and. self%n_meshes > 0_I4P) then
       allocate(tri_xy(7, pt%n), tri_attr(15, pt%n))
       !$omp parallel do default(none) shared(pt, tri_xy, tri_attr) private(it) schedule(static)
@@ -1933,6 +2055,13 @@ contains
          has_trans = .true. ; exit
       endif
    enddo
+   if (allocated(self%volumes)) then
+      do iv = 1_I4P, self%n_volumes
+         self%volumes(iv)%clip_active = self%clip_active
+         self%volumes(iv)%clip_origin = real(self%clip_origin, R4P)
+         self%volumes(iv)%clip_normal = real(self%clip_normal, R4P)
+      enddo
+   endif
    if (has_trans) then
       call self%render_translucent(rw, rh, rgb, zbuf)
    elseif (self%n_volumes == 1_I4P .and. allocated(self%volumes)) then
@@ -2119,6 +2248,11 @@ contains
    real(R4P), allocatable                     :: vx(:), vy(:), vz(:), vnx(:), vny(:), vnz(:)
    real(R4P)                                  :: p0(3), p1(3), p2(3), n0(3), n1(3), n2(3), s0, s1, s2
    real(R4P)                                  :: p_in(3, 4), n_in(3, 4), s_in(4), p_out(3, 4), n_out(3, 4), s_out(4)
+   real(R4P)                                  :: pc_out(3, 4), nc_out(3, 4), sc_out(4), d_in(4)
+   real(R4P)                                  :: cl_o(3), cl_n(3)
+   real(R4P), allocatable                     :: csd(:)
+   integer(I4P)                               :: nc_v, kc
+   logical                                    :: do_clip
    real(R4P)                                  :: plo(3), phi(3), diag
    real(R4P)                                  :: iz0, iz1, iz2, sx0, sy0, sx1, sy1, sx2, sy2, area, tmp
    real(R4P)                                  :: minx, maxx, miny, maxy, rw, rh, inv_ts
@@ -2141,6 +2275,9 @@ contains
    hh = 0.5_R4P * real(h, R4P)
    rw = real(w, R4P) ; rh = real(h, R4P)
    inv_ts = 1.0_R4P / real(tile_sz, R4P)
+   do_clip = scene%clip_active
+   cl_o = real(scene%clip_origin, R4P)
+   cl_n = real(scene%clip_normal, R4P)
 
    ntot = 0_I4P
    do m = 1_I4P, scene%n_meshes
@@ -2161,6 +2298,16 @@ contains
       if (nv < 1_I4P .or. nt < 1_I4P) cycle
       has_s = scene%meshes(m)%mat%use_scalar .and. allocated(scene%meshes(m)%scalars)
       allocate(vx(nv), vy(nv), vz(nv), vnx(nv), vny(nv), vnz(nv))
+      if (do_clip) then
+         allocate(csd(nv))
+         !$omp parallel do default(none) shared(nv, scene, m, cl_o, cl_n, csd) private(iv) schedule(static)
+         do iv = 1_I4P, nv
+            csd(iv) = (scene%meshes(m)%vertices(1, iv) - cl_o(1)) * cl_n(1) + &
+                      (scene%meshes(m)%vertices(2, iv) - cl_o(2)) * cl_n(2) + &
+                      (scene%meshes(m)%vertices(3, iv) - cl_o(3)) * cl_n(3)
+         enddo
+         !$omp end parallel do
+      endif
 
       !$omp parallel do default(none) &
       !$omp shared(nv, scene, m, cx, cy, cz, rx, ry, rz, ux, uy, uz, fx, fy, fz, vx, vy, vz, vnx, vny, vnz) &
@@ -2197,11 +2344,41 @@ contains
          i1 = scene%meshes(m)%triangles(1, t)
          i2 = scene%meshes(m)%triangles(2, t)
          i3 = scene%meshes(m)%triangles(3, t)
+         if (do_clip) then
+            if (csd(i1) < 0.0_R4P .and. csd(i2) < 0.0_R4P .and. csd(i3) < 0.0_R4P) cycle
+         endif
          if (vz(i1) < zn .and. vz(i2) < zn .and. vz(i3) < zn) cycle
          if (has_s) then
             s0 = scene%meshes(m)%scalars(i1) ; s1 = scene%meshes(m)%scalars(i2) ; s2 = scene%meshes(m)%scalars(i3)
          else
             s0 = 0.0_R4P ; s1 = 0.0_R4P ; s2 = 0.0_R4P
+         endif
+
+         if (do_clip) then
+            if (csd(i1) < 0.0_R4P .or. csd(i2) < 0.0_R4P .or. csd(i3) < 0.0_R4P) then
+               p_in(:, 1) = [vx(i1), vy(i1), vz(i1)]
+               p_in(:, 2) = [vx(i2), vy(i2), vz(i2)]
+               p_in(:, 3) = [vx(i3), vy(i3), vz(i3)]
+               n_in(:, 1) = [vnx(i1), vny(i1), vnz(i1)]
+               n_in(:, 2) = [vnx(i2), vny(i2), vnz(i2)]
+               n_in(:, 3) = [vnx(i3), vny(i3), vnz(i3)]
+               s_in(1) = s0 ; s_in(2) = s1 ; s_in(3) = s2
+               d_in(1) = csd(i1) ; d_in(2) = csd(i2) ; d_in(3) = csd(i3)
+               call clip_signed_plane(p_in, n_in, s_in, d_in, 3_I4P, pc_out, nc_out, sc_out, nc_v)
+               do kc = 1_I4P, nc_v - 2_I4P
+                  p_in(:, 1) = pc_out(:, 1) ; p_in(:, 2) = pc_out(:, kc + 1_I4P) ; p_in(:, 3) = pc_out(:, kc + 2_I4P)
+                  n_in(:, 1) = nc_out(:, 1) ; n_in(:, 2) = nc_out(:, kc + 1_I4P) ; n_in(:, 3) = nc_out(:, kc + 2_I4P)
+                  s_in(1) = sc_out(1) ; s_in(2) = sc_out(kc + 1_I4P) ; s_in(3) = sc_out(kc + 2_I4P)
+                  call clip_near_plane(p_in, n_in, s_in, 3_I4P, zn, p_out, n_out, s_out, n_out_v)
+                  do k = 1_I4P, n_out_v - 2_I4P
+                     call emit_projected_tri(pt, p_out(:, 1), p_out(:, k + 1_I4P), p_out(:, k + 2_I4P), &
+                                             n_out(:, 1), n_out(:, k + 1_I4P), n_out(:, k + 2_I4P), &
+                                             s_out(1), s_out(k + 1_I4P), s_out(k + 2_I4P), &
+                                             m, w, h, tile_sz, ntx, nty, hw, hh, fy_p, sc_o, is_ortho)
+                  enddo
+               enddo
+               cycle
+            endif
          endif
 
          if (vz(i1) >= zn .and. vz(i2) >= zn .and. vz(i3) >= zn) then
@@ -2272,6 +2449,7 @@ contains
          endif
       enddo
       deallocate(vx, vy, vz, vnx, vny, vnz)
+      if (allocated(csd)) deallocate(csd)
    enddo
 
    if (phi(1) > plo(1)) then
@@ -2386,6 +2564,42 @@ contains
       endif
    enddo
    endsubroutine clip_near_plane
+
+   pure subroutine clip_signed_plane(p_in, n_in, s_in, d_in, n_in_v, p_out, n_out, s_out, n_out_v)
+   !< Sutherland-Hodgman clip of a convex polygon against a half-space given per-vertex signed distances `d_in >= 0`.
+   real(R4P),    intent(in)  :: p_in(3, 4), n_in(3, 4), s_in(4), d_in(4)
+   integer(I4P), intent(in)  :: n_in_v
+   real(R4P),    intent(out) :: p_out(3, 4), n_out(3, 4), s_out(4)
+   integer(I4P), intent(out) :: n_out_v
+   integer(I4P)              :: i, j
+   real(R4P)                 :: da, db, t
+
+   n_out_v = 0_I4P
+   do i = 1_I4P, n_in_v
+      j = mod(i, n_in_v) + 1_I4P
+      da = d_in(i)
+      db = d_in(j)
+      if (da >= 0.0_R4P) then
+         n_out_v = n_out_v + 1_I4P
+         p_out(:, n_out_v) = p_in(:, i)
+         n_out(:, n_out_v) = n_in(:, i)
+         s_out(n_out_v) = s_in(i)
+         if (db < 0.0_R4P) then
+            t = da / (da - db)
+            n_out_v = n_out_v + 1_I4P
+            p_out(:, n_out_v) = p_in(:, i) + t * (p_in(:, j) - p_in(:, i))
+            n_out(:, n_out_v) = n_in(:, i) + t * (n_in(:, j) - n_in(:, i))
+            s_out(n_out_v) = s_in(i) + t * (s_in(j) - s_in(i))
+         endif
+      elseif (db >= 0.0_R4P) then
+         t = da / (da - db)
+         n_out_v = n_out_v + 1_I4P
+         p_out(:, n_out_v) = p_in(:, i) + t * (p_in(:, j) - p_in(:, i))
+         n_out(:, n_out_v) = n_in(:, i) + t * (n_in(:, j) - n_in(:, i))
+         s_out(n_out_v) = s_in(i) + t * (s_in(j) - s_in(i))
+      endif
+   enddo
+   endsubroutine clip_signed_plane
 
    !--- Internal Helpers -----------------------------------------------------------------------------------------------
 

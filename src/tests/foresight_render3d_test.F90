@@ -46,12 +46,13 @@ call check_multivolume_scene(nfail)
 call check_volumetric_shadows_scattering(nfail)
 call check_scene_dsl_volume_upgrades(nfail)
 call check_3d_hud_title_colorbar(nfail)
+call check_edges_clip_glyphs_gradop(nfail)
 
 if (nfail /= 0_I4P) then
    print '(A,I0,A)', 'foresight_render3d_test: FAILED (', nfail, ' failures)'
    error stop 'foresight_render3d_test failed'
 endif
-print '(A)', 'foresight_render3d_test: all 17 checks passed.'
+print '(A)', 'foresight_render3d_test: all 18 checks passed.'
 
 contains
    subroutine check_depth_occlusion(nfail)
@@ -1428,6 +1429,141 @@ contains
             n_top, n_right, n_bot, ndiff
    endif
    endsubroutine check_3d_hud_title_colorbar
+
+   subroutine check_edges_clip_glyphs_gradop(nfail)
+   !< Verify Step 1.2 upgrades: surface-with-edges, 3D clip plane (meshes & volumes), 3D vector glyphs,
+   !< and volume gradient-magnitude opacity modulation.
+   integer(I4P), intent(inout)    :: nfail
+   integer(I4P), parameter        :: W = 240_I4P, H = 200_I4P, NV = 24_I4P
+   type(scene3d_object)           :: sc
+   type(surface_object)           :: box
+   type(volume_object)            :: vol
+   type(transfer_function_object) :: tf
+   real(R8P),    allocatable      :: tv(:,:,:)
+   real(R8P)                      :: pts(3, 4), vecs(3, 4)
+   integer(I4P), allocatable      :: r_plain(:,:,:), r_edge(:,:,:), r_clip(:,:,:), r_gl(:,:,:)
+   integer(I4P), allocatable      :: r_vfull(:,:,:), r_vclip(:,:,:), r_vgmod(:,:,:)
+   character(len=:), allocatable  :: msg
+   integer(I4P)                   :: ios, n_edge_dark, n_left_hit, n_right_hit, n_gl_px
+   integer(I4P)                   :: n_vleft, n_vright, n_vfull_nonbg, n_vgmod_nonbg, i, j, k, px, py
+   real(R4P)                      :: cx, cy, cz, r2
+
+   ! 1. Surface-with-edges: black edges on light-colored box must darken edge pixels vs plain box
+   call make_box_surface([-0.6_R8P, -0.6_R8P, -0.6_R8P], [0.6_R8P, 0.6_R8P, 0.6_R8P], tv)
+   call box%set_triangles(tv, ios, msg)
+   call sc%init(width=W, height=H, background='#ffffff', ssao=.false.)
+   call sc%set_camera([0.0_R8P, -3.2_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc%add_surface(box, color='#e0e0e0', ambient=0.7_R8P, diffuse=0.3_R8P)
+   call sc%render(r_plain, ios, msg)
+
+   call sc%init(width=W, height=H, background='#ffffff', ssao=.false.)
+   call sc%set_camera([0.0_R8P, -3.2_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc%add_surface(box, color='#e0e0e0', ambient=0.7_R8P, diffuse=0.3_R8P, &
+                       edges=.true., edge_color='#000000', edge_width=1.5_R8P)
+   call sc%render(r_edge, ios, msg)
+   n_edge_dark = 0_I4P
+   do py = 1_I4P, H
+      do px = 1_I4P, W
+         if (r_plain(1, px, py) - r_edge(1, px, py) > 40_I4P) n_edge_dark = n_edge_dark + 1_I4P
+      enddo
+   enddo
+
+   ! 2. Clip plane on mesh: keep x >= 0 (right half of screen when viewing along +Y) -> left half must be 100% background
+   call sc%init(width=W, height=H, background='#ffffff', ssao=.false.)
+   call sc%set_camera([0.0_R8P, -3.2_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc%set_clip_plane(origin=[0.0_R8P, 0.0_R8P, 0.0_R8P], normal=[1.0_R8P, 0.0_R8P, 0.0_R8P])
+   call sc%add_surface(box, color='#2040a0')
+   call sc%render(r_clip, ios, msg)
+   n_left_hit = 0_I4P ; n_right_hit = 0_I4P
+   do py = 1_I4P, H
+      do px = 1_I4P, W / 2_I4P - 2_I4P
+         if (any(r_clip(1:3, px, py) /= 255_I4P)) n_left_hit = n_left_hit + 1_I4P
+      enddo
+      do px = W / 2_I4P + 2_I4P, W
+         if (any(r_clip(1:3, px, py) /= 255_I4P)) n_right_hit = n_right_hit + 1_I4P
+      enddo
+   enddo
+
+   ! 3. 3D vector glyphs (arrows + cones + spheres)
+   pts(:, 1) = [-0.5_R8P, 0.0_R8P, -0.3_R8P] ; vecs(:, 1) = [0.6_R8P, 0.0_R8P, 0.4_R8P]
+   pts(:, 2) = [ 0.5_R8P, 0.0_R8P, -0.3_R8P] ; vecs(:, 2) = [-0.4_R8P, 0.2_R8P, 0.5_R8P]
+   pts(:, 3) = [-0.4_R8P, 0.0_R8P,  0.3_R8P] ; vecs(:, 3) = [0.5_R8P, -0.1_R8P, 0.3_R8P]
+   pts(:, 4) = [ 0.4_R8P, 0.0_R8P,  0.3_R8P] ; vecs(:, 4) = [0.3_R8P, 0.3_R8P, -0.4_R8P]
+   call sc%init(width=W, height=H, background='#ffffff', ssao=.false.)
+   call sc%set_camera([0.0_R8P, -3.2_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=35.0_R8P)
+   call sc%add_glyphs(pts(:, 1:2), vecs(:, 1:2), kind='arrow', scale=0.8_R8P, palette='plasma')
+   call sc%add_glyphs(pts(:, 3:3), vecs(:, 3:3), kind='cone',  scale=0.8_R8P, color='#d62728')
+   call sc%add_glyphs(pts(:, 4:4), vecs(:, 4:4), kind='sphere', scale=0.4_R8P, color='#2ca02c')
+   call sc%render(r_gl, ios, msg)
+   n_gl_px = 0_I4P
+   do py = 1_I4P, H
+      do px = 1_I4P, W
+         if (any(r_gl(1:3, px, py) /= 255_I4P)) n_gl_px = n_gl_px + 1_I4P
+      enddo
+   enddo
+
+   ! 4. Volume clip plane + gradient-magnitude opacity modulation (constant interior sphere -> grad_opacity=1 suppresses core)
+   vol%nx = NV ; vol%ny = NV ; vol%nz = NV
+   vol%lo = [-1.0_R8P, -1.0_R8P, -1.0_R8P]
+   vol%spacing = [2.0_R8P / real(NV, R8P), 2.0_R8P / real(NV, R8P), 2.0_R8P / real(NV, R8P)]
+   allocate(vol%v(NV, NV, NV))
+   do k = 1_I4P, NV
+      cz = real(vol%lo(3) + (real(k, R8P) - 0.5_R8P) * vol%spacing(3), R4P)
+      do j = 1_I4P, NV
+         cy = real(vol%lo(2) + (real(j, R8P) - 0.5_R8P) * vol%spacing(2), R4P)
+         do i = 1_I4P, NV
+            cx = real(vol%lo(1) + (real(i, R8P) - 0.5_R8P) * vol%spacing(1), R4P)
+            r2 = cx * cx + cy * cy + cz * cz
+            if (r2 < 0.36_R4P) then
+               vol%v(i, j, k) = 1.0_R4P
+            elseif (r2 < 0.64_R4P) then
+               vol%v(i, j, k) = (0.64_R4P - r2) / 0.28_R4P
+            else
+               vol%v(i, j, k) = 0.0_R4P
+            endif
+         enddo
+      enddo
+   enddo
+   call tf%set_extinction(4.0_R8P, palette='inferno')
+
+   call sc%init(width=W, height=H, background='#000000', ssao=.false.)
+   call sc%set_camera([0.0_R8P, -3.4_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+   call sc%add_volume(vol, tf, sample_step=0.5_R8P, shade=.false., jitter=.false., use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P])
+   call sc%render(r_vfull, ios, msg)
+
+   call sc%set_clip_plane(origin=[0.0_R8P, 0.0_R8P, 0.0_R8P], normal=[1.0_R8P, 0.0_R8P, 0.0_R8P])
+   call sc%render(r_vclip, ios, msg)
+
+   call sc%init(width=W, height=H, background='#000000', ssao=.false.)
+   call sc%set_camera([0.0_R8P, -3.4_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=36.0_R8P)
+   call sc%add_volume(vol, tf, sample_step=0.5_R8P, shade=.false., jitter=.false., use_fp32=.true., v_range=[0.0_R8P, 1.0_R8P], &
+                      grad_opacity=1.0_R8P)
+   call sc%render(r_vgmod, ios, msg)
+
+   n_vleft = 0_I4P ; n_vright = 0_I4P
+   do py = 1_I4P, H
+      do px = 1_I4P, W / 2_I4P - 2_I4P
+         if (any(r_vclip(1:3, px, py) > 2_I4P)) n_vleft = n_vleft + 1_I4P
+      enddo
+      do px = W / 2_I4P + 2_I4P, W
+         if (any(r_vclip(1:3, px, py) > 2_I4P)) n_vright = n_vright + 1_I4P
+      enddo
+   enddo
+   ! Center ray passes through flat interior plateau: grad_opacity=1 must drastically lower center luminance vs full
+   n_vfull_nonbg = sum(r_vfull(1:3, W / 2_I4P, H / 2_I4P))
+   n_vgmod_nonbg = sum(r_vgmod(1:3, W / 2_I4P, H / 2_I4P))
+
+   call sc%free()
+   if (ios /= 0_I4P .or. n_edge_dark < 300_I4P .or. n_left_hit /= 0_I4P .or. n_right_hit < 500_I4P .or. &
+       n_gl_px < 400_I4P .or. n_vleft /= 0_I4P .or. n_vright < 500_I4P .or. n_vgmod_nonbg >= n_vfull_nonbg) then
+      print '(A,7I7)', 'FAIL check_edges_clip_glyphs_gradop: ', &
+            n_edge_dark, n_left_hit, n_right_hit, n_gl_px, n_vleft, n_vright, n_vgmod_nonbg
+      nfail = nfail + 1_I4P
+   else
+      print '(A,7I6)', '  ok edges+clip(mesh&vol)+glyphs+grad_op: edge,mL,mR,gl,vL,vR,ctr=', &
+            n_edge_dark, n_left_hit, n_right_hit, n_gl_px, n_vleft, n_vright, n_vgmod_nonbg
+   endif
+   endsubroutine check_edges_clip_glyphs_gradop
 
    subroutine make_box_surface(lo, hi, tv)
    real(R8P),              intent(in)  :: lo(3), hi(3)

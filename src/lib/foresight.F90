@@ -7,6 +7,7 @@ use foresight_backend, only : axes_view, backend_object
 use foresight_figure, only : figure_info, figure_object
 use foresight_fit, only : fit, fit_report, fit_result, fit_settings, model_function
 use foresight_fingerprint, only : file_fingerprint
+use foresight_glyphs, only : glyphs_to_mesh, mesh_sample_glyphs
 use foresight_gpu, only : gpu_backend_name, gpu_init, gpu_is_available, gpu_set_enabled, gpu_sync
 use foresight_insitu_device_kernels, only : INSITU_OP_GRAD, INSITU_OP_LAPL, INSITU_OP_VAR, INSITU_OP_VMAG, &
                                             slice_adam_device_blocks
@@ -104,6 +105,9 @@ public :: write_vtk_unstructured
 public :: write_vtk_unstructured_series
 ! expose Marching Cubes 3D isosurfaces and .vtp export
 public :: isosurface_object
+! expose 3D vector glyph geometry generators
+public :: glyphs_to_mesh
+public :: mesh_sample_glyphs
 ! expose 2D Fast-LIC and Color-LIC
 public :: color_lic
 public :: integrate_surface_loads

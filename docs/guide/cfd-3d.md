@@ -52,6 +52,9 @@ call q_iso%write_vtp('q_criterion.vtp', iostat, iomsg, format='binary')
 - **Deferred FP32 tile rasterization + studio Blinn-Phong lighting + deterministic SSAO** cavity darkening and optional 2×2 supersampling (`ssaa=.true.`).
 - **Alpha-blended translucent meshes (`opacity < 1.0`)**: deterministic per-tile bounded K-buffer (`K = 8` depth-sorted fragments per pixel) compositing nested translucent isosurfaces, STL shells, and semi-transparent slices front-to-back over opaque geometry with exact opaque Z-buffer rejection and depth-interleaved volume raycasting (`opacity` / `alpha` in `add_surface`, `add_isosurface`, `add_plane`, `add_oblique`, and `scene { ... }`).
 - **Directional key-light soft shadows (`set_shadows`, `shadows on`)**: orthographic shadow map rendered from the key-light direction with slope-scaled normal bias and 3×3 PCF soft filtering (`size`, `bias`, `strength` configurable from Fortran or the `scene { ... }` DSL), giving crisp depth cues for lifted vortex cores and immersed bodies over background slice planes.
+- **Surface-with-edges wireframe overlay (`edges=.true.`)**: screen-space anti-aliased barycentric triangle edges (`edges`, `edge_color`, `edge_width`) on any STL body, isosurface, slice sheet, or exterior boundary.
+- **Geometric 3D clip plane (`set_clip_plane`, `clear_clip_plane`)**: exact half-space clipping `(p - origin)·normal >= 0` across opaque/translucent meshes, shadow maps, and direct volume raycasting.
+- **3D vector glyphs (`foresight_glyphs`, `add_glyphs`)**: arrow, cone, and sphere triangle meshes (`glyphs_to_mesh`, `mesh_sample_glyphs`) with smooth unit normals and magnitude/scalar coloring.
 - **3D scene annotations & native HUD (`foresight_render3d_annot`)**: 12-edge 3D bounding-box wireframe axes with automatic outer-silhouette tick placement (`foresight_ticks`), painter-sorted corner XYZ orientation triad gizmo, focal-plane physical scale bar, native 3D title & physical timestamp pills, and up to `MAX_COLORBARS3D = 4` vertical/horizontal scalar colorbars rendered directly via compiled-in vector glyph outlines (`set_axes_box`, `set_triad`, `set_scalebar`, `set_title`, `set_timestamp`, `add_colorbar`, and `axes` / `triad` / `scalebar` / `title` / `timestamp` / `colorbar` in `scene { ... }`).
 - **Declarative `scene { ... }` DSL (`foresight_scene_dsl`)**, usable directly from `.gp` scripts via `script_object` or `run_scene_dsl`:
 
@@ -131,6 +134,7 @@ flowchart LR
 | `cutaway_bow_only` | `.true.` (if `bow_band` present) | Restrict cutaway wedge to the detected outer bow-shock shell |
 | `vol_shadows`, `vol_shadow_strength` | `.false.`, `0.75` | Precomputed 3D key-light transmittance grid $T_{\text{light}}$ (`<= 128³`) with opaque shadow-map occlusion (DSL: `vol_shadows on shadow_strength S`) |
 | `scattering_g` | `0.0` (isotropic) | Henyey–Greenstein single-scattering anisotropy $g \in (-0.95, 0.95)$ (`> 0` forward silver-lining, `< 0` backscatter; DSL: `scattering G`) |
+| `grad_opacity`, `grad_scale` | `0.0`, auto (`0.35·max|∇f|`) | Gradient-magnitude opacity modulation weight in `[0, 1]` suppressing flat constant interiors while preserving sharp shock/interface fronts (DSL: `grad_opacity W`) |
 | `set_key_light(dir)` | studio upper-right | Override world-space key-light direction for opaque shadows, 3D `T_light`, and HG scattering (DSL: `key_light X Y Z`) |
 
 ### Execution Paths & Current Engine Boundaries

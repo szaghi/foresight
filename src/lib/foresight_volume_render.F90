@@ -85,6 +85,11 @@ type :: volume_render_item
    real(R4P)                       :: vol_shadow_strength = 0.75_R4P !< Volumetric shadow attenuation strength (`0..1`).
    real(R4P)                       :: scattering_g        = 0.0_R4P  !< Henyey-Greenstein asymmetry `g` in `(-0.95, 0.95)`.
    integer(I4P)                    :: amr_level           = 0_I4P    !< AMR refinement level (`0`=coarsest; finer masks coarser).
+   real(R4P)                       :: grad_opacity        = 0.0_R4P  !< Gradient-magnitude opacity modulation weight in `[0, 1]`.
+   real(R4P)                       :: grad_scale          = 0.0_R4P  !< Reference gradient magnitude (auto if `<= 0`).
+   logical                         :: clip_active         = .false.  !< Active 3D clip plane synced from `scene3d_object`.
+   real(R4P)                       :: clip_origin(3)      = 0.0_R4P  !< Clip-plane point (world space).
+   real(R4P)                       :: clip_normal(3)      = [1.0_R4P, 0.0_R4P, 0.0_R4P] !< Unit normal into kept half-space.
    integer(I4P)                    :: tlx = 0_I4P, tly = 0_I4P, tlz = 0_I4P
    real(R4P),          allocatable :: t_light(:,:,:)        !< Precomputed 3D key-light transmittance `(tlx, tly, tlz)`.
    logical                         :: has_t_light = .false. !< True when `t_light` (or `t_light_dev`) is up-to-date.
@@ -368,7 +373,7 @@ contains
 
    subroutine setup(self, vol, tf, sample_step, shade, ambient, diffuse, specular, shininess, jitter, &
                     cutaway, cutaway_axis, cutaway_angle, cutaway_bow_only, use_fp32, v_range, &
-                    vol_shadows, vol_shadow_strength, scattering_g, amr_level)
+                    vol_shadows, vol_shadow_strength, scattering_g, amr_level, grad_opacity, grad_scale)
    !< Load `vol` (`v32` in continuous FP32 when `use_fp32=.true.` or `v_range` is present; else `u8` or linearly
    !< quantized `v`), attach `tf`, and build 8x8x8 brick min/max acceleration grids.
    class(volume_render_item),      intent(inout)        :: self
@@ -388,8 +393,10 @@ contains
    real(R8P),                      intent(in), optional :: vol_shadow_strength
    real(R8P),                      intent(in), optional :: scattering_g
    integer(I4P),                   intent(in), optional :: amr_level
+   real(R8P),                      intent(in), optional :: grad_opacity
+   real(R8P),                      intent(in), optional :: grad_scale
    integer(I4P)                                         :: nx, ny, nz, bx, by, bz, i0, i1, j0, j1, k0, k1, i, j, k, mx, v8
-   real(R4P)                                            :: vmin, vmax, inv_v, mn_f, mx_f, fv
+   real(R4P)                                            :: vmin, vmax, inv_v, mn_f, mx_f, fv, gmax, gx_c, gy_c, gz_c
    logical                                              :: want_fp32
 
    call self%free()
@@ -480,6 +487,41 @@ contains
    if (present(scattering_g)) self%scattering_g = real(min(max(scattering_g, -0.95_R8P), 0.95_R8P), R4P)
    self%amr_level = 0_I4P
    if (present(amr_level)) self%amr_level = max(amr_level, 0_I4P)
+   self%grad_opacity = 0.0_R4P
+   if (present(grad_opacity)) self%grad_opacity = real(min(max(grad_opacity, 0.0_R8P), 1.0_R8P), R4P)
+   self%grad_scale = 0.0_R4P
+   if (present(grad_scale)) self%grad_scale = real(max(grad_scale, 0.0_R8P), R4P)
+   self%clip_active = .false.
+   if (self%grad_opacity > 1.0e-5_R4P .and. self%grad_scale <= 0.0_R4P) then
+      gmax = 0.0_R4P
+      if (self%use_fp32) then
+         do k = 2_I4P, nz - 1_I4P
+            do j = 2_I4P, ny - 1_I4P
+               do i = 2_I4P, nx - 1_I4P
+                  gx_c = 0.5_R4P * (self%v32(i + 1_I4P, j, k) - self%v32(i - 1_I4P, j, k)) * self%inv_sp(1)
+                  gy_c = 0.5_R4P * (self%v32(i, j + 1_I4P, k) - self%v32(i, j - 1_I4P, k)) * self%inv_sp(2)
+                  gz_c = 0.5_R4P * (self%v32(i, j, k + 1_I4P) - self%v32(i, j, k - 1_I4P)) * self%inv_sp(3)
+                  gmax = max(gmax, sqrt(gx_c * gx_c + gy_c * gy_c + gz_c * gz_c))
+               enddo
+            enddo
+         enddo
+      else
+         do k = 2_I4P, nz - 1_I4P
+            do j = 2_I4P, ny - 1_I4P
+               do i = 2_I4P, nx - 1_I4P
+                  gx_c = real(iand(int(self%u8(i + 1_I4P, j, k), I4P), 255_I4P) - &
+                              iand(int(self%u8(i - 1_I4P, j, k), I4P), 255_I4P), R4P)
+                  gy_c = real(iand(int(self%u8(i, j + 1_I4P, k), I4P), 255_I4P) - &
+                              iand(int(self%u8(i, j - 1_I4P, k), I4P), 255_I4P), R4P)
+                  gz_c = real(iand(int(self%u8(i, j, k + 1_I4P), I4P), 255_I4P) - &
+                              iand(int(self%u8(i, j, k - 1_I4P), I4P), 255_I4P), R4P)
+                  gmax = max(gmax, sqrt(gx_c * gx_c + gy_c * gy_c + gz_c * gz_c))
+               enddo
+            enddo
+         enddo
+      endif
+      self%grad_scale = max(0.35_R4P * gmax, 1.0e-6_R4P)
+   endif
    if (self%vol_shadows) then
       self%tlx = min(nx, TLIGHT_MAX) ; self%tly = min(ny, TLIGHT_MAX) ; self%tlz = min(nz, TLIGHT_MAX)
    else
@@ -888,6 +930,8 @@ contains
    real(R4P)                               :: c_s(3), gx, gy, gz, g2, inv_g, ndl, hvec(3), ndh, shade_f, spec_f, v_min, v_inv_sp
    real(R4P)                               :: jit_f, u_c, v_c, r_uv, b_ex_x, b_ex_y, b_ex_z, blo_w(3), bhi_w(3)
    real(R4P)                               :: t_l, hg_w, cos_sc, denom_hg, lit_vis, lit_dir
+   real(R4P)                               :: cl_d0, cl_dn, g_mod, gm_w, gm_inv
+   logical                                 :: do_gmod, has_grad
    integer(I4P)                            :: hval
    integer(I8P)                            :: h64
 
@@ -923,6 +967,9 @@ contains
    sh_str = vol%vol_shadow_strength
    scat_g = vol%scattering_g
    use_hg = abs(scat_g) > 1.0e-4_R4P
+   gm_w = vol%grad_opacity
+   do_gmod = (gm_w > 1.0e-5_R4P .and. vol%grad_scale > 1.0e-20_R4P)
+   gm_inv = 1.0_R4P / max(vol%grad_scale, 1.0e-20_R4P)
    do_cut = vol%cutaway .and. vol%cutaway_angle > 0.0_R4P
    cut_bow = vol%cutaway_bow_only .and. vol%has_bow
    select case (vol%cutaway_axis)
@@ -942,6 +989,7 @@ contains
 
    run_gpu = gpu_is_available()
    if (present(use_gpu)) run_gpu = use_gpu .and. gpu_is_available()
+   if (vol%clip_active .or. do_gmod) run_gpu = .false.
    if (do_vshad) then
       call vol%compute_light_transmittance(lkey_w, smap=smap, sm_lr=sm_lr, sm_lu=sm_lu, sm_lf=sm_lf, &
                                            sm_umin=sm_umin, sm_vmin=sm_vmin, sm_inv_s=sm_inv_s, sm_bias=sm_bias, &
@@ -994,13 +1042,14 @@ contains
    !$omp parallel do default(none) &
    !$omp shared(w, h, rgb, zbuf, vol, nx, ny, nz, nbx, nby, nbz, vlo, vhi, vsp, inv_sp, bsize_w, min_vis, step_w, &
    !$omp        cpos, cr, cu, cf, zn, hw, hh, inv_fy, inv_so, is_ortho, lkey_w, do_shade, do_jit, do_cut, cut_bow, &
-   !$omp        cut_a1, cut_a2, cam_az, cos_cut, c_axis_c, is_fp32, v_min, v_inv_sp, do_vshad, sh_str, scat_g, use_hg) &
+   !$omp        cut_a1, cut_a2, cam_az, cos_cut, c_axis_c, is_fp32, v_min, v_inv_sp, do_vshad, sh_str, scat_g, use_hg, &
+   !$omp        do_gmod, gm_w, gm_inv) &
    !$omp private(px, py, sx, sy, ro, rd, inv_rd, cos_th, t_op, t0x, t1x, t0y, t1y, t0z, t1z, tmin, tmax, &
-   !$omp         t_en, t_ex, t_st, t_ed, acc_r, acc_g, acc_b, acc_a, one_ma, hval, h64, jit_f, t, t_next, dt, p, &
+   !$omp         t_en, t_ex, t_st, t_ed, cl_d0, cl_dn, acc_r, acc_g, acc_b, acc_a, one_ma, hval, h64, jit_f, t, t_next, dt, p, &
    !$omp         fx, fy, fz, bx, by, bz, blo_w, bhi_w, b_ex_x, b_ex_y, b_ex_z, t_skip, i0, j0, k0, i1, j1, k1, &
    !$omp         tx, ty, tz, s000, s100, s010, s110, s001, s101, s011, s111, sval, u_lut, tf_w, lut_i, lut_i1, sig, alpha_s, c_s, &
    !$omp         ic, jc, kc, im, ip, jm, jp, km, kp, gx, gy, gz, g2, inv_g, ndl, hvec, ndh, shade_f, spec_f, &
-   !$omp         t_l, hg_w, cos_sc, denom_hg, lit_vis, lit_dir, did_sh, &
+   !$omp         t_l, hg_w, cos_sc, denom_hg, lit_vis, lit_dir, did_sh, has_grad, g_mod, &
    !$omp         u_c, v_c, r_uv, nsteps, st) &
    !$omp schedule(dynamic, 1)
    do py = 1_I4P, h
@@ -1055,6 +1104,19 @@ contains
          endif
          t_st = max(tmin, zn)
          t_ed = min(tmax, t_op)
+         if (vol%clip_active) then
+            cl_d0 = (ro(1) - vol%clip_origin(1)) * vol%clip_normal(1) + &
+                    (ro(2) - vol%clip_origin(2)) * vol%clip_normal(2) + &
+                    (ro(3) - vol%clip_origin(3)) * vol%clip_normal(3)
+            cl_dn = rd(1) * vol%clip_normal(1) + rd(2) * vol%clip_normal(2) + rd(3) * vol%clip_normal(3)
+            if (abs(cl_dn) <= 1.0e-12_R4P) then
+               if (cl_d0 < 0.0_R4P) cycle
+            elseif (cl_dn > 0.0_R4P) then
+               t_st = max(t_st, -cl_d0 / cl_dn)
+            else
+               t_ed = min(t_ed, -cl_d0 / cl_dn)
+            endif
+         endif
          if (t_ed <= t_st + 1.0e-6_R4P) cycle
 
          acc_r = 0.0_R4P ; acc_g = 0.0_R4P ; acc_b = 0.0_R4P ; acc_a = 0.0_R4P
@@ -1176,6 +1238,36 @@ contains
             endif
 
             if (sig > 1.0e-6_R4P) then
+               has_grad = .false. ; gx = 0.0_R4P ; gy = 0.0_R4P ; gz = 0.0_R4P ; g2 = 0.0_R4P
+               if (do_gmod .or. do_shade) then
+                  if (is_fp32) then
+                     gx = ((1.0_R4P - tz) * ((1.0_R4P - ty) * (s100 - s000) + ty * (s110 - s010)) + &
+                           tz             * ((1.0_R4P - ty) * (s101 - s001) + ty * (s111 - s011))) * inv_sp(1)
+                     gy = ((1.0_R4P - tz) * ((1.0_R4P - tx) * (s010 - s000) + tx * (s110 - s100)) + &
+                           tz             * ((1.0_R4P - tx) * (s011 - s001) + tx * (s111 - s101))) * inv_sp(2)
+                     gz = ((1.0_R4P - ty) * ((1.0_R4P - tx) * (s001 - s000) + tx * (s101 - s100)) + &
+                           ty             * ((1.0_R4P - tx) * (s011 - s010) + tx * (s111 - s110))) * inv_sp(3)
+                  else
+                     ic = min(max(nint(fx, I4P), 1_I4P), nx)
+                     jc = min(max(nint(fy, I4P), 1_I4P), ny)
+                     kc = min(max(nint(fz, I4P), 1_I4P), nz)
+                     im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
+                     jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
+                     km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
+                     gx = real(iand(int(vol%u8(ip, jc, kc), I4P), 255_I4P) - iand(int(vol%u8(im, jc, kc), I4P), 255_I4P), R4P)
+                     gy = real(iand(int(vol%u8(ic, jp, kc), I4P), 255_I4P) - iand(int(vol%u8(ic, jm, kc), I4P), 255_I4P), R4P)
+                     gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
+                  endif
+                  g2 = gx * gx + gy * gy + gz * gz
+                  has_grad = .true.
+               endif
+               if (do_gmod) then
+                  g_mod = (1.0_R4P - gm_w) + gm_w * min(1.0_R4P, sqrt(g2) * gm_inv)
+                  sig = sig * g_mod
+               endif
+            endif
+
+            if (sig > 1.0e-6_R4P) then
                alpha_s = 1.0_R4P - exp(-sig * dt)
                if (is_fp32) then
                   c_s = (1.0_R4P - tf_w) * vol%tf%lut_rgb(:, lut_i) + tf_w * vol%tf%lut_rgb(:, lut_i1)
@@ -1196,26 +1288,7 @@ contains
                endif
 
                did_sh = .false.
-               if (do_shade) then
-                  if (is_fp32) then
-                     gx = ((1.0_R4P - tz) * ((1.0_R4P - ty) * (s100 - s000) + ty * (s110 - s010)) + &
-                           tz             * ((1.0_R4P - ty) * (s101 - s001) + ty * (s111 - s011))) * inv_sp(1)
-                     gy = ((1.0_R4P - tz) * ((1.0_R4P - tx) * (s010 - s000) + tx * (s110 - s100)) + &
-                           tz             * ((1.0_R4P - tx) * (s011 - s001) + tx * (s111 - s101))) * inv_sp(2)
-                     gz = ((1.0_R4P - ty) * ((1.0_R4P - tx) * (s001 - s000) + tx * (s101 - s100)) + &
-                           ty             * ((1.0_R4P - tx) * (s011 - s010) + tx * (s111 - s110))) * inv_sp(3)
-                  else
-                     ic = min(max(nint(fx, I4P), 1_I4P), nx)
-                     jc = min(max(nint(fy, I4P), 1_I4P), ny)
-                     kc = min(max(nint(fz, I4P), 1_I4P), nz)
-                     im = max(1_I4P, ic - 1_I4P) ; ip = min(nx, ic + 1_I4P)
-                     jm = max(1_I4P, jc - 1_I4P) ; jp = min(ny, jc + 1_I4P)
-                     km = max(1_I4P, kc - 1_I4P) ; kp = min(nz, kc + 1_I4P)
-                     gx = real(iand(int(vol%u8(ip, jc, kc), I4P), 255_I4P) - iand(int(vol%u8(im, jc, kc), I4P), 255_I4P), R4P)
-                     gy = real(iand(int(vol%u8(ic, jp, kc), I4P), 255_I4P) - iand(int(vol%u8(ic, jm, kc), I4P), 255_I4P), R4P)
-                     gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
-                  endif
-                  g2 = gx * gx + gy * gy + gz * gz
+               if (do_shade .and. has_grad) then
                   if ((is_fp32 .and. g2 > 1.0e-12_R4P) .or. (.not. is_fp32 .and. g2 > 1.0_R4P)) then
                      did_sh = .true.
                      inv_g = 1.0_R4P / sqrt(g2)
@@ -1299,8 +1372,9 @@ contains
    integer(I4P)                                   :: i0, j0, k0, i1, j1, k1, lut_i, lut_i1, ic, jc, kc, im, ip, jm, jp, km, kp, hval
    integer(I4P)                                   :: n_excl, ie
    integer(I8P)                                   :: h64
-   logical                                        :: do_cut, cut_bow, is_fp32, do_vshad, use_hg, did_sh, masked
+   logical                                        :: do_cut, cut_bow, is_fp32, do_vshad, use_hg, did_sh, masked, do_gmod, has_grad
    real(R4P)                                      :: t_l, hg_w, cos_sc, denom_hg, sh_str, scat_g, lit_vis, lit_dir
+   real(R4P)                                      :: cl_d0, cl_dn, gm_w, gm_inv, g_mod
 
    if (.not. vol%active .or. vol%tf%min_visible_u8 > 255_I4P .or. acc_a >= 0.995_R4P) return
    if (t_to <= t_from + 1.0e-6_R4P) return
@@ -1358,7 +1432,23 @@ contains
    tmax = min(max(t0x, t1x), min(max(t0y, t1y), max(t0z, t1z)))
    t_st = max(tmin, t_from)
    t_ed = min(tmax, t_to)
+   if (vol%clip_active) then
+      cl_d0 = (ro(1) - vol%clip_origin(1)) * vol%clip_normal(1) + &
+              (ro(2) - vol%clip_origin(2)) * vol%clip_normal(2) + &
+              (ro(3) - vol%clip_origin(3)) * vol%clip_normal(3)
+      cl_dn = rd(1) * vol%clip_normal(1) + rd(2) * vol%clip_normal(2) + rd(3) * vol%clip_normal(3)
+      if (abs(cl_dn) <= 1.0e-12_R4P) then
+         if (cl_d0 < 0.0_R4P) return
+      elseif (cl_dn > 0.0_R4P) then
+         t_st = max(t_st, -cl_d0 / cl_dn)
+      else
+         t_ed = min(t_ed, -cl_d0 / cl_dn)
+      endif
+   endif
    if (t_ed <= t_st + 1.0e-6_R4P) return
+   gm_w = vol%grad_opacity
+   do_gmod = (gm_w > 1.0e-5_R4P .and. vol%grad_scale > 1.0e-20_R4P)
+   gm_inv = 1.0_R4P / max(vol%grad_scale, 1.0e-20_R4P)
 
    if (vol%jitter) then
       h64 = ieor(int(px, I8P) * 73856093_I8P, int(py, I8P) * 19349663_I8P)
@@ -1502,16 +1592,8 @@ contains
       endif
 
       if (sig > 1.0e-6_R4P) then
-         alpha_s = 1.0_R4P - exp(-sig * dt)
-         if (is_fp32) then
-            c_s = (1.0_R4P - tf_w) * vol%tf%lut_rgb(:, lut_i) + tf_w * vol%tf%lut_rgb(:, lut_i1)
-         else
-            c_s = vol%tf%lut_rgb(:, lut_i)
-         endif
-         t_l = 1.0_R4P
-         if (do_vshad) t_l = sample_t_light_host(vol%t_light, vol%tlx, vol%tly, vol%tlz, vlo, vhi, p)
-         did_sh = .false.
-         if (vol%shade) then
+         has_grad = .false. ; gx = 0.0_R4P ; gy = 0.0_R4P ; gz = 0.0_R4P ; g2 = 0.0_R4P
+         if (do_gmod .or. vol%shade) then
             if (is_fp32) then
                gx = ((1.0_R4P - tz) * ((1.0_R4P - ty) * (s100 - s000) + ty * (s110 - s010)) + &
                      tz             * ((1.0_R4P - ty) * (s101 - s001) + ty * (s111 - s011))) * inv_sp(1)
@@ -1531,6 +1613,25 @@ contains
                gz = real(iand(int(vol%u8(ic, jc, kp), I4P), 255_I4P) - iand(int(vol%u8(ic, jc, km), I4P), 255_I4P), R4P)
             endif
             g2 = gx * gx + gy * gy + gz * gz
+            has_grad = .true.
+         endif
+         if (do_gmod) then
+            g_mod = (1.0_R4P - gm_w) + gm_w * min(1.0_R4P, sqrt(g2) * gm_inv)
+            sig = sig * g_mod
+         endif
+      endif
+
+      if (sig > 1.0e-6_R4P) then
+         alpha_s = 1.0_R4P - exp(-sig * dt)
+         if (is_fp32) then
+            c_s = (1.0_R4P - tf_w) * vol%tf%lut_rgb(:, lut_i) + tf_w * vol%tf%lut_rgb(:, lut_i1)
+         else
+            c_s = vol%tf%lut_rgb(:, lut_i)
+         endif
+         t_l = 1.0_R4P
+         if (do_vshad) t_l = sample_t_light_host(vol%t_light, vol%tlx, vol%tly, vol%tlz, vlo, vhi, p)
+         did_sh = .false.
+         if (vol%shade .and. has_grad) then
             if ((is_fp32 .and. g2 > 1.0e-12_R4P) .or. (.not. is_fp32 .and. g2 > 1.0_R4P)) then
                did_sh = .true.
                inv_g = 1.0_R4P / sqrt(g2)
@@ -1662,7 +1763,8 @@ contains
       endif
    enddo
    do m = 1_I4P, n_act
-      if (vols(act_idx(m))%amr_level > 0_I4P) run_gpu = .false.
+      if (vols(act_idx(m))%amr_level > 0_I4P .or. vols(act_idx(m))%clip_active .or. &
+          vols(act_idx(m))%grad_opacity > 1.0e-5_R4P) run_gpu = .false.
    enddo
 
    if (run_gpu) then
@@ -1916,8 +2018,8 @@ contains
    integer(I4P) :: nx, ny, nz, nbx, nby, nbz, min_vis, nsteps, st, bx, by, bz
    integer(I4P) :: i0, j0, k0, i1, j1, k1, lut_i, lut_i1, ic, jc, kc, im, ip, jm, jp, km, kp, hval
    integer(I8P) :: h64
-   logical      :: any_jit, any_active, is_fp32, do_cut, cut_bow, do_vshad, use_hg, did_sh, masked
-   real(R4P)    :: t_l, sh_str, sg_m, cos_sc, denom_hg, hg_w, lit_vis, lit_dir
+   logical      :: any_jit, any_active, is_fp32, do_cut, cut_bow, do_vshad, use_hg, did_sh, masked, do_gmod, has_grad
+   real(R4P)    :: t_l, sh_str, sg_m, cos_sc, denom_hg, hg_w, lit_vis, lit_dir, cl_d0, cl_dn, gm_w, gm_inv, g_mod
 
    if (acc_a >= 0.995_R4P .or. t_to <= t_from + 1.0e-6_R4P) return
    n_excl = 0_I4P
@@ -1979,6 +2081,20 @@ contains
    tmax = min(max(t0x, t1x), min(max(t0y, t1y), max(t0z, t1z)))
    t_st = max(tmin, t_from)
    t_ed = min(tmax, t_to)
+   if (vols(act_idx(1))%clip_active) then
+      cl_d0 = (ro(1) - vols(act_idx(1))%clip_origin(1)) * vols(act_idx(1))%clip_normal(1) + &
+              (ro(2) - vols(act_idx(1))%clip_origin(2)) * vols(act_idx(1))%clip_normal(2) + &
+              (ro(3) - vols(act_idx(1))%clip_origin(3)) * vols(act_idx(1))%clip_normal(3)
+      cl_dn = rd(1) * vols(act_idx(1))%clip_normal(1) + rd(2) * vols(act_idx(1))%clip_normal(2) + &
+              rd(3) * vols(act_idx(1))%clip_normal(3)
+      if (abs(cl_dn) <= 1.0e-12_R4P) then
+         if (cl_d0 < 0.0_R4P) return
+      elseif (cl_dn > 0.0_R4P) then
+         t_st = max(t_st, -cl_d0 / cl_dn)
+      else
+         t_ed = min(t_ed, -cl_d0 / cl_dn)
+      endif
+   endif
    if (t_ed <= t_st + 1.0e-6_R4P) return
 
    if (any_jit) then
@@ -2145,27 +2261,11 @@ contains
          endif
 
          if (sig > 1.0e-6_R4P) then
-            if (is_fp32) then
-               c_s = (1.0_R4P - tf_w) * vols(iv)%tf%lut_rgb(:, lut_i) + tf_w * vols(iv)%tf%lut_rgb(:, lut_i1)
-            else
-               c_s = vols(iv)%tf%lut_rgb(:, lut_i)
-            endif
-            do_vshad = vols(iv)%vol_shadows .and. allocated(vols(iv)%t_light)
-            sh_str = vols(iv)%vol_shadow_strength
-            sg_m = vols(iv)%scattering_g
-            use_hg = abs(sg_m) > 1.0e-4_R4P
-            t_l = 1.0_R4P
-            if (do_vshad) t_l = sample_t_light_host(vols(iv)%t_light, vols(iv)%tlx, vols(iv)%tly, vols(iv)%tlz, &
-                                                    vols(iv)%lo, vols(iv)%hi, p)
-            if (use_hg) then
-               cos_sc = min(1.0_R4P, max(-1.0_R4P, rd(1) * lkey_w(1) + rd(2) * lkey_w(2) + rd(3) * lkey_w(3)))
-               denom_hg = max(1.0_R4P + sg_m * sg_m - 2.0_R4P * sg_m * cos_sc, 1.0e-5_R4P)
-               hg_w = (1.0_R4P - sg_m * sg_m) / (denom_hg * sqrt(denom_hg))
-            else
-               hg_w = 1.0_R4P
-            endif
-            did_sh = .false.
-            if (vols(iv)%shade) then
+            gm_w = vols(iv)%grad_opacity
+            do_gmod = (gm_w > 1.0e-5_R4P .and. vols(iv)%grad_scale > 1.0e-20_R4P)
+            gm_inv = 1.0_R4P / max(vols(iv)%grad_scale, 1.0e-20_R4P)
+            has_grad = .false. ; gx = 0.0_R4P ; gy = 0.0_R4P ; gz = 0.0_R4P ; g2 = 0.0_R4P
+            if (do_gmod .or. vols(iv)%shade) then
                if (is_fp32) then
                   gx = ((1.0_R4P - tz) * ((1.0_R4P - ty) * (s100 - s000) + ty * (s110 - s010)) + &
                         tz             * ((1.0_R4P - ty) * (s101 - s001) + ty * (s111 - s011))) * vols(iv)%inv_sp(1)
@@ -2188,6 +2288,36 @@ contains
                             iand(int(vols(iv)%u8(ic, jc, km), I4P), 255_I4P), R4P)
                endif
                g2 = gx * gx + gy * gy + gz * gz
+               has_grad = .true.
+            endif
+            if (do_gmod) then
+               g_mod = (1.0_R4P - gm_w) + gm_w * min(1.0_R4P, sqrt(g2) * gm_inv)
+               sig = sig * g_mod
+            endif
+         endif
+
+         if (sig > 1.0e-6_R4P) then
+            if (is_fp32) then
+               c_s = (1.0_R4P - tf_w) * vols(iv)%tf%lut_rgb(:, lut_i) + tf_w * vols(iv)%tf%lut_rgb(:, lut_i1)
+            else
+               c_s = vols(iv)%tf%lut_rgb(:, lut_i)
+            endif
+            do_vshad = vols(iv)%vol_shadows .and. allocated(vols(iv)%t_light)
+            sh_str = vols(iv)%vol_shadow_strength
+            sg_m = vols(iv)%scattering_g
+            use_hg = abs(sg_m) > 1.0e-4_R4P
+            t_l = 1.0_R4P
+            if (do_vshad) t_l = sample_t_light_host(vols(iv)%t_light, vols(iv)%tlx, vols(iv)%tly, vols(iv)%tlz, &
+                                                    vols(iv)%lo, vols(iv)%hi, p)
+            if (use_hg) then
+               cos_sc = min(1.0_R4P, max(-1.0_R4P, rd(1) * lkey_w(1) + rd(2) * lkey_w(2) + rd(3) * lkey_w(3)))
+               denom_hg = max(1.0_R4P + sg_m * sg_m - 2.0_R4P * sg_m * cos_sc, 1.0e-5_R4P)
+               hg_w = (1.0_R4P - sg_m * sg_m) / (denom_hg * sqrt(denom_hg))
+            else
+               hg_w = 1.0_R4P
+            endif
+            did_sh = .false.
+            if (vols(iv)%shade .and. has_grad) then
                if ((is_fp32 .and. g2 > 1.0e-12_R4P) .or. (.not. is_fp32 .and. g2 > 1.0_R4P)) then
                   did_sh = .true.
                   inv_g = 1.0_R4P / sqrt(g2)
