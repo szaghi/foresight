@@ -127,6 +127,12 @@ Open the live standalone page: [`cb_3d_interactive.html`](/examples/cb_3d_intera
 - **Wireframe & HUD:** press `E` (or click **Edges**) to overlay mesh edges, view the embedded title banner, timestamp pill, colorbar legend(s), and live XYZ triad gizmo, or click **PNG** to capture a browser screenshot.
 - **Camera copy-back workflow:** the bottom-left readout displays live `camera pos ... focal ... up ... fov ...` coordinates — click **Copy camera** and paste straight into a `scene { ... }` script or Fortran `set_camera(...)` call for headless high-resolution PNG / orbit rendering.
 
+### Synchronized Multi-Viewport WebGL Grid (`scene3d_grid_object`)
+
+Saving a `scene3d_grid_object` (or `scene_grid { ... }` block) to `*.html` renders all `rows × cols` panels inside a **single `<canvas>` and single WebGL context** (`gl.scissor` / `gl.viewport`), avoiding browser WebGL context limits even for 2×2 or 3×3 comparison plates. Toggle **Link Cameras (`L`)** (enabled by default) to orbit, pan, and zoom every panel in lockstep, or unlink to inspect one clicked viewport independently; **Edges (`E`)**, **Clip plane**, **Reset (`R`)**, shared colorbar legend(s), and **Copy camera** for the active panel all work offline with zero external URLs.
+
+Open the live 2×2 synchronized WebGL plate: [`cb_3d_multiview.html`](/examples/cb_3d_multiview.html).
+
 ## Limits
 
 - Tick labels regenerated after a zoom can be wider than the margin reserved by Fortran for the original ones.

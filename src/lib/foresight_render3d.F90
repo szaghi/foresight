@@ -44,6 +44,7 @@ public :: colorbar3d_object
 public :: hg_phase
 public :: material3d_object
 public :: mesh3d_item
+public :: pack_scene3d_to_html
 public :: parse_hex_rgb
 public :: scalebar3d_object
 public :: scene3d_object
@@ -2215,8 +2216,17 @@ contains
    integer(I4P),                  intent(out)   :: iostat
    character(len=:), allocatable, intent(out)   :: iomsg
    type(html3d_scene_object)                    :: hs
-   integer(I4P)                                 :: m, iv, nv, lut_i, r, g, b, nva, k
-   real(R4P)                                    :: fidx, c(3), dspan
+
+   call pack_scene3d_to_html(self, hs)
+   call write_scene3d_html(hs, file, iostat, iomsg)
+   endsubroutine save_html_scene
+
+   subroutine pack_scene3d_to_html(self, hs)
+   !< Pack `scene3d_object` meshes, colors, camera, lighting, and HUD into an `html3d_scene_object`.
+   type(scene3d_object),      intent(inout) :: self
+   type(html3d_scene_object), intent(out)   :: hs
+   integer(I4P)                             :: m, iv, nv, lut_i, r, g, b, nva, k
+   real(R4P)                                :: fidx, c(3), dspan
 
    call self%camera%compute_basis()
    hs%width = self%width
@@ -2293,9 +2303,7 @@ contains
          endif
       enddo
    endif
-
-   call write_scene3d_html(hs, file, iostat, iomsg)
-   endsubroutine save_html_scene
+   endsubroutine pack_scene3d_to_html
 
    pure logical function is_html_ext(path)
    !< Return `.true.` when `path` ends with `.html` or `.htm` (case-insensitive).

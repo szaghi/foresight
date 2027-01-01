@@ -73,6 +73,8 @@ call sc%set_camera([5.4_R8P, 0.0_R8P, 0.0_R8P], [1.1_R8P, 0.0_R8P, 0.0_R8P], up=
 call sg%set_panel(2_I4P, 2_I4P, sc, label='(d) Downstream (YZ)')
 
 call sg%save('cb_3d_multiview.png', iostat=ios, iomsg=msg)
+if (ios /= 0_I4P) error stop msg
+call sg%save('cb_3d_multiview.html', iostat=ios, iomsg=msg)
 !endregion multiview_3d
 if (ios /= 0_I4P) error stop msg
 call sc%free() ; call sg%free()

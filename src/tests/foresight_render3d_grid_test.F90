@@ -11,6 +11,7 @@ n_pass = 0_I4P ; n_fail = 0_I4P
 
 call check_multiview_2x2_png()
 call check_scene_grid_dsl_parity()
+call check_multiview_webgl_html()
 
 write(output_unit, '(A,I0,A,I0,A)') 'foresight_render3d_grid_test: ', n_pass, ' passed, ', n_fail, ' failed'
 if (n_fail /= 0_I4P) error stop 'foresight_render3d_grid_test failed'
@@ -201,4 +202,51 @@ contains
    endif
    call sc1%free() ; call sc2%free() ; call sg%free()
    endsubroutine check_scene_grid_dsl_parity
+
+   subroutine check_multiview_webgl_html()
+   !< Verify single-context synchronized multi-viewport WebGL 3D HTML: zero CDN, byte-identical, all 4 panels.
+   type(surface_object)          :: body
+   type(scene3d_object)          :: sc
+   type(scene3d_grid_object)     :: sg
+   integer(I4P)                  :: ios, sz1, sz2, u1, u2
+   character(len=:), allocatable :: msg, h1, h2
+   logical                       :: ex1, ex2, no_cdn, has_scissor, has_link
+
+   call make_sphere(body, [0.0_R8P, 0.0_R8P, 0.0_R8P], 0.45_R8P, 8_I4P, 12_I4P, ios, msg)
+   call sg%init(2_I4P, 2_I4P, width=800_I4P, height=600_I4P, background='#0f172a', title='Sync Grid WebGL', sync_cameras=.true.)
+   call sg%add_shared_colorbar(palette='plasma', clim=[0.0_R8P, 1.0_R8P], label='Q', position='right')
+   call sc%init(width=400_I4P, height=300_I4P, background='#0f172a')
+   call sc%add_surface(body, color='#e2e8f0')
+
+   call sc%set_camera([2.2_R8P, -2.0_R8P, 1.5_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], fov_deg=30.0_R8P)
+   call sg%set_panel(1_I4P, 1_I4P, sc, label='(a) Iso')
+   call sc%set_camera([0.0_R8P, 0.0_R8P, 2.8_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], up=[0.0_R8P, 1.0_R8P, 0.0_R8P], fov_deg=30.0_R8P)
+   call sg%set_panel(1_I4P, 2_I4P, sc, label='(b) Top')
+   call sc%set_camera([0.0_R8P, -2.8_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], up=[0.0_R8P, 0.0_R8P, 1.0_R8P], fov_deg=30.0_R8P)
+   call sg%set_panel(2_I4P, 1_I4P, sc, label='(c) Side')
+   call sc%set_camera([2.8_R8P, 0.0_R8P, 0.0_R8P], [0.0_R8P, 0.0_R8P, 0.0_R8P], up=[0.0_R8P, 0.0_R8P, 1.0_R8P], fov_deg=30.0_R8P)
+   call sg%set_panel(2_I4P, 2_I4P, sc, label='(d) Front')
+
+   call sg%save('/tmp/fs_grid_2x2_a.html', ios, msg)
+   call assert_ok(ios == 0_I4P, 'scene3d_grid save(.html) succeeds (run 1)')
+   call sg%save('/tmp/fs_grid_2x2_b.html', ios, msg)
+   inquire(file='/tmp/fs_grid_2x2_a.html', exist=ex1, size=sz1)
+   inquire(file='/tmp/fs_grid_2x2_b.html', exist=ex2, size=sz2)
+   call assert_ok(ios == 0_I4P .and. ex1 .and. ex2 .and. sz1 == sz2 .and. sz1 > 8000_I4P, &
+                  'scene3d_grid HTML size > 8 KB and identical across repeated runs')
+   if (ex1 .and. ex2 .and. sz1 == sz2 .and. sz1 > 0_I4P) then
+      allocate(character(len=sz1) :: h1, h2)
+      open(newunit=u1, file='/tmp/fs_grid_2x2_a.html', access='stream', form='unformatted', action='read')
+      read(u1) h1 ; close(u1)
+      open(newunit=u2, file='/tmp/fs_grid_2x2_b.html', access='stream', form='unformatted', action='read')
+      read(u2) h2 ; close(u2)
+      no_cdn      = (index(h1, 'http://') == 0_I4P .and. index(h1, 'https://') == 0_I4P)
+      has_scissor = (index(h1, 'gl.SCISSOR_TEST') > 0_I4P .and. index(h1, 'gl.viewport(') > 0_I4P)
+      has_link    = (index(h1, 'Link Cameras') > 0_I4P .and. index(h1, '(d) Front') > 0_I4P)
+      call assert_ok(h1 == h2, 'scene3d_grid HTML is byte-identical across repeated runs')
+      call assert_ok(no_cdn .and. has_scissor .and. has_link, &
+                     'scene3d_grid HTML has 0 external URLs, single-context gl.scissor/viewport, and Link Cameras HUD')
+   endif
+   call sc%free() ; call sg%free()
+   endsubroutine check_multiview_webgl_html
 endprogram foresight_render3d_grid_test

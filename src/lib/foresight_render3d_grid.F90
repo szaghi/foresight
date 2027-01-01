@@ -6,9 +6,10 @@ module foresight_render3d_grid
 !< sweeps, or solver-vs-solver comparisons) into a single publication RGBA plate with panel divider borders, per-panel
 !< label pills, an optional global title/timestamp banner, and unobstructed shared colorbar(s).
 use foresight_png, only : png_write
-use foresight_render3d, only : MAX_COLORBARS3D, axes_box3d_object, colorbar3d_object, parse_hex_rgb, scalebar3d_object, &
-                               scene3d_object, title3d_object, triad3d_object
+use foresight_render3d, only : MAX_COLORBARS3D, axes_box3d_object, colorbar3d_object, pack_scene3d_to_html, parse_hex_rgb, &
+                               scalebar3d_object, scene3d_object, title3d_object, triad3d_object
 use foresight_render3d_annot, only : draw_scene3d_annotations
+use foresight_render3d_html, only : html3d_grid_object, write_scene3d_grid_html
 use penf, only : I4P, R4P, R8P
 
 implicit none
@@ -347,16 +348,72 @@ contains
    endsubroutine grid_render
 
    subroutine grid_save(self, file, iostat, iomsg, effort)
-   !< Render `self` and write composite PNG (`*.png`) to `file`.
+   !< Render `self` and write composite PNG (`*.png`) or synchronized WebGL HTML (`*.html`/`*.htm`) to `file`.
    class(scene3d_grid_object),    intent(inout)        :: self
    character(len=*),              intent(in)           :: file
    integer(I4P),                  intent(out)          :: iostat
    character(len=:), allocatable, intent(out)          :: iomsg
    integer(I4P),                  intent(in), optional :: effort
    integer(I4P), allocatable                           :: rgba(:,:,:)
+   type(html3d_grid_object)                            :: hg
+   integer(I4P)                                        :: r, c, np, idx
+
+   if (is_grid_html_ext(trim(file))) then
+      if (.not. allocated(self%panels)) then
+         iostat = 1_I4P ; iomsg = 'scene3d_grid: not initialized' ; return
+      endif
+      np = 0_I4P
+      do r = 1_I4P, self%rows
+         do c = 1_I4P, self%cols
+            if (self%panels(r, c)%occupied) np = np + 1_I4P
+         enddo
+      enddo
+      hg%rows = self%rows ; hg%cols = self%cols
+      hg%width = self%width ; hg%height = self%height
+      hg%background = self%background ; hg%border_rgb = self%border_rgb
+      hg%sync_cameras = self%sync_cameras
+      hg%title_hud = self%title_hud
+      hg%n_colorbars = self%n_colorbars ; hg%colorbars = self%colorbars
+      hg%n_panels = np
+      allocate(hg%panels(max(np, 1_I4P)))
+      idx = 0_I4P
+      do r = 1_I4P, self%rows
+         do c = 1_I4P, self%cols
+            if (.not. self%panels(r, c)%occupied) cycle
+            idx = idx + 1_I4P
+            hg%panels(idx)%row = r ; hg%panels(idx)%col = c
+            hg%panels(idx)%label = self%panels(r, c)%label
+            call pack_scene3d_to_html(self%panels(r, c)%scene, hg%panels(idx)%scene)
+         enddo
+      enddo
+      call write_scene3d_grid_html(hg, trim(file), iostat, iomsg)
+      return
+   endif
 
    call self%render(rgba, iostat, iomsg)
    if (iostat /= 0_I4P) return
    call png_write(trim(file), rgba, effort=effort, iostat=iostat, iomsg=iomsg)
    endsubroutine grid_save
+
+   pure logical function is_grid_html_ext(path)
+   character(len=*), intent(in) :: path
+   integer(I4P)                 :: n, i, c
+   character(len=5)             :: tail
+
+   is_grid_html_ext = .false.
+   n = len_trim(path)
+   if (n < 4_I4P) return
+   tail = ''
+   do i = max(1_I4P, n - 4_I4P), n
+      c = iachar(path(i:i))
+      if (c >= iachar('A') .and. c <= iachar('Z')) c = c + 32_I4P
+      tail = trim(tail)//achar(c)
+   enddo
+   if (len_trim(tail) >= 5_I4P) then
+      if (tail(len_trim(tail) - 4_I4P:len_trim(tail)) == '.html') is_grid_html_ext = .true.
+   endif
+   if (len_trim(tail) >= 4_I4P) then
+      if (tail(len_trim(tail) - 3_I4P:len_trim(tail)) == '.htm') is_grid_html_ext = .true.
+   endif
+   endfunction is_grid_html_ext
 endmodule foresight_render3d_grid

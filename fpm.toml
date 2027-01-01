@@ -279,3 +279,13 @@ main = "foresight_render3d_html_test.F90"
 name = "foresight_anim_test"
 source-dir = "src/tests"
 main = "foresight_anim_test.F90"
+
+[[test]]
+name = "foresight_modal_test"
+source-dir = "src/tests"
+main = "foresight_modal_test.F90"
+
+[[test]]
+name = "foresight_render3d_grid_test"
+source-dir = "src/tests"
+main = "foresight_render3d_grid_test.F90"

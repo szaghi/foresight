@@ -49,6 +49,12 @@ foresight tut8_05_html.gp         # writes tut8_05_interactive.html
 
 Open the generated page: **[`tut8_05_interactive.html`](/examples/tut8_05_interactive.html)**.
 
+## Synchronized Multi-Viewport 3D WebGL Grid (`scene3d_grid_object`)
+
+Calling `call sg%save('cb_3d_multiview.html', ios, msg)` on a `rows × cols` `scene3d_grid_object` (or `output 'plate.html'` inside `scene_grid { ... }`) exports all panels into a **single WebGL context** using `gl.scissor` and `gl.viewport` with a **Link Cameras (`L`)** toggle (dragging or zooming any panel orbits/pans/zooms all panels together, or unlinks to inspect one active panel independently):
+
+Open the live 2×2 synchronized multi-view WebGL plate: **[`cb_3d_multiview.html`](/examples/cb_3d_multiview.html)**.
+
 ## Interactive Controls & HUD Features
 
 | Control | Action |
